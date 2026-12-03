@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const WebSocket = require("ws");
 const { spawn } = require("node:child_process");
-const { mkdtemp, mkdir, writeFile } = require("node:fs/promises");
+const { mkdtemp, mkdir, readFile, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:net");
 const { resolve, join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -950,6 +950,77 @@ async function brokerChecks(scratch) {
     settings.scanner.session.enabled = false;
     await call({ type: "settings", settings });
   }
+  async function tradeOneOverlay(local) {
+    const setOverlay = (kind) =>
+      local.eval(
+        `document.querySelector('iframe').contentWindow.fixtureScreen(${JSON.stringify(kind)})`,
+      );
+    const diagnostic = (reason) =>
+      waitFor(async () => {
+        const record = JSON.parse(
+          await readFile(
+            join(profile, "chart-overlay-diagnostic.json"),
+            "utf8",
+          ),
+        );
+        return record.reason === reason && record;
+      }, reason);
+
+    await call({ type: "clearRegion" });
+    await selectChart();
+    const clean = await selector();
+    const full = await selectorRegion(clean);
+    await clean.eval(
+      "setTimeout(()=>document.querySelector('#cancel').click(),50);true",
+    );
+    await status("detected");
+
+    await setOverlay("tradeone-legend");
+    await selectChart();
+    const legend = await selector();
+    assert.deepEqual(
+      await selectorRegion(legend),
+      full,
+      "passive TradeOne legend interval preserves full chart selection",
+    );
+    const accepted = await diagnostic("verified passive legend label");
+    assert.equal(accepted.tag, "span");
+    assert.equal(accepted.frame, "verified chart iframe");
+    await approveSelector(legend);
+    await status("ready");
+    await call({ type: "capture" });
+
+    await call({ type: "clearRegion" });
+    await setOverlay("unrecognized-overlay");
+    await selectChart();
+    const unknown = await selector();
+    const fitted = await selectorRegion(unknown);
+    assert.notDeepEqual(fitted, full, "auto fit excludes the unknown overlay");
+    const blockedOverlay = await diagnostic("unrecognized chart element");
+    assert.equal(blockedOverlay.className, "fixture-popover");
+    assert.equal(blockedOverlay.coordinateSpace, "viewport-relative DIP");
+    const { x, y, width, height } = blockedOverlay.boundary;
+    const [a, b, w, h] = fitted;
+    assert.ok(a + w <= x || x + width <= a || b + h <= y || y + height <= b);
+    await fillRegion(unknown, full);
+    await unknown.eval("document.querySelector('#approve').click()");
+    await waitFor(
+      () =>
+        unknown.eval(
+          "document.querySelector('#selection-error').textContent.includes('overlay obscures')",
+        ),
+      "manual crop cannot include unknown overlay",
+    );
+    assert.equal((await state()).region, null);
+    await fillRegion(unknown, fitted);
+    await approveSelector(unknown);
+    await status("ready");
+    await call({ type: "capture" });
+    await setOverlay("none");
+    console.log(
+      "TradeOne passive legend, unknown overlay exclusion, and safe diagnostics passed.",
+    );
+  }
   for (const [label, url] of cases) {
     console.log("Checking offline broker fixture:", label);
     const local = await page(url);
@@ -960,7 +1031,10 @@ async function brokerChecks(scratch) {
       ["undefined", "undefined", "undefined"],
     );
     await status("detected");
-    if (label === "Angel One") await completeAngelChart(local);
+    if (label === "Angel One") {
+      await completeAngelChart(local);
+      await tradeOneOverlay(local);
+    }
     const baseline = (await state()).scan.total;
     await selectChart();
     await approveRegion(label === "Angel One");

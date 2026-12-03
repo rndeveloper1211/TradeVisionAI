@@ -15,8 +15,20 @@ export type RegionIssue = {
   reason: RegionReason;
   boundary: Rect;
   edges?: ("left" | "top" | "right" | "bottom")[];
+  overlay?: OverlayDiagnostic;
 };
-export type Exclusion = { reason: RegionReason; boundary: Rect };
+export type OverlayDiagnostic = {
+  tag: string;
+  className: string;
+  boundary: Rect;
+  frame: "top document" | "verified chart iframe";
+  coordinateSpace: "viewport-relative DIP";
+  reason:
+    | "unrecognized chart element"
+    | "element in front of chart iframe"
+    | "verified passive legend label";
+};
+export type Exclusion = Pick<RegionIssue, "reason" | "boundary" | "overlay">;
 export type RegionMeasurement = {
   boundary: Rect;
   region: Rect | null;

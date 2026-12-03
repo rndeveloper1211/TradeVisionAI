@@ -3,15 +3,32 @@ import { rectSchema, type Rect } from "../../shared/schemas/ipc";
 import {
   measureChartRegion,
   type Exclusion,
+  type OverlayDiagnostic,
   type RegionReason,
 } from "./chart-region";
 import type { ChartAdapter, Library } from "./adapters";
 
+const overlaySchema = z.object({
+  tag: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/),
+  className: z
+    .string()
+    .max(160)
+    .regex(/^[\w -]*$/),
+  boundary: rectSchema,
+  frame: z.enum(["top document", "verified chart iframe"]),
+  coordinateSpace: z.literal("viewport-relative DIP"),
+  reason: z.enum([
+    "unrecognized chart element",
+    "element in front of chart iframe",
+    "verified passive legend label",
+  ]),
+});
 const proof = z.object({
   kind: z.literal("ready"),
   stamp: z.string().max(200),
   box: z.array(z.number().finite()).length(4),
   region: rectSchema,
+  overlay: overlaySchema.optional(),
 });
 export const probeSchema = z.union([
   proof,
@@ -32,6 +49,7 @@ export const probeSchema = z.union([
           "frame",
         ]),
         boundary: rectSchema,
+        overlay: overlaySchema.optional(),
         edges: z.array(z.enum(["left", "top", "right", "bottom"])).optional(),
       })
       .optional(),
@@ -43,6 +61,7 @@ type ProbeOptions = {
   region?: Rect;
   viewport: Rect;
   zoom: number;
+  angelOne: boolean;
 };
 type Evidence = {
   elements: WeakMap<Element, number>;
@@ -50,6 +69,7 @@ type Evidence = {
   id: string;
   risk: number;
   watched: WeakSet<Document>;
+  overlays: WeakMap<Element, Set<Element>>;
 };
 
 // This function is serialized into an isolated Chromium world. It reads layout
@@ -65,6 +85,7 @@ function inspectChart(
     id: crypto.randomUUID(),
     risk: 0,
     watched: new WeakSet<Document>(),
+    overlays: new WeakMap<Element, Set<Element>>(),
   });
   const sensitive =
     /(?:^|[\W_])(?:auth(?:entication)?|username|credential|mobile|phone|login|sign[\W_]*in|sign[\W_]*up|register|otp|totp|pin|password|passcode|verify|payment|checkout|deposit|withdraw|funds|kyc|onboard(?:ing)?|account[\W_]*(?:detail|profile|modal)|bank[\W_]*(?:detail|account)|order[\W_]*(?:form|ticket|modal))(?:$|[\W_])/i;
@@ -262,6 +283,35 @@ function inspectChart(
       ? { reason, boundary }
       : undefined;
   };
+  const overlayAt = (el: Element, layer: Layer, crossesFrame = false) => {
+    const issue = issueAt("overlay", el, layer);
+    if (!issue) return;
+    const tag = /^[a-z][a-z0-9-]{0,30}$/.test(el.localName)
+      ? el.localName
+      : "redacted";
+    const className = [...el.classList]
+      .filter(
+        (token) =>
+          /^[a-zA-Z_-][\w-]{0,47}$/.test(token) &&
+          !/account|client|customer|user|session|secret|token|email|mobile|phone|\d{5}/i.test(
+            token,
+          ),
+      )
+      .slice(0, 4)
+      .join(" ")
+      .slice(0, 160);
+    const overlay: OverlayDiagnostic = {
+      tag,
+      className,
+      boundary: issue.boundary,
+      frame: layer.frame ? "verified chart iframe" : "top document",
+      coordinateSpace: "viewport-relative DIP",
+      reason: crossesFrame
+        ? "element in front of chart iframe"
+        : "unrecognized chart element",
+    };
+    return { ...issue, overlay };
+  };
   const category = (el: Element): RegionReason => {
     const label = [
       "id",
@@ -387,11 +437,45 @@ function inspectChart(
     'button,a,[role="button"],[role="menu"],[role="listbox"],[role="alert"],aside,nav';
   const sensitiveParts =
     '[data-name*="order" i],[data-name*="position" i],[data-name*="account" i],[data-name*="balance" i],[data-testid*="order" i],[data-testid*="position" i],[data-testid*="account" i],[class*="order-panel" i],[class*="order-ticket" i],[class*="order-entry" i],[class*="orders-panel" i],[class*="positions-panel" i],[class*="account-info" i],[class*="account-summary" i],[class*="balance-panel" i],[class*="portfolio-panel" i]';
+  const unsafe = controls + "," + dialogs + "," + sensitiveParts;
+  const legendLabel = (el: Element, host: Element, layer: Layer) => {
+    if (!options.angelOne || !layer.frame || el.closest(unsafe + "," + widgets))
+      return false;
+    // TradeOne styles these passive TradingView title and interval nodes.
+    const label = el.closest(
+      '[data-name="legend-source-interval"],[class|="titlesWrapper"]',
+    );
+    const series = label?.closest('[data-name|="legend-series-item"]');
+    const inline = "div,span,b,strong,small,em";
+    return !!(
+      label &&
+      series &&
+      host.contains(series) &&
+      label.matches(inline) &&
+      [label, ...label.querySelectorAll("*")].every(
+        (node) =>
+          node.matches(inline) &&
+          !fieldRisk(node) &&
+          !node.matches(
+            unsafe +
+              "," +
+              widgets +
+              ',[role="tooltip"],[tabindex],[contenteditable],[onclick]',
+          ),
+      )
+    );
+  };
   type Piece = { el: Element; box: Box; layout: boolean };
   let candidateFound = false;
   let closestIssue: ReturnType<typeof measure>["issue"];
   let best:
-    | { kind: "ready"; stamp: string; box: number[]; region: Rect }
+    | {
+        kind: "ready";
+        stamp: string;
+        box: number[];
+        region: Rect;
+        overlay?: OverlayDiagnostic;
+      }
     | undefined;
   const blockersFor = (layer: Layer, host: Element) =>
     [
@@ -473,14 +557,43 @@ function inspectChart(
       if (pieces.length > 64) continue;
       const guards: Exclusion[] = blockersFor(layer, host);
       if (layer.frame) guards.push(...blockersFor(root, host));
+      const cached = evidence.overlays.get(host) ?? new Set<Element>();
+      const excludeOverlay = (element: Element, from: Layer) => {
+        const issue = overlayAt(element, from, from !== layer);
+        if (!issue || (cached.size >= 8 && !cached.has(element))) return;
+        cached.add(element);
+        evidence.overlays.set(host, cached);
+        guards.push(issue);
+        return issue;
+      };
+      if (options.angelOne)
+        for (const element of cached) {
+          const from = element.ownerDocument === layer.doc ? layer : root;
+          if (
+            !element.isConnected ||
+            !visible(element, from.doc) ||
+            legendLabel(element, host, from)
+          ) {
+            cached.delete(element);
+          } else {
+            excludeOverlay(element, from);
+          }
+        }
       // Only pieces of this verified chart can contribute to the region.
-      const measured = measure(
-        pieces.map((piece) => piece.box),
-        guards,
-        plot,
-        crop,
-      );
-      const checkHit = (region: Rect, known: Piece[]) => {
+      const measureHost = (zones: Piece[]) =>
+        measure(
+          zones.map((piece) => piece.box),
+          guards,
+          plot,
+          crop,
+        );
+      let measured = measureHost(pieces);
+      let verifiedLabel: OverlayDiagnostic | undefined;
+      type HitIssue = NonNullable<ReturnType<typeof measure>["issue"]> & {
+        element?: Element;
+        from?: Layer;
+      };
+      const checkHit = (region: Rect, known: Piece[]): HitIssue | undefined => {
         const samples = crop
           ? [0.02, 0.25, 0.5, 0.75, 0.98]
           : [0.02, 0.2, 0.5, 0.8, 0.98];
@@ -495,7 +608,14 @@ function inspectChart(
               : null;
             if (layer.frame && external !== layer.frame)
               return external
-                ? issueAt("overlay", external, root)
+                ? {
+                    ...(overlayAt(external, root, true) ?? {
+                      reason: "overlay" as const,
+                      boundary: region,
+                    }),
+                    element: external,
+                    from: root,
+                  }
                 : { reason: "overlay" as const, boundary: region };
             const front = layer.doc.elementFromPoint(
               px - layer.x,
@@ -503,7 +623,7 @@ function inspectChart(
             );
             const safe =
               front &&
-              !front.closest(controls + "," + dialogs + "," + sensitiveParts) &&
+              !front.closest(unsafe) &&
               known.some((piece) => {
                 // Chromium hit-tests rasterized edges. A neighboring verified
                 // component may win within one DIP of a shared boundary.
@@ -539,17 +659,49 @@ function inspectChart(
                   (front.contains(piece.el) && host.contains(front))
                 );
               });
+            if (!safe && front && legendLabel(front, host, layer)) {
+              const detail = overlayAt(front, layer)?.overlay;
+              if (detail && !verifiedLabel)
+                verifiedLabel = {
+                  ...detail,
+                  reason: "verified passive legend label",
+                };
+              continue;
+            }
             if (!safe)
               return front
-                ? (issueAt("overlay", front, layer) ?? {
-                    reason: "overlay" as const,
-                    boundary: region,
-                  })
+                ? {
+                    ...(overlayAt(front, layer) ?? {
+                      reason: "overlay" as const,
+                      boundary: region,
+                    }),
+                    element: front,
+                    from: layer,
+                  }
                 : { reason: "overlay" as const, boundary: region };
           }
       };
       let region = measured.region && (crop ?? pixels(measured.region, true));
       let obscured = region && checkHit(region, pieces);
+      if (options.angelOne) {
+        // Keep opaque or unknown elements excluded; refit around them instead of
+        // making the entire chart ineligible. Reuse their live bounds on approval.
+        for (
+          let attempt = 0;
+          obscured?.element && obscured.from && attempt < 8;
+          attempt++
+        ) {
+          if (
+            cached.has(obscured.element) ||
+            !excludeOverlay(obscured.element, obscured.from) ||
+            crop
+          )
+            break;
+          measured = measureHost(pieces);
+          region = measured.region && pixels(measured.region, true);
+          obscured = region && checkHit(region, pieces);
+        }
+      }
       if (!crop && obscured) {
         const fallback = measure([plot], guards, plot).region;
         region = fallback && pixels(fallback, true);
@@ -560,7 +712,12 @@ function inspectChart(
         if (issue && (!closestIssue || closestIssue.reason === "outside")) {
           const boundary = pixels(issue.boundary, issue.reason === "outside");
           if (boundary.width > 0 && boundary.height > 0)
-            closestIssue = { ...issue, boundary };
+            closestIssue = {
+              reason: issue.reason,
+              edges: issue.edges,
+              overlay: issue.overlay,
+              boundary,
+            };
         }
         continue;
       }
@@ -579,6 +736,8 @@ function inspectChart(
           measured.boundary.height,
         ],
         region,
+        overlay:
+          guards.find((guard) => guard.overlay)?.overlay ?? verifiedLabel,
       };
       if (crop) return result;
       if (
@@ -601,5 +760,5 @@ export function chartProbe(
   zoom: number,
   region?: Rect,
 ) {
-  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, viewport, zoom, region })},${measureChartRegion.toString()})`;
+  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, angelOne: adapter.id === "angel-one", viewport, zoom, region })},${measureChartRegion.toString()})`;
 }

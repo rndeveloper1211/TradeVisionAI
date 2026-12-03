@@ -5,7 +5,7 @@ import type { Frame, Rect } from "../../shared/schemas/ipc";
 import type { Settings } from "../../shared/schemas/settings";
 import type { CaptureStatus } from "../../shared/types/capture";
 import { captureRoute } from "./adapters";
-import type { RegionIssue } from "./chart-region";
+import type { OverlayDiagnostic, RegionIssue } from "./chart-region";
 import { chartProbe, probeSchema } from "./chart-probe";
 import { blank, fits, signature, similarity } from "./image";
 
@@ -73,6 +73,7 @@ export class Capture {
     private showPreview: (frame: Frame) => void,
     private emit: () => void,
     private pause: () => void,
+    private reportOverlay: (detail: OverlayDiagnostic) => void,
   ) {}
   private setStatus(state: CaptureStatus["state"], detail: string) {
     if (this.status.state === state && this.status.detail === detail) return;
@@ -138,7 +139,7 @@ export class Capture {
       this.polling = false;
     }
   }
-  async verify(region?: Rect) {
+  async verify(region?: Rect, diagnoseOverlay = false) {
     const current = this.browser.current,
       bounds = this.browser.bounds,
       version = this.version;
@@ -225,6 +226,11 @@ export class Capture {
         "The chart safety check could not read the page. Reload the chart and try again.",
       );
     const result = verified.data;
+    if (diagnoseOverlay) {
+      const overlay =
+        result.kind === "ready" ? result.overlay : result.issue?.overlay;
+      if (overlay) this.reportOverlay(overlay);
+    }
     if (result.kind === "loading")
       throw new CaptureGateError(
         "loading",
@@ -272,7 +278,7 @@ export class Capture {
   async startSelection() {
     const version = this.version;
     try {
-      return await this.verify();
+      return await this.verify(undefined, true);
     } catch (error) {
       if (version === this.version) this.failure(error, this.approval);
       throw error;
@@ -281,7 +287,7 @@ export class Capture {
   async approve(rect: Rect, valid = () => true) {
     const version = this.version;
     try {
-      const { current, url, proof } = await this.verify(rect);
+      const { current, url, proof } = await this.verify(rect, true);
       if (!valid()) throw Error("The selector was closed before approval.");
       this.reference = undefined;
       this.previous = undefined;

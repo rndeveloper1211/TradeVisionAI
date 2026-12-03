@@ -12,7 +12,7 @@ import {
   type IpcMainInvokeEvent,
   type Session,
 } from "electron";
-import { readFile, access } from "node:fs/promises";
+import { readFile, access, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Browser } from "./browser/browser";
@@ -368,6 +368,13 @@ async function run() {
     },
     emit,
     pauseCapture,
+    (detail) => {
+      void writeFile(
+        join(app.getPath("userData"), "chart-overlay-diagnostic.json"),
+        JSON.stringify({ time: new Date().toISOString(), ...detail }, null, 2),
+        "utf8",
+      ).catch(() => undefined);
+    },
   );
   const scanner = new Scanner(
     () => settings.scanner,

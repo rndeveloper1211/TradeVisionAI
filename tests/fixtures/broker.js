@@ -76,6 +76,21 @@ function fixtureScreen(kind) {
   document.querySelector("#auth")?.remove();
   document.querySelector("#chart-controls")?.remove();
   if (kind === "none") return;
+  if (kind === "tradeone-legend" || kind === "unrecognized-overlay") {
+    const overlay = document.createElement("div");
+    overlay.id = "chart-controls";
+    overlay.style.cssText = `left:${Math.round(plot.clientWidth * 0.2) - 22}px;top:${Math.round(plot.clientHeight * 0.2) - 10}px;width:44px;height:20px;background:#263749`;
+    if (kind === "tradeone-legend") {
+      overlay.dataset.name = "legend-series-item-fixture";
+      overlay.innerHTML =
+        '<span class="titlesWrapper-fixture" data-name="legend-source-interval" style="display:block;height:100%">5m</span>';
+    } else {
+      overlay.className = "fixture-popover session-secret-fixture";
+      overlay.textContent = "Mock overlay text";
+    }
+    plot.querySelector(".complete-chart").append(overlay);
+    return;
+  }
   if (kind === "overlap") {
     const control = document.createElement("button");
     control.id = "chart-controls";
