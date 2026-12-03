@@ -1,0 +1,152 @@
+import { z } from "zod";
+import type { CaptureStatus } from "../types/capture";
+import type { WindowInsets } from "../utils/geometry";
+import { settingsSchema } from "./settings";
+import {
+  displayModeSchema,
+  workspaceUpdateSchema,
+  type WorkspacePreferences,
+} from "./workspace";
+export const rectSchema = z
+  .object({
+    x: z.number().int().min(0).max(32768),
+    y: z.number().int().min(0).max(32768),
+    width: z.number().int().min(1).max(32768),
+    height: z.number().int().min(1).max(32768),
+  })
+  .strict();
+export type Rect = z.infer<typeof rectSchema>;
+const id = z.string().uuid();
+export const commandSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.enum([
+        "state",
+        "back",
+        "forward",
+        "refresh",
+        "resetZoom",
+        "stopLoad",
+        "fixture",
+        "external",
+        "clearData",
+        "logout",
+        "select",
+        "customChart",
+        "fullTab",
+        "clearRegion",
+        "start",
+        "pause",
+        "resume",
+        "stop",
+        "capture",
+        "analyze",
+        "both",
+        "chooseDir",
+        "deleteHistory",
+        "history",
+      ]),
+    })
+    .strict(),
+  z
+    .object({ type: z.literal("new"), url: z.string().max(4096).optional() })
+    .strict(),
+  z.object({ type: z.enum(["switch", "close"]), id }).strict(),
+  z.object({ type: z.literal("navigate"), url: z.string().max(4096) }).strict(),
+  z
+    .object({ type: z.literal("zoom"), zoom: z.number().min(0.5).max(2) })
+    .strict(),
+  z
+    .object({ type: z.literal("workspace"), changes: workspaceUpdateSchema })
+    .strict(),
+  z
+    .object({ type: z.literal("displayMode"), mode: displayModeSchema })
+    .strict(),
+  z
+    .object({
+      type: z.literal("bounds"),
+      revision: z.number().int().nonnegative(),
+      bounds: rectSchema.nullable(),
+    })
+    .strict(),
+  z.object({ type: z.literal("settings"), settings: settingsSchema }).strict(),
+  z
+    .object({
+      type: z.literal("historyItem"),
+      name: z.string().regex(/^tv-[\da-f-]+\.jpg$/),
+    })
+    .strict(),
+]);
+export const selectionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("ready") }).strict(),
+  z.object({ type: z.literal("cancel") }).strict(),
+  z.object({ type: z.literal("approve"), rect: rectSchema }).strict(),
+]);
+export type Command = z.infer<typeof commandSchema>;
+export type SelectionCommand = z.infer<typeof selectionSchema>;
+export type SelectionResult =
+  | { bounds: Rect; initial: Rect | null }
+  | { error: string }
+  | null;
+export type Tab = {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+  secure: boolean;
+  zoom: number;
+  back: boolean;
+  forward: boolean;
+  error: string;
+};
+export type Scan = {
+  status: "stopped" | "running" | "paused" | "waiting";
+  next: number | null;
+  last: number | null;
+  total: number;
+  skipped: number;
+  duration: number | null;
+  analysis: string;
+  error: string;
+};
+export type HistoryItem = { name: string; modified: number; bytes: number };
+export type State = {
+  tabs: Tab[];
+  active: string | null;
+  workspace: WorkspacePreferences;
+  window: {
+    fullscreen: boolean;
+    maximized: boolean;
+    minimized: boolean;
+    viewport: Rect | null;
+    insets: WindowInsets;
+  };
+  layoutRevision: number;
+  region: Rect | null;
+  captureStatus: CaptureStatus;
+  scan: Scan;
+  settings: z.infer<typeof settingsSchema>;
+  error: string;
+};
+export type Frame = {
+  url: string;
+  time: number;
+  width: number;
+  height: number;
+};
+export type Result =
+  | {
+      ok: true;
+      state?: State;
+      history?: HistoryItem[];
+      frame?: Frame;
+      directory?: string;
+    }
+  | { ok: false; error: string };
+export interface Bridge {
+  command(command: Command): Promise<Result>;
+  onState(listener: (state: State) => void): () => void;
+  onFrame(listener: (frame: Frame | null) => void): () => void;
+  onTone(listener: (tone: "soft" | "bright") => void): () => void;
+  selection(command: SelectionCommand): Promise<SelectionResult>;
+}

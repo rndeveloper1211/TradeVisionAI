@@ -1,0 +1,718 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  RotateCw,
+  RotateCcw,
+  Square,
+  X,
+  Plus,
+  Lock,
+  Globe2,
+  ExternalLink,
+  Maximize2,
+  ChartCandlestick,
+  Crosshair,
+  Play,
+  Pause,
+  Camera,
+  ScanLine,
+  WandSparkles,
+  SlidersHorizontal,
+  PanelRightOpen,
+} from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { brokers, fixture } from "../../../shared/constants/catalog";
+import type { Frame, State } from "../../../shared/schemas/ipc";
+import type { Send } from "../../services/desktop";
+import { Analysis } from "../analysis/Analysis";
+import { captureLabels } from "../../../shared/types/capture";
+import {
+  analysisWidths,
+  zoomOptions,
+} from "../../../shared/constants/workspace";
+import type { DisplayMode } from "../../../shared/schemas/workspace";
+import {
+  chartBounds,
+  preferredAnalysisWidth,
+} from "../../../shared/utils/geometry";
+export const modes = {
+  smart: "Smart Auto",
+  fixed: "Fixed Interval",
+  manual: "Manual",
+} as const;
+export const ist = (date: number | null | undefined) =>
+  date
+    ? new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(date)
+    : "—";
+function Icon({
+  label,
+  children,
+  onClick,
+  disabled = false,
+}: {
+  label: string;
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Button
+      title={label}
+      aria-label={label}
+      size="icon"
+      variant="ghost"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  );
+}
+export function Workspace({
+  state,
+  frame,
+  send,
+  settings,
+  connectionError,
+}: {
+  state: State;
+  connectionError: string;
+  frame: Frame | null;
+  send: Send;
+  settings: () => void;
+}) {
+  const active = state.tabs.find((t) => t.id === state.active);
+  const prefs = state.workspace;
+  const full = state.window.fullscreen;
+  const panelVisible = prefs.analysisVisible && !full;
+  const [url, setURL] = useState(active?.url ?? "");
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const dragStart = useRef<{ x: number; width: number; latest: number } | null>(
+    null,
+  );
+  const widthKey =
+    prefs.mode === "chart"
+      ? "chartWidth"
+      : prefs.mode === "analysis"
+        ? "focusedWidth"
+        : "analysisWidth";
+  const area = useRef<HTMLDivElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const lastBounds = useRef("");
+  const sendRef = useRef(send);
+  const revision = useRef(state.layoutRevision);
+  sendRef.current = send;
+  revision.current = state.layoutRevision;
+  useEffect(() => setURL(active?.url ?? ""), [active?.id, active?.url]);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    let raf = 0;
+    const publish = () => {
+      const bounds = chartBounds(
+        el.getBoundingClientRect(),
+        window.innerWidth,
+        window.innerHeight,
+      );
+      const current = revision.current;
+      const key = JSON.stringify([current, bounds]);
+      if (key !== lastBounds.current) {
+        lastBounds.current = key;
+        void sendRef.current({ type: "bounds", bounds, revision: current });
+      }
+    };
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(publish);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    if (workspace.current) observer.observe(workspace.current);
+    window.addEventListener("resize", update);
+    el.addEventListener("layout-sync", update);
+    update();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", update);
+      el.removeEventListener("layout-sync", update);
+      lastBounds.current = "";
+      void sendRef.current({
+        type: "bounds",
+        bounds: null,
+        revision: revision.current,
+      });
+    };
+  }, []);
+  useLayoutEffect(() => {
+    area.current?.dispatchEvent(new Event("layout-sync"));
+  }, [
+    state.layoutRevision,
+    prefs.navCollapsed,
+    prefs.mode,
+    panelVisible,
+    full,
+  ]);
+  useLayoutEffect(() => {
+    strip.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [state.active, state.layoutRevision, panelVisible]);
+  useEffect(() => {
+    const tabs = strip.current;
+    if (!tabs) return;
+    const scroll = (event: WheelEvent) => {
+      if (
+        !event.deltaX &&
+        event.deltaY &&
+        tabs.scrollWidth > tabs.clientWidth &&
+        !event.ctrlKey
+      ) {
+        event.preventDefault();
+        tabs.scrollLeft += event.deltaY;
+      }
+    };
+    tabs.addEventListener("wheel", scroll, { passive: false });
+    return () => tabs.removeEventListener("wheel", scroll);
+  }, []);
+  useEffect(() => {
+    const shortcuts = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (
+        event.repeat ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.metaKey ||
+        (target instanceof HTMLElement &&
+          target.closest(
+            "input,textarea,select,[contenteditable]:not([contenteditable=false])",
+          ))
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        (key === "f11" || (key === "escape" && full))
+      ) {
+        event.preventDefault();
+        void sendRef.current({
+          type: "displayMode",
+          mode: full ? prefs.mode : "fullscreen",
+        });
+      } else if (event.ctrlKey && event.shiftKey && key === "a" && !full) {
+        event.preventDefault();
+        void sendRef.current({
+          type: "workspace",
+          changes: { analysisVisible: !prefs.analysisVisible },
+        });
+      } else if (event.ctrlKey && !event.shiftKey && key === "0" && active) {
+        event.preventDefault();
+        void sendRef.current({ type: "resetZoom" });
+      }
+    };
+    window.addEventListener("keydown", shortcuts);
+    return () => window.removeEventListener("keydown", shortcuts);
+  }, [full, prefs.mode, prefs.analysisVisible, active?.id]);
+  const togglePanel = () =>
+    void send({
+      type: "workspace",
+      changes: { analysisVisible: !panelVisible },
+    });
+  const clampWidth = (width: number) =>
+    Math.min(
+      analysisWidths.maximum,
+      Math.max(analysisWidths.minimum, Math.round(width)),
+    );
+  const saveWidth = (width: number) =>
+    void send({
+      type: "workspace",
+      changes: { [widthKey]: clampWidth(width) },
+    });
+  const shownWidth = dragWidth ?? preferredAnalysisWidth(prefs);
+  const beginDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const width = workspace.current
+      ?.querySelector(".analysis")
+      ?.getBoundingClientRect().width;
+    if (!width) return;
+    dragStart.current = { x: event.clientX, width, latest: width };
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const updateDrag = (event: PointerEvent<HTMLDivElement>) => {
+    const start = dragStart.current;
+    if (!start) return;
+    start.latest = clampWidth(start.width + start.x - event.clientX);
+    setDragWidth(start.latest);
+  };
+  const endDrag = (commit: boolean) => {
+    const start = dragStart.current;
+    dragStart.current = null;
+    if (commit && start && Math.abs(start.latest - start.width) >= 1)
+      saveWidth(start.latest);
+    setDragWidth(null);
+  };
+  const displayMode = full ? "fullscreen" : prefs.mode;
+  const error =
+    connectionError || state.error || state.scan.error || active?.error;
+  const scan = state.scan;
+  const scanning = scan.status === "running" || scan.status === "waiting";
+  const canCapture = !!state.region && state.captureStatus.state !== "approved";
+  return (
+    <div className="work" data-full={full}>
+      <div className="workspace-tools">
+        <div className="scanner-bar" aria-label="Scanner controls">
+          <div
+            className={"status-pill " + (scanning ? "positive" : "")}
+            title={`Scanner ${scan.status}`}
+          >
+            <i />
+            <span>{scan.status === "waiting" ? "Waiting" : scan.status}</span>
+          </div>
+          <Button
+            size="small"
+            variant="primary"
+            title={
+              scanning
+                ? "Pause scanner"
+                : scan.status === "paused"
+                  ? "Resume scanner"
+                  : "Start Scanner"
+            }
+            aria-label={
+              scanning
+                ? "Pause scanner"
+                : scan.status === "paused"
+                  ? "Resume scanner"
+                  : "Start Scanner"
+            }
+            disabled={!canCapture || state.settings.scanner.mode === "manual"}
+            onClick={() =>
+              void send({
+                type: scanning
+                  ? "pause"
+                  : scan.status === "paused"
+                    ? "resume"
+                    : "start",
+              })
+            }
+          >
+            {scanning ? <Pause size={14} /> : <Play size={14} />}{" "}
+            <span>
+              {scanning
+                ? "Pause"
+                : scan.status === "paused"
+                  ? "Resume"
+                  : "Start Scanner"}
+            </span>
+          </Button>
+          <Icon
+            label="Stop Scanner"
+            disabled={scan.status === "stopped"}
+            onClick={() => void send({ type: "stop" })}
+          >
+            <Square />
+          </Icon>
+          <span className="divider" />
+          <Button
+            size="small"
+            disabled={!canCapture}
+            title="Capture Now"
+            aria-label="Capture Now"
+            onClick={() => void send({ type: "capture" })}
+          >
+            <Camera size={15} /> <span>Capture Now</span>
+          </Button>
+          <Button
+            size="small"
+            disabled={!scan.last}
+            title="Analyze Now"
+            aria-label="Analyze Now"
+            onClick={() => void send({ type: "analyze" })}
+          >
+            <ScanLine size={15} /> <span>Analyze Now</span>
+          </Button>
+          <Button
+            size="small"
+            disabled={!canCapture}
+            title="Capture & Analyze"
+            aria-label="Capture & Analyze"
+            onClick={() => void send({ type: "both" })}
+          >
+            <WandSparkles size={15} /> <span>Capture &amp; Analyze</span>
+          </Button>
+          <span className="divider" />
+          <Button
+            size="small"
+            title={canCapture ? "Change Region" : "Select Region"}
+            aria-label={canCapture ? "Change Region" : "Select Region"}
+            onClick={() => void send({ type: "select" })}
+            disabled={!active?.url || active.loading}
+          >
+            <Crosshair size={15} />{" "}
+            <span>{canCapture ? "Change Region" : "Select Region"}</span>
+          </Button>
+          {state.settings.scanner.allowFullTab && (
+            <Icon
+              label="Approve Full Tab"
+              onClick={() => void send({ type: "fullTab" })}
+            >
+              <Maximize2 />
+            </Icon>
+          )}
+          {canCapture && (
+            <Icon
+              label="Clear Region"
+              onClick={() => void send({ type: "clearRegion" })}
+            >
+              <X />
+            </Icon>
+          )}
+          <Icon label="Scanner Settings" onClick={settings}>
+            <SlidersHorizontal />
+          </Icon>
+        </div>
+        <div className="display-controls">
+          {!full && (
+            <Icon
+              label={
+                panelVisible
+                  ? "Hide AI analysis (Ctrl+Shift+A)"
+                  : "Show AI analysis (Ctrl+Shift+A)"
+              }
+              onClick={togglePanel}
+            >
+              <PanelRightOpen />
+            </Icon>
+          )}
+          <select
+            aria-label="Workspace mode"
+            value={displayMode}
+            onChange={(e) =>
+              void send({
+                type: "displayMode",
+                mode: e.target.value as DisplayMode,
+              })
+            }
+          >
+            <option value="standard">Standard Mode</option>
+            <option value="chart">Chart Focus Mode</option>
+            <option value="fullscreen">Full Screen Chart Mode</option>
+            <option value="analysis">Analysis Focus Mode</option>
+          </select>
+        </div>
+      </div>
+      <div
+        className="split"
+        ref={workspace}
+        style={
+          panelVisible
+            ? {
+                gridTemplateColumns: `minmax(0,1fr) 7px min(${shownWidth}px, 48%)`,
+              }
+            : undefined
+        }
+      >
+        <section className="browser" aria-label="Embedded browser">
+          <div className="tabs-bar">
+            <div
+              className="tab-strip"
+              ref={strip}
+              role="tablist"
+              aria-label="Browser tabs"
+            >
+              {state.tabs.map((tab) => (
+                <div
+                  className="tab-wrap"
+                  key={tab.id}
+                  data-active={state.active === tab.id}
+                >
+                  <button
+                    role="tab"
+                    aria-selected={state.active === tab.id}
+                    title={tab.title}
+                    onClick={() => void send({ type: "switch", id: tab.id })}
+                  >
+                    <Globe2 size={14} />
+                    <span>{tab.loading ? "Loading…" : tab.title}</span>
+                  </button>
+                  <Icon
+                    label={`Close ${tab.title}`}
+                    onClick={() => void send({ type: "close", id: tab.id })}
+                  >
+                    <X />
+                  </Icon>
+                </div>
+              ))}
+            </div>
+            <Icon label="New tab" onClick={() => void send({ type: "new" })}>
+              <Plus />
+            </Icon>
+          </div>
+          <form
+            className="address"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send({ type: "navigate", url });
+            }}
+          >
+            <Icon
+              label="Back"
+              disabled={!active?.back}
+              onClick={() => void send({ type: "back" })}
+            >
+              <ArrowLeft />
+            </Icon>
+            <Icon
+              label="Forward"
+              disabled={!active?.forward}
+              onClick={() => void send({ type: "forward" })}
+            >
+              <ArrowRight />
+            </Icon>
+            <Icon
+              label={active?.loading ? "Stop loading" : "Refresh"}
+              disabled={!active?.url}
+              onClick={() =>
+                void send({ type: active?.loading ? "stopLoad" : "refresh" })
+              }
+            >
+              {active?.loading ? <X /> : <RotateCw />}
+            </Icon>
+            <label className="url">
+              {active?.secure ? (
+                <Lock size={14} aria-label="HTTPS connection" />
+              ) : (
+                <Globe2 size={14} />
+              )}
+              <input
+                aria-label="Address bar"
+                value={url}
+                onChange={(e) => setURL(e.target.value)}
+                placeholder="Enter an HTTPS address"
+              />
+            </label>
+            <Button size="small" type="submit">
+              Go
+            </Button>
+            <select
+              aria-label="Browser zoom"
+              value={active?.zoom ?? state.settings.browser.zoom}
+              disabled={!active}
+              onChange={(e) =>
+                void send({ type: "zoom", zoom: Number(e.target.value) })
+              }
+            >
+              {[
+                ...new Set([
+                  ...zoomOptions,
+                  active?.zoom ?? state.settings.browser.zoom,
+                ]),
+              ]
+                .sort((a, b) => a - b)
+                .map((zoom) => (
+                  <option key={zoom} value={zoom}>
+                    {Math.round(zoom * 100)}%
+                  </option>
+                ))}
+            </select>
+            <Icon
+              label="Reset browser zoom (Ctrl+0)"
+              disabled={!active}
+              onClick={() => void send({ type: "resetZoom" })}
+            >
+              <RotateCcw />
+            </Icon>
+            <Icon
+              label="Open in Chrome"
+              disabled={!active?.url.startsWith("https://")}
+              onClick={() => void send({ type: "external" })}
+            >
+              <ExternalLink />
+            </Icon>
+          </form>
+          <div className="broker-row">
+            {Object.entries(brokers).map(([name, target]) => (
+              <Button
+                size="small"
+                className={
+                  ["Angel One", "Groww", "Zerodha"].includes(name)
+                    ? "broker-primary"
+                    : "broker-secondary"
+                }
+                key={name}
+                onClick={() => void send({ type: "new", url: target })}
+              >
+                {name}
+              </Button>
+            ))}
+            <select
+              aria-label="Open broker shortcut"
+              value=""
+              onChange={(e) => {
+                if (e.target.value)
+                  void send({ type: "new", url: e.target.value });
+              }}
+            >
+              <option value="">Brokers</option>
+              {Object.entries(brokers).map(([name, target]) => (
+                <option key={name} value={target}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="small"
+              className="custom-chart"
+              title="Verify this HTTPS page as a Custom Chart"
+              disabled={!active?.url.startsWith("https://") || active.loading}
+              onClick={() => void send({ type: "customChart" })}
+            >
+              Custom Chart
+            </Button>
+          </div>
+          <div className="viewport" ref={area} data-viewport>
+            {!active?.url && (
+              <div className="browser-home">
+                <div className="home-icon">
+                  <ChartCandlestick size={30} />
+                </div>
+                <h2>Open a chart to get started</h2>
+                <p>
+                  Choose a broker above or open the synthetic chart to try the
+                  scanner.
+                </p>
+                <Button
+                  variant="primary"
+                  onClick={() => void send({ type: "fixture" })}
+                >
+                  <ChartCandlestick size={16} /> Open local chart
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
+        {panelVisible && (
+          <>
+            <div
+              className="splitter"
+              role="separator"
+              aria-label="Resize analysis panel"
+              aria-orientation="vertical"
+              aria-valuemin={analysisWidths.minimum}
+              aria-valuemax={analysisWidths.maximum}
+              aria-valuenow={shownWidth}
+              tabIndex={0}
+              onPointerDown={beginDrag}
+              onPointerMove={updateDrag}
+              onPointerUp={(event) => {
+                updateDrag(event);
+                endDrag(true);
+              }}
+              onLostPointerCapture={() => endDrag(false)}
+              onPointerCancel={() => endDrag(false)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                  e.preventDefault();
+                  const width =
+                    workspace.current
+                      ?.querySelector(".analysis")
+                      ?.getBoundingClientRect().width ?? shownWidth;
+                  saveWidth(width + (e.key === "ArrowLeft" ? 16 : -16));
+                }
+              }}
+            />
+            <Analysis frame={frame} onCollapse={togglePanel} />
+          </>
+        )}
+      </div>
+      <div className="telemetry">
+        <span
+          className="capture-status"
+          role="status"
+          data-state={state.captureStatus.state}
+          title={state.captureStatus.detail}
+        >
+          {captureLabels[state.captureStatus.state]}
+        </span>
+        <span role="alert" className="telemetry-error" title={error}>
+          {error}
+        </span>
+        <span>
+          Mode <b>{modes[state.settings.scanner.mode]}</b>
+        </span>
+        <label>
+          Interval{" "}
+          <input
+            className="interval-inline"
+            key={state.settings.scanner.interval}
+            type="number"
+            min={1}
+            max={3600}
+            aria-label="Capture interval in seconds"
+            defaultValue={state.settings.scanner.interval}
+            onBlur={(e) => {
+              const interval = e.currentTarget.valueAsNumber;
+              if (
+                Number.isInteger(interval) &&
+                interval >= 1 &&
+                interval <= 3600 &&
+                interval !== state.settings.scanner.interval
+              )
+                void send({
+                  type: "settings",
+                  settings: {
+                    ...state.settings,
+                    scanner: { ...state.settings.scanner, interval },
+                  },
+                });
+              else
+                e.currentTarget.value = String(state.settings.scanner.interval);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+          />{" "}
+          s
+        </label>
+        <span title={active?.title}>
+          Tab{" "}
+          <b>
+            {active?.url === fixture ? "Local Chart" : (active?.title ?? "—")}
+          </b>
+        </span>
+        <span>
+          Last <b>{ist(scan.last)}</b>
+        </span>
+        <span>
+          Next <b>{ist(scan.next)}</b>
+        </span>
+        <span>
+          Captured <b>{scan.total}</b>
+        </span>
+        <span>
+          Skipped <b>{scan.skipped}</b>
+        </span>
+        <span>
+          Processing{" "}
+          <b>{scan.duration === null ? "—" : `${scan.duration} ms`}</b>
+        </span>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,805 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  Notification,
+  protocol,
+  screen,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+  type Session,
+} from "electron";
+import { readFile, access } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { spawn } from "node:child_process";
+import { Browser } from "./browser/browser";
+import { Capture } from "./capture/capture";
+import { brokerAdapters } from "./capture/adapters";
+import { Scanner } from "./scheduler/scanner";
+import { JsonStore, SettingsStore } from "./storage/settings";
+import {
+  fitWindow,
+  sameBounds,
+  windowMinimum,
+  noInsets,
+  visibleWindowInsets,
+} from "../shared/utils/geometry";
+import {
+  layoutDefaults,
+  layoutSchema,
+  type DisplayMode,
+} from "../shared/schemas/workspace";
+import { History } from "./storage/history";
+import { Selection } from "./windows/selection";
+import { trustedFrame } from "./ipc/trust";
+import {
+  commandSchema,
+  selectionSchema,
+  type Command,
+  type Result,
+  type State,
+  type Frame,
+} from "../shared/schemas/ipc";
+import { fixture, fixtureDetail } from "../shared/constants/catalog";
+import { safeURL } from "./security/navigation";
+
+app.disableHardwareAcceleration();
+protocol.registerSchemesAsPrivileged([
+  { scheme: "tradevision-chart", privileges: { standard: true, secure: true } },
+  {
+    scheme: "tradevision-app",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
+const testProfile = !app.isPackaged
+  ? process.env.TV_DESKTOP_TEST_PROFILE
+  : undefined;
+if (testProfile) app.setPath("userData", resolve(testProfile));
+const renderer = "tradevision-app://desktop/index.html";
+const selector = "tradevision-app://desktop/selection.html";
+const rendererRoot = resolve(__dirname, "../../dist");
+const preload = resolve(__dirname, "../preload/index.cjs");
+const resource = app.isPackaged
+  ? join(process.resourcesPath, "chart")
+  : resolve(__dirname, "../../resources");
+
+function restrict(target: Session) {
+  target.setPermissionRequestHandler((_wc, _permission, callback) =>
+    callback(false),
+  );
+  target.setPermissionCheckHandler(() => false);
+  target.setDevicePermissionHandler(() => false);
+  target.on("will-download", (event) => event.preventDefault());
+}
+async function openChrome(url: string) {
+  const target = safeURL(url);
+  const candidates = [
+    process.env.PROGRAMFILES,
+    process.env["PROGRAMFILES(X86)"],
+    process.env.LOCALAPPDATA,
+  ];
+  for (const base of candidates) {
+    if (!base) continue;
+    const executable = join(
+      base,
+      "Google",
+      "Chrome",
+      "Application",
+      "chrome.exe",
+    );
+    try {
+      await access(executable);
+    } catch {
+      continue;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(executable, [target], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.once("error", reject);
+      child.once("spawn", () => {
+        child.unref();
+        resolve();
+      });
+    });
+    return;
+  }
+  throw Error(
+    "Chrome could not be located. Open this HTTPS address in your external browser.",
+  );
+}
+
+async function run() {
+  Menu.setApplicationMenu(null);
+  const store = new SettingsStore(
+    join(app.getPath("userData"), "preferences.json"),
+  );
+  let settings = await store.load(),
+    error = "",
+    frame: Frame | null = null,
+    lastAlert = 0;
+  const layoutStore = new JsonStore(
+    join(app.getPath("userData"), "workspace.json"),
+    layoutSchema,
+    layoutDefaults,
+  );
+  const layout = await layoutStore.load();
+  const display = layout.windowBounds
+    ? screen.getDisplayMatching(layout.windowBounds)
+    : screen.getPrimaryDisplay();
+  const area = display.workArea;
+  const initial = fitWindow(
+    layout.windowBounds ?? {
+      x: area.x + Math.max(0, Math.floor((area.width - 1200) / 2)),
+      y: area.y + Math.max(0, Math.floor((area.height - 780) / 2)),
+      width: 1200,
+      height: 780,
+    },
+    area,
+  );
+  const win = new BrowserWindow({
+    ...initial,
+    minWidth: Math.min(windowMinimum.width, area.width),
+    minHeight: Math.min(windowMinimum.height, area.height),
+    show: false,
+    title: "TradeVision AI",
+    backgroundColor: "#0b111a",
+    webPreferences: {
+      preload,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      webviewTag: false,
+    },
+  });
+  const fixtureBrokerSession =
+    !!testProfile && process.env.TV_DESKTOP_BROKER_FIXTURES === "1";
+  const remote = session.fromPartition(
+    fixtureBrokerSession
+      ? "tradevision-broker-test"
+      : "persist:tradevision-browser",
+  );
+  if (fixtureBrokerSession) {
+    const origins = new Set(
+      brokerAdapters.flatMap((adapter) =>
+        adapter.routes.map((route) => route.origin),
+      ),
+    );
+    origins.add("https://mychart.example.test");
+    origins.add("https://unverified.example.test");
+    const directory = resolve(__dirname, "../../tests/fixtures");
+    await remote.protocol.handle("https", async (request) => {
+      const url = new URL(request.url);
+      if (!origins.has(url.origin) || request.method !== "GET")
+        return new Response(null, { status: 404 });
+      const script = url.pathname === "/fixture-render.js";
+      return new Response(
+        await readFile(
+          join(directory, script ? "broker.js" : "broker.html"),
+          "utf8",
+        ),
+        {
+          headers: {
+            "Content-Type": script
+              ? "text/javascript; charset=utf-8"
+              : "text/html; charset=utf-8",
+            "Content-Security-Policy":
+              "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self' https://unverified.example.test; form-action 'none'; base-uri 'none'",
+          },
+        },
+      );
+    });
+  }
+  const local = session.fromPartition("tradevision-fixture");
+  for (const target of [remote, local, session.defaultSession])
+    restrict(target);
+  await protocol.handle("tradevision-app", async (request) => {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (
+      url.host !== "desktop" ||
+      request.method !== "GET" ||
+      !/^\/(index\.html|selection\.html|assets\/[\w-]+\.(?:js|css))$/.test(path)
+    )
+      return new Response(null, { status: 404 });
+    const type = path.endsWith(".js")
+      ? "text/javascript"
+      : path.endsWith(".css")
+        ? "text/css"
+        : "text/html";
+    try {
+      return new Response(
+        await readFile(join(rendererRoot, path.slice(1)), "utf8"),
+        { headers: { "Content-Type": type + "; charset=utf-8" } },
+      );
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  });
+  await local.protocol.handle("tradevision-chart", async (request) => {
+    const name =
+      request.url === fixture || request.url === fixtureDetail
+        ? "chart.html"
+        : request.url === "tradevision-chart://local/chart.js"
+          ? "chart.js"
+          : "";
+    if (!name || request.method !== "GET")
+      return new Response(null, { status: 404 });
+    return new Response(await readFile(join(resource, name), "utf8"), {
+      headers: {
+        "Content-Type":
+          name === "chart.html"
+            ? "text/html; charset=utf-8"
+            : "text/javascript; charset=utf-8",
+        "Content-Security-Policy":
+          "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+      },
+    });
+  });
+  const history = new History(
+    () => settings.scanner.storage,
+    join(app.getPath("userData"), "screenshots"),
+  );
+  let persistence: Promise<unknown> = Promise.resolve();
+  const enqueue = <T>(work: () => Promise<T>) => {
+    const pending = persistence.then(work);
+    persistence = pending.catch(() => undefined);
+    return pending;
+  };
+  let layoutRevision = 0;
+  const windowInsets = () => {
+    if (!win.isMaximized() && !win.isFullScreen()) return noInsets;
+    const display = screen.getDisplayMatching(win.getBounds());
+    return visibleWindowInsets(
+      win.getContentBounds(),
+      win.isFullScreen() ? display.bounds : display.workArea,
+    );
+  };
+  const state = (): State => ({
+    tabs: [...browser.tabs.items.values()].map((x) => x.tab),
+    active: browser.tabs.active,
+    workspace: layout.workspace,
+    window: {
+      fullscreen: win.isFullScreen(),
+      maximized: win.isMaximized(),
+      minimized: win.isMinimized(),
+      viewport: browser.viewport,
+      insets: windowInsets(),
+    },
+    layoutRevision,
+    region: capture.approval?.region ?? null,
+    captureStatus: capture.status,
+    scan: scanner.state,
+    settings,
+    error,
+  });
+  const send = (channel: string, value: unknown) => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed())
+      win.webContents.send(channel, value);
+  };
+  const emit = () => send("tradevision:state", state());
+  const report = (caught: unknown) => {
+    error = caught instanceof Error ? caught.message : String(caught);
+    emit();
+  };
+  const pauseCapture = () => {
+    if (
+      scanner.state.status === "running" ||
+      scanner.state.status === "waiting"
+    )
+      scanner.control("pause");
+  };
+  const invalidate = () => {
+    selection.close();
+    capture.clear();
+    pauseCapture();
+    emit();
+  };
+  const browser = new Browser(
+    win,
+    remote,
+    local,
+    emit,
+    invalidate,
+    (site) =>
+      (site ? layout.siteZoom[site] : undefined) ?? settings.browser.zoom,
+  );
+  const refreshLayout = () => {
+    layoutRevision++;
+    if (browser.bounds) browser.layout(null);
+    else invalidate();
+  };
+  const displayMode = (mode: DisplayMode) => {
+    const fullscreen = mode === "fullscreen";
+    if (mode !== "fullscreen" && mode !== layout.workspace.mode) {
+      layout.workspace = {
+        ...layout.workspace,
+        mode,
+        ...(mode === "chart"
+          ? { navCollapsed: true, analysisVisible: true }
+          : {}),
+        ...(mode === "analysis" ? { analysisVisible: true } : {}),
+      };
+    }
+    if (win.isFullScreen() !== fullscreen) win.setFullScreen(fullscreen);
+    refreshLayout();
+  };
+  const capture = new Capture(
+    browser,
+    win,
+    () => settings.scanner,
+    (newFrame, jpeg) => {
+      frame = newFrame;
+      send("tradevision:frame", frame);
+      if (settings.scanner.storage.enabled)
+        void enqueue(() => history.save(jpeg, newFrame.time)).catch(report);
+      const cfg = settings.scanner.alerts;
+      if (Date.now() - lastAlert >= 15_000 && (cfg.desktop || cfg.sound)) {
+        lastAlert = Date.now();
+        if (cfg.desktop && Notification.isSupported())
+          new Notification({
+            title: "TradeVision AI",
+            body: "Chart screenshot captured",
+            silent: true,
+          }).show();
+        if (cfg.sound) {
+          if (cfg.tone === "system") shell.beep();
+          else send("tradevision:tone", cfg.tone);
+        }
+      }
+    },
+    (preview) => {
+      frame = preview;
+      send("tradevision:frame", preview);
+    },
+    emit,
+    pauseCapture,
+  );
+  const scanner = new Scanner(
+    () => settings.scanner,
+    () => !!capture.approval && !selection.contents,
+    (automatic, valid) => capture.take(automatic, valid),
+    emit,
+  );
+  const selection = new Selection(
+    win,
+    selector,
+    preload,
+    (rect, valid) => capture.approve(rect, valid),
+    () => capture.preview(),
+    report,
+  );
+  const captureMonitor = setInterval(() => {
+    if (!selection.contents && !win.isDestroyed() && !win.isMinimized())
+      void capture.poll();
+  }, 900);
+  const shellURL = renderer;
+  const authorized = (
+    event: IpcMainInvokeEvent,
+    id: number | undefined,
+    url: string,
+  ) =>
+    trustedFrame(
+      id,
+      event.sender.id,
+      url,
+      event.senderFrame?.url,
+      !!event.senderFrame && !event.senderFrame.parent,
+    );
+  const ok = (more: Partial<Extract<Result, { ok: true }>> = {}): Result => ({
+    ok: true,
+    ...more,
+  });
+  let saving = false;
+  async function handle(command: Command): Promise<Result> {
+    if (!["state", "bounds"].includes(command.type)) error = "";
+    switch (command.type) {
+      case "state":
+        if (frame) send("tradevision:frame", frame);
+        return ok({ state: state() });
+      case "bounds": {
+        if (command.revision !== layoutRevision || win.isMinimized())
+          return ok();
+        const b = command.bounds,
+          [width = 0, height = 0] = win.getContentSize();
+        browser.layout(
+          b && b.x + b.width <= width && b.y + b.height <= height ? b : null,
+        );
+        break;
+      }
+      case "new":
+        browser.open(
+          command.url || settings.browser.home || undefined,
+          settings.browser.zoom,
+        );
+        break;
+      case "fixture":
+        browser.open(fixture, settings.browser.zoom, true);
+        break;
+      case "switch":
+        browser.switch(command.id);
+        break;
+      case "close":
+        browser.close(command.id);
+        break;
+      case "navigate": {
+        if (!browser.current || browser.current.adapter.fixture)
+          browser.open(command.url, settings.browser.zoom);
+        else browser.load(command.url);
+        break;
+      }
+      case "back":
+      case "forward":
+      case "refresh":
+      case "stopLoad":
+        browser.action(command.type);
+        break;
+      case "workspace": {
+        const next = { ...layout.workspace, ...command.changes };
+        if (JSON.stringify(next) !== JSON.stringify(layout.workspace)) {
+          layout.workspace = next;
+          refreshLayout();
+          await layoutStore.save(layout);
+        }
+        break;
+      }
+      case "displayMode":
+        displayMode(command.mode);
+        await layoutStore.save(layout);
+        break;
+      case "zoom":
+      case "resetZoom": {
+        const factor =
+          command.type === "zoom" ? command.zoom : settings.browser.zoom;
+        const site = browser.zoom(factor);
+        if (site) {
+          if (command.type === "zoom") layout.siteZoom[site] = factor;
+          else delete layout.siteZoom[site];
+          await layoutStore.save(layout);
+        }
+        break;
+      }
+      case "external":
+        await openChrome(browser.current?.tab.url ?? "");
+        break;
+      case "clearData":
+      case "logout": {
+        const current = browser.current;
+        if (
+          command.type === "logout" &&
+          !current?.tab.url.startsWith("https://")
+        )
+          throw Error("Open the broker site before clearing its session.");
+        const origin = current?.tab.url.startsWith("https://")
+          ? new URL(current.tab.url).origin
+          : undefined;
+        const confirm = await dialog.showMessageBox(win, {
+          type: "question",
+          message:
+            command.type === "logout"
+              ? "Clear the current site session?"
+              : "Clear all embedded browser data?",
+          detail: "This closes embedded tabs and can sign you out.",
+          buttons: ["Cancel", "Clear and sign out"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (confirm.response === 1) {
+          browser.closeAll();
+          await remote.clearStorageData(
+            command.type === "logout" && origin ? { origin } : undefined,
+          );
+          if (command.type === "clearData") {
+            await remote.clearCache();
+            await remote.clearAuthCache();
+          }
+          browser.open(undefined, settings.browser.zoom);
+        }
+        break;
+      }
+      case "customChart":
+      case "select": {
+        if (command.type === "customChart") browser.approveCustomChart();
+        pauseCapture();
+        const { bounds } = await capture.startSelection();
+        selection.open(bounds, capture.approval?.region ?? null);
+        capture.selecting();
+        break;
+      }
+      case "fullTab": {
+        if (!settings.scanner.allowFullTab)
+          throw Error("Enable full-tab approval in Scanner Settings first.");
+        const { bounds, version } = await capture.startSelection();
+        const confirm = await dialog.showMessageBox(win, {
+          type: "question",
+          message: "Approve the entire verified chart tab?",
+          detail:
+            "Approval applies to this tab, zoom and layout until any of them changes.",
+          buttons: ["Cancel", "Approve full tab"],
+          cancelId: 0,
+          defaultId: 0,
+        });
+        if (confirm.response === 1) {
+          if ((await capture.verify()).version !== version)
+            throw Error("The chart changed while permission was requested.");
+          await capture.approve({
+            x: 0,
+            y: 0,
+            width: bounds.width,
+            height: bounds.height,
+          });
+          await capture.preview();
+        }
+        break;
+      }
+      case "clearRegion":
+        invalidate();
+        if (scanner.state.status !== "stopped") scanner.control("stop");
+        break;
+      case "start":
+      case "pause":
+      case "resume":
+      case "stop":
+        scanner.control(command.type);
+        break;
+      case "capture":
+        await scanner.take();
+        break;
+      case "both":
+        await scanner.take(true);
+        break;
+      case "analyze":
+        await scanner.analyze();
+        break;
+      case "settings": {
+        if (saving) throw Error("Settings are already being saved.");
+        const next = command.settings;
+        if (next.browser.home) next.browser.home = safeURL(next.browser.home);
+        if (
+          next.scanner.storage.directory !== settings.scanner.storage.directory
+        )
+          throw Error("Use Choose directory to change the storage path.");
+        saving = true;
+        try {
+          await enqueue(async () => {
+            await store.save(next);
+            settings = next;
+          });
+          scanner.resetSchedule();
+          if (settings.scanner.storage.enabled)
+            void enqueue(() => history.prune()).catch(report);
+        } finally {
+          saving = false;
+        }
+        break;
+      }
+      case "chooseDir": {
+        const choice = await dialog.showOpenDialog(win, {
+          properties: ["openDirectory", "createDirectory"],
+        });
+        const directory = choice.filePaths[0];
+        if (!choice.canceled && directory) {
+          if (directory.startsWith("\\\\"))
+            throw Error("Choose a local screenshot directory.");
+          await enqueue(async () => {
+            const next = {
+              ...settings,
+              scanner: {
+                ...settings.scanner,
+                storage: { ...settings.scanner.storage, directory },
+              },
+            };
+            await store.save(next);
+            settings = next;
+          });
+          emit();
+          return ok({ directory });
+        }
+        break;
+      }
+      case "history":
+        return ok({ history: await enqueue(() => history.list()) });
+      case "historyItem":
+        return ok({ frame: await enqueue(() => history.read(command.name)) });
+      case "deleteHistory": {
+        const result = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: "Delete saved screenshots in the current directory?",
+          buttons: ["Cancel", "Delete screenshots"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (result.response === 1) await enqueue(() => history.delete());
+        return ok({ history: await enqueue(() => history.list()) });
+      }
+    }
+    emit();
+    return ok();
+  }
+  ipcMain.handle("tradevision:command", async (event, input: unknown) => {
+    if (!authorized(event, win.webContents.id, shellURL))
+      return { ok: false, error: "Unauthorized application frame." };
+    const parsed = commandSchema.safeParse(input);
+    if (!parsed.success)
+      return {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? "Invalid request.",
+      };
+    try {
+      return await handle(parsed.data);
+    } catch (caught) {
+      report(caught);
+      return { ok: false, error };
+    }
+  });
+  ipcMain.handle("tradevision:selection", async (event, input: unknown) => {
+    if (!authorized(event, selection.contents?.id, selection.url)) return null;
+    const parsed = selectionSchema.safeParse(input);
+    return parsed.success ? selection.handle(parsed.data) : null;
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  win.webContents.on("before-input-event", (event, input) => {
+    if (
+      input.type !== "keyDown" ||
+      input.isAutoRepeat ||
+      input.control ||
+      input.alt ||
+      input.meta ||
+      input.shift
+    )
+      return;
+    const keys = settings.shortcuts;
+    const action =
+      input.key === keys.toggle
+        ? scanner.state.status === "paused"
+          ? "resume"
+          : scanner.state.status === "stopped"
+            ? "start"
+            : "pause"
+        : input.key === keys.capture
+          ? "capture"
+          : input.key === keys.both
+            ? "both"
+            : input.key === keys.stop
+              ? "stop"
+              : null;
+    if (action) {
+      event.preventDefault();
+      void handle({ type: action }).catch(report);
+    }
+  });
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let closing = false;
+  const saveWindow = () => {
+    const normal = win.getNormalBounds();
+    layout.windowBounds = fitWindow(
+      normal,
+      screen.getDisplayMatching(normal).workArea,
+    );
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(
+      () => void layoutStore.save(layout).catch(report),
+      250,
+    );
+  };
+  let lastDisplay = display;
+  const updateMonitor = () => {
+    const current = screen.getDisplayMatching(win.getBounds());
+    const changed =
+      lastDisplay.id !== current.id ||
+      lastDisplay.scaleFactor !== current.scaleFactor;
+    lastDisplay = current;
+    if (changed) refreshLayout();
+    return current;
+  };
+  const constrainWindow = () => {
+    const current = updateMonitor();
+    const work = current.workArea;
+    win.setMinimumSize(
+      Math.min(windowMinimum.width, work.width),
+      Math.min(windowMinimum.height, work.height),
+    );
+    if (!win.isMaximized() && !win.isFullScreen() && !win.isMinimized()) {
+      const bounds = win.getBounds();
+      const fitted = fitWindow(bounds, work);
+      if (!sameBounds(bounds, fitted)) win.setBounds(fitted);
+    }
+    saveWindow();
+  };
+  const displayChanged = () => {
+    constrainWindow();
+    refreshLayout();
+  };
+  win.on("resize", () => {
+    refreshLayout();
+    saveWindow();
+  });
+  win.on("move", () => {
+    updateMonitor();
+    saveWindow();
+  });
+  win.on("moved", constrainWindow);
+  win.on("resized", constrainWindow);
+  win.on("maximize", refreshLayout);
+  win.on("unmaximize", () => {
+    constrainWindow();
+    refreshLayout();
+  });
+  win.on("restore", () => {
+    constrainWindow();
+    refreshLayout();
+  });
+  win.on("minimize", refreshLayout);
+  win.on("hide", refreshLayout);
+  win.on("enter-full-screen", refreshLayout);
+  win.on("leave-full-screen", () => {
+    constrainWindow();
+    refreshLayout();
+  });
+  screen.on("display-metrics-changed", displayChanged);
+  screen.on("display-removed", displayChanged);
+  win.on("close", (event) => {
+    if (closing) {
+      clearInterval(captureMonitor);
+      invalidate();
+      browser.closeAll();
+      screen.removeListener("display-metrics-changed", displayChanged);
+      screen.removeListener("display-removed", displayChanged);
+      return;
+    }
+    event.preventDefault();
+    saveWindow();
+    clearTimeout(saveTimer);
+    void layoutStore
+      .save(layout)
+      .catch(report)
+      .finally(() => {
+        closing = true;
+        win.close();
+      });
+  });
+  win.once("ready-to-show", () => {
+    win.maximize();
+    win.show();
+  });
+  await win.loadURL(renderer);
+  browser.open(settings.browser.home || undefined, settings.browser.zoom);
+  if (settings.scanner.storage.enabled)
+    void enqueue(() => history.prune()).catch(report);
+}
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+  app
+    .whenReady()
+    .then(run)
+    .catch((caught) => {
+      if (testProfile) {
+        console.error(caught);
+        app.exit(1);
+        return;
+      }
+      dialog.showErrorBox("TradeVision AI could not start", String(caught));
+      app.quit();
+    });
+  app.on("window-all-closed", () => app.quit());
+}

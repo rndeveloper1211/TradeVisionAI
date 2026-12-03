@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Synthetic broker chart</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0d1724;
+        color: #dbe7f0;
+        font: 13px system-ui;
+      }
+      header {
+        height: 40px;
+        padding: 6px 8px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: #162638;
+      }
+      header input {
+        width: 130px;
+      }
+      .plot {
+        position: relative;
+        height: calc(100% - 40px);
+        width: 100%;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+      }
+      canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      cq-context {
+        display: block;
+        height: 100%;
+      }
+      .pane,
+      .stx-chart,
+      .stx-holder {
+        width: 100%;
+        height: 100%;
+      }
+      #auth {
+        position: absolute;
+        z-index: 99;
+        inset: 10% 8% 20%;
+        background: #213243;
+        padding: 18px;
+      }
+      #chart-controls {
+        position: absolute;
+        top: 130px;
+        left: 110px;
+        z-index: 4;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <b>Local broker eligibility fixture</b
+      ><input type="search" aria-label="Search instruments" /><button
+        id="shift"
+      >
+        Update plot
+      </button>
+    </header>
+    <div class="plot" id="plot"></div>
+    <script src="/fixture-render.js"></script>
+  </body>
+</html>

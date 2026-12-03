@@ -1,0 +1,130 @@
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#selector {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+#selector {
+  background: #09111a44;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  font:
+    12px "Segoe UI",
+    sans-serif;
+  color: #e9f5ff;
+}
+#rect {
+  position: absolute;
+  display: none;
+  border: 2px solid #56e2c0;
+  background: #4ce4c01a;
+  box-shadow: 0 0 0 1px #001f1c;
+  cursor: move;
+}
+#dimensions {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  padding: 2px 5px;
+  background: #0d2526;
+  color: #d4fff4;
+  border-radius: 3px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 1px solid #0e3630;
+  background: #56e2c0;
+  border-radius: 2px;
+}
+.handle[data-drag="nw"] {
+  left: -5px;
+  top: -5px;
+  cursor: nwse-resize;
+}
+.handle[data-drag="ne"] {
+  right: -5px;
+  top: -5px;
+  cursor: nesw-resize;
+}
+.handle[data-drag="sw"] {
+  left: -5px;
+  bottom: -5px;
+  cursor: nesw-resize;
+}
+.handle[data-drag="se"] {
+  right: -5px;
+  bottom: -5px;
+  cursor: nwse-resize;
+}
+#controls {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  display: grid;
+  gap: 6px;
+  padding: 9px;
+  background: #111d29;
+  border: 1px solid #36576b;
+  border-radius: 8px;
+  cursor: default;
+  width: min(312px, calc(100% - 16px));
+}
+#controls span {
+  color: #adbecb;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.fields label {
+  display: grid;
+  gap: 3px;
+  color: #adbecb;
+  min-width: 0;
+}
+input,
+button {
+  background: #192a3a;
+  border: 1px solid #456176;
+  border-radius: 5px;
+  padding: 5px;
+  color: #eef6ff;
+}
+input {
+  width: 100%;
+  min-width: 0;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#approve {
+  background: #4ce4c0;
+  color: #061b17;
+}
+#selection-error {
+  color: #ffbc94;
+}
+#selection-error:empty {
+  display: none;
+}
