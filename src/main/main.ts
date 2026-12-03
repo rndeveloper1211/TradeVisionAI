@@ -147,11 +147,16 @@ async function run() {
     },
     area,
   );
+  const fixtureBrokerSession =
+    !!testProfile && process.env.TV_DESKTOP_BROKER_FIXTURES === "1";
   const win = new BrowserWindow({
     ...initial,
     minWidth: Math.min(windowMinimum.width, area.width),
     minHeight: Math.min(windowMinimum.height, area.height),
     show: false,
+    resizable: !fixtureBrokerSession,
+    maximizable: !fixtureBrokerSession,
+    minimizable: !fixtureBrokerSession,
     title: "TradeVision AI",
     backgroundColor: "#0b111a",
     webPreferences: {
@@ -163,8 +168,6 @@ async function run() {
       webviewTag: false,
     },
   });
-  const fixtureBrokerSession =
-    !!testProfile && process.env.TV_DESKTOP_BROKER_FIXTURES === "1";
   const remote = session.fromPartition(
     fixtureBrokerSession
       ? "tradevision-broker-test"
@@ -378,6 +381,7 @@ async function run() {
     preload,
     (rect, valid) => capture.approve(rect, valid),
     () => capture.preview(),
+    async () => (await capture.startSelection()).proof.region,
     report,
   );
   const captureMonitor = setInterval(() => {
@@ -512,8 +516,8 @@ async function run() {
       case "select": {
         if (command.type === "customChart") browser.approveCustomChart();
         pauseCapture();
-        const { bounds } = await capture.startSelection();
-        selection.open(bounds, capture.approval?.region ?? null);
+        const { bounds, proof } = await capture.startSelection();
+        selection.open(bounds, proof.region, capture.approval?.region ?? null);
         capture.selecting();
         break;
       }
@@ -772,7 +776,9 @@ async function run() {
       });
   });
   win.once("ready-to-show", () => {
-    win.maximize();
+    // Pin the isolated broker fixture viewport during capture assertions.
+    // Window-management behavior is covered separately without this flag.
+    if (!fixtureBrokerSession) win.maximize();
     win.show();
   });
   await win.loadURL(renderer);

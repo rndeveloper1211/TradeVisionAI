@@ -75,3 +75,14 @@ Live authenticated broker capture remains unverified. An unrecognized plot, cros
 - `src/main/main.ts`, `src/main/windows/selection.ts`, `src/shared/schemas/ipc.ts`, `src/shared/types/capture.ts`, and `src/shared/utils/{geometry,selection}.ts` connect status, preview, approval, and work-area geometry.
 - `src/renderer/app/index.tsx`, `src/renderer/styles/app.css`, and `src/renderer/features/browser/{Workspace.tsx,selector.ts,selector.css}` update the capture controls, status, selector, and sidebar layout.
 - `tests/capture-adapters.test.ts`, `tests/desktop.cjs`, and `tests/fixtures/{broker.html,broker.js}` cover the gates and real Electron capture. `README.md`, `docs/ARCHITECTURE.md`, and `docs/SECURITY.md` document the workflow and limits.
+
+## Complete chart-region validation
+
+- Typecheck, ESLint, production build, and all 48 unit tests passed.
+- `node tests/desktop.cjs --brokers-only` passed. The Angel One fixture verified Auto Detect and Manual Custom Region, both axes, volume, the instrument/timeframe/OHLC header, explicit approval, Capture Now, screenshot counts, and manual capture with the schedule closed. Captured pixel samples verified chart placement at all 11 zoom presets. The boundary diagnostics rejected an order panel and selections outside the verified chart.
+- `node tests/desktop.cjs` passed in full, including the workspace, responsive layout, native window, capture, and broker regressions.
+- An OTP form inside the Angel One chart frame paused the scanner, cleared approval, and blocked capture. Native resize and restore events were interrupting the desktop assertions by revoking approval as designed. The offline broker fixture now uses a fixed-size window. The regular desktop test still checks window management separately. Chart hit-testing also accounts for a one-DIP shared edge between verified components, while the crop and exclusion boundaries remain exact.
+
+The existing Electron Builder NSIS configuration produced the updated unsigned x64 installer at `release/TradeVision AI Setup 1.0.0.exe`. Installation itself was not exercised.
+
+**Development checkpoint** — Phase 1 chart-region validation passed with offline fixtures. The next checkpoint is a manual authenticated Angel One chart check using the updated build. Phase 2 is outside this checkpoint.

@@ -5,6 +5,7 @@ import type { Frame, Rect } from "../../shared/schemas/ipc";
 import type { Settings } from "../../shared/schemas/settings";
 import type { CaptureStatus } from "../../shared/types/capture";
 import { captureRoute } from "./adapters";
+import type { RegionIssue } from "./chart-region";
 import { chartProbe, probeSchema } from "./chart-probe";
 import { blank, fits, signature, similarity } from "./image";
 
@@ -20,11 +21,28 @@ class CaptureGateError extends Error {
   constructor(
     readonly state: CaptureStatus["state"],
     detail: string,
+    readonly boundary?: Rect,
   ) {
     super(detail);
   }
 }
 class CaptureSurfaceError extends Error {}
+const regionReasons: Record<RegionIssue["reason"], string> = {
+  outside: "The selection extends beyond the verified chart",
+  gap: "The rectangle crosses an area without verified chart content",
+  overlay: "An overlay obscures the verified chart",
+  control: "The selection overlaps a toolbar or input",
+  login: "A sign-in, password, or verification control is visible",
+  payment: "A payment or bank control is visible",
+  account: "The selection includes an account or positions panel",
+  order: "The selection includes an order control or panel",
+  dialog: "A dialog obscures the verified chart",
+  frame: "An embedded frame could not be verified",
+};
+function regionMessage(issue: RegionIssue) {
+  const { x, y, width, height } = issue.boundary;
+  return `${regionReasons[issue.reason]}${issue.edges?.length ? ` at the ${issue.edges.join(" and ")} edge${issue.edges.length === 1 ? "" : "s"}` : ""}. ${issue.reason === "outside" ? "Safe chart boundary" : "Offending boundary"}: x ${x}–${x + width}, y ${y}–${y + height}.`;
+}
 const matching = (a: Proof, b: Proof) =>
   a.stamp === b.stamp &&
   a.box.every(
@@ -74,7 +92,7 @@ export class Capture {
   selecting() {
     this.setStatus(
       "selecting",
-      "Drag over the plotted chart, then approve the region.",
+      "Approve the detected chart or adjust the rectangle manually.",
     );
   }
   private failure(error: unknown, approved?: Approval | null) {
@@ -104,7 +122,7 @@ export class Capture {
       } else
         this.setStatus(
           "detected",
-          `${verified.label} chart detected. Select the plotted region.`,
+          `${verified.label} chart detected. Choose a chart region.`,
         );
     } catch (error) {
       if (version === this.version && this.approval === approved)
@@ -160,15 +178,34 @@ export class Capture {
           : "Open a supported broker chart or review an HTTPS chart page using Custom Chart.",
       );
     }
-    if (region && !fits(region, bounds.width, bounds.height))
+    if (region && !fits(region, bounds.width, bounds.height)) {
+      const boundary = {
+        x: 0,
+        y: 0,
+        width: bounds.width,
+        height: bounds.height,
+      };
+      const edges = [
+        ...(region.x < 0 ? ["left" as const] : []),
+        ...(region.y < 0 ? ["top" as const] : []),
+        ...(region.x + region.width > bounds.width ? ["right" as const] : []),
+        ...(region.y + region.height > bounds.height
+          ? ["bottom" as const]
+          : []),
+      ];
+      const message = edges.length
+        ? `The selection crosses the ${edges.join(" and ")} edge of the viewport. Viewport boundary: x 0–${bounds.width}, y 0–${bounds.height}.`
+        : "The selection must be at least 24 × 24.";
       throw new CaptureGateError(
         "selecting",
-        "Draw a region at least 24 × 24 within the chart viewport.",
+        message,
+        edges.length ? boundary : region,
       );
+    }
     let raw: unknown;
     try {
       raw = await wc.executeJavaScriptInIsolatedWorld(1001, [
-        { code: chartProbe(route.adapter, bounds, region) },
+        { code: chartProbe(route.adapter, bounds, wc.getZoomFactor(), region) },
       ]);
     } catch {
       throw changed();
@@ -193,6 +230,15 @@ export class Capture {
         "loading",
         `Wait for the ${route.adapter.label} chart or embedded plot to finish loading.`,
       );
+    if (
+      (result.kind === "blocked" || result.kind === "outside") &&
+      result.issue
+    )
+      throw new CaptureGateError(
+        result.kind === "blocked" ? "blocked" : "selecting",
+        regionMessage(result.issue),
+        result.issue.boundary,
+      );
     if (result.kind === "blocked")
       throw new CaptureGateError(
         "blocked",
@@ -201,7 +247,7 @@ export class Capture {
     if (result.kind === "outside")
       throw new CaptureGateError(
         "selecting",
-        "Keep the rectangle entirely inside one chart plot. Exclude toolbars, inputs, order panels, and overlays.",
+        "The selection cannot be verified within this chart. Use Auto Fit Chart or draw inside the detected chart boundary.",
       );
     if (result.kind === "unverified" && route.adapter.id === "custom")
       throw new CaptureGateError(

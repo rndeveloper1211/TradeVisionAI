@@ -10,14 +10,18 @@ body,
   overflow: hidden;
 }
 #selector {
-  background: #09111a44;
-  cursor: crosshair;
+  cursor: default;
   touch-action: none;
   user-select: none;
   font:
     12px "Segoe UI",
     sans-serif;
   color: #e9f5ff;
+}
+#shade {
+  position: absolute;
+  background: #09111a44;
+  cursor: crosshair;
 }
 #rect {
   position: absolute;
@@ -26,6 +30,13 @@ body,
   background: #4ce4c01a;
   box-shadow: 0 0 0 1px #001f1c;
   cursor: move;
+}
+#boundary {
+  position: absolute;
+  display: none;
+  border: 2px dashed #ffad81;
+  pointer-events: none;
+  z-index: 1;
 }
 #dimensions {
   position: absolute;
@@ -69,7 +80,7 @@ body,
 }
 #controls {
   position: absolute;
-  right: 8px;
+  left: 8px;
   top: 8px;
   display: grid;
   gap: 6px;
@@ -78,7 +89,10 @@ body,
   border: 1px solid #36576b;
   border-radius: 8px;
   cursor: default;
-  width: min(312px, calc(100% - 16px));
+  width: min(266px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  z-index: 2;
 }
 #controls span {
   color: #adbecb;
@@ -92,6 +106,12 @@ body,
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.mode {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
 }
 .fields label {
   display: grid;
@@ -100,7 +120,8 @@ body,
   min-width: 0;
 }
 input,
-button {
+button,
+select {
   background: #192a3a;
   border: 1px solid #456176;
   border-radius: 5px;

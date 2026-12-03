@@ -1,21 +1,48 @@
 import { z } from "zod";
-import type { Rect } from "../../shared/schemas/ipc";
+import { rectSchema, type Rect } from "../../shared/schemas/ipc";
+import {
+  measureChartRegion,
+  type Exclusion,
+  type RegionReason,
+} from "./chart-region";
 import type { ChartAdapter, Library } from "./adapters";
 
 const proof = z.object({
   kind: z.literal("ready"),
   stamp: z.string().max(200),
   box: z.array(z.number().finite()).length(4),
+  region: rectSchema,
 });
 export const probeSchema = z.union([
   proof,
-  z.object({ kind: z.enum(["loading", "blocked", "unverified", "outside"]) }),
+  z.object({
+    kind: z.enum(["loading", "blocked", "unverified", "outside"]),
+    issue: z
+      .object({
+        reason: z.enum([
+          "outside",
+          "gap",
+          "overlay",
+          "control",
+          "login",
+          "payment",
+          "account",
+          "order",
+          "dialog",
+          "frame",
+        ]),
+        boundary: rectSchema,
+        edges: z.array(z.enum(["left", "top", "right", "bottom"])).optional(),
+      })
+      .optional(),
+  }),
 ]);
 type ProbeOptions = {
   libraries: readonly Library[];
   embedded: boolean;
   region?: Rect;
   viewport: Rect;
+  zoom: number;
 };
 type Evidence = {
   elements: WeakMap<Element, number>;
@@ -27,7 +54,10 @@ type Evidence = {
 
 // This function is serialized into an isolated Chromium world. It reads layout
 // and structural attributes only, and returns no text, input values, or URLs.
-function inspectChart(options: ProbeOptions) {
+function inspectChart(
+  options: ProbeOptions,
+  measure: typeof measureChartRegion,
+) {
   const wc = window as Window & { tradeVisionChartEvidence?: Evidence };
   const evidence = (wc.tradeVisionChartEvidence ??= {
     elements: new WeakMap<Element, number>(),
@@ -45,7 +75,10 @@ function inspectChart(options: ProbeOptions) {
   const markers =
     "[id],[name],[aria-label],[data-name],[data-testid],[autocomplete],[action]";
   const fieldRisk = (el: Element) => {
-    if (el.matches('a,button,[role="button"]') && !el.matches(dialogs))
+    if (
+      el.matches('a,button,[role="button"]') &&
+      !el.matches(controls + "," + dialogs)
+    )
       return false;
     if (
       el.matches('form:not([role="search"])') &&
@@ -98,7 +131,7 @@ function inspectChart(options: ProbeOptions) {
     return true;
   };
   const hardBlock = (doc: Document) =>
-    [...doc.querySelectorAll(dialogs + "," + controls + "," + markers)].some(
+    [...doc.querySelectorAll(dialogs + "," + controls + "," + markers)].find(
       (el) => (el.matches(dialogs) || fieldRisk(el)) && visible(el, doc),
     );
   const watch = (doc: Document) => {
@@ -157,16 +190,6 @@ function inspectChart(options: ProbeOptions) {
     height: number;
     frame?: HTMLIFrameElement;
   };
-  const contains = (a: Box, b: Box) =>
-    b.x >= a.x &&
-    b.y >= a.y &&
-    b.x + b.width <= a.x + a.width &&
-    b.y + b.height <= a.y + a.height;
-  const overlaps = (a: Box, b: Box) =>
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y;
   const pointInside = (b: Box, x: number, y: number) =>
     x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height;
   const positioned = (r: DOMRect, layer: Layer): Box => ({
@@ -197,13 +220,75 @@ function inspectChart(options: ProbeOptions) {
     doc: document,
     x: 0,
     y: 0,
-    width: innerWidth,
-    height: innerHeight,
+    width: Math.min(innerWidth, options.viewport.width / options.zoom),
+    height: Math.min(innerHeight, options.viewport.height / options.zoom),
+  };
+  const viewportTolerance = Math.max(2, 2 / options.zoom);
+  if (
+    Math.abs(innerWidth - options.viewport.width / options.zoom) >
+      viewportTolerance ||
+    Math.abs(innerHeight - options.viewport.height / options.zoom) >
+      viewportTolerance ||
+    (visualViewport && visualViewport.scale !== 1)
+  )
+    return { kind: "loading" };
+  const snap = (value: number) =>
+    Math.round(value * options.zoom * 1000) / 1000;
+  const dips = (b: Box): Box => {
+    const x = snap(b.x),
+      y = snap(b.y);
+    return {
+      x,
+      y,
+      width: snap(b.x + b.width) - x,
+      height: snap(b.y + b.height) - y,
+    };
+  };
+  const pixels = (b: Box, inward: boolean): Box => {
+    const x = (inward ? Math.ceil : Math.floor)(b.x),
+      y = (inward ? Math.ceil : Math.floor)(b.y);
+    return {
+      x,
+      y,
+      width: (inward ? Math.floor : Math.ceil)(b.x + b.width) - x,
+      height: (inward ? Math.floor : Math.ceil)(b.y + b.height) - y,
+    };
+  };
+  const locate = (el: Element, layer: Layer) =>
+    dips(clip(clip(positioned(rect(el), layer), layer), root));
+  const issueAt = (reason: RegionReason, el: Element, layer: Layer) => {
+    const boundary = pixels(locate(el, layer), false);
+    return boundary.width > 0 && boundary.height > 0
+      ? { reason, boundary }
+      : undefined;
+  };
+  const category = (el: Element): RegionReason => {
+    const label = [
+      "id",
+      "class",
+      "data-name",
+      "data-testid",
+      "name",
+      "autocomplete",
+      "aria-label",
+      "type",
+      "action",
+    ]
+      .map((key) => el.getAttribute(key) ?? "")
+      .join(" ");
+    if (/payment|checkout|billing|cc-|deposit|bank/i.test(label))
+      return "payment";
+    if (/order|buy.sell|trade.ticket/i.test(label)) return "order";
+    if (/account|position|balance|portfolio|holding/i.test(label))
+      return "account";
+    if (fieldRisk(el)) return "login";
+    return el.matches(dialogs) ? "dialog" : "control";
   };
   const scope: Layer[] = [root];
   for (const frame of document.querySelectorAll("iframe")) {
     if (!visible(frame, document)) continue;
-    if (!options.embedded) return { kind: "blocked" };
+    if (!options.embedded)
+      return { kind: "blocked", issue: issueAt("frame", frame, root) };
     try {
       const child = frame.contentDocument,
         childWindow = child?.defaultView;
@@ -216,7 +301,7 @@ function inspectChart(options: ProbeOptions) {
         !source ||
         frame.hasAttribute("srcdoc")
       )
-        return { kind: "blocked" };
+        return { kind: "blocked", issue: issueAt("frame", frame, root) };
       const initial = new URL(source, location.href);
       const committed = new URL(address);
       const widget =
@@ -231,7 +316,8 @@ function inspectChart(options: ProbeOptions) {
         committed.origin === location.origin &&
         (/\/charting_library\//i.test(committed.pathname) ||
           (widget && committed.protocol === "blob:"));
-      if (!compatibility && !libraryDocument) return { kind: "blocked" };
+      if (!compatibility && !libraryDocument)
+        return { kind: "blocked", issue: issueAt("frame", frame, root) };
       if (loading(child)) return { kind: "loading" };
       const r = rect(frame),
         s = getComputedStyle(frame);
@@ -241,7 +327,7 @@ function inspectChart(options: ProbeOptions) {
         Math.abs(r.height - frame.offsetHeight) > 1 ||
         [...child.querySelectorAll("iframe")].some((n) => visible(n, child))
       )
-        return { kind: "blocked" };
+        return { kind: "blocked", issue: issueAt("frame", frame, root) };
       scope.push({
         doc: child,
         x: r.x + frame.clientLeft,
@@ -251,32 +337,27 @@ function inspectChart(options: ProbeOptions) {
         frame,
       });
     } catch {
-      return { kind: "blocked" };
+      return { kind: "blocked", issue: issueAt("frame", frame, root) };
     }
   }
   for (const layer of scope) {
-    if (hardBlock(layer.doc)) return { kind: "blocked" };
+    const blocker = hardBlock(layer.doc);
+    if (blocker)
+      return {
+        kind: "blocked",
+        issue: issueAt(category(blocker), blocker, layer),
+      };
     watch(layer.doc);
   }
-  const sx = innerWidth / options.viewport.width,
-    sy = innerHeight / options.viewport.height;
-  const approved = options.region;
-  const crop = approved
-    ? {
-        x: approved.x * sx,
-        y: approved.y * sy,
-        width: approved.width * sx,
-        height: approved.height * sy,
-      }
-    : undefined;
+  const crop = options.region;
   const fixture = options.libraries.includes("fixture");
   if (
     fixture &&
     crop &&
     crop.x === 0 &&
     crop.y === 0 &&
-    crop.width === innerWidth &&
-    crop.height === innerHeight
+    crop.width === options.viewport.width &&
+    crop.height === options.viewport.height
   ) {
     const canvas = document.querySelector(
       'canvas[aria-label="Synthetic candlestick chart"]',
@@ -285,118 +366,240 @@ function inspectChart(options: ProbeOptions) {
       return {
         kind: "ready",
         stamp: `${evidence.id}:${evidence.risk}:full`,
-        box: [0, 0, innerWidth, innerHeight],
+        box: [0, 0, crop.width, crop.height],
+        region: crop,
       };
   }
+
+  const chartRoots =
+    '.chart-container,[data-name="chart-container"],.tv-lightweight-charts,.chart-widget';
+  const axes =
+    '.price-axis,.time-axis,.chart-price-axis,.chart-time-axis,.stx-xaxis,.stx-yaxis,td.price-axis,td.time-axis,[data-name="price-axis"],[data-name="time-axis"],[data-name="price-scale"],[data-name="time-scale"]';
+  const metadata =
+    '.chart-header,.chart-legend,.legend,.stx-legend,cq-chart-title,[data-name="chart-header"],[data-name="legend"],[data-name="series-legend"],[data-name="legend-source-title"],[data-name="legend-source-item"],[data-name="ohlc"],[data-name="chart-timeframe"],[data-name="chart-instrument"]';
+  const volume =
+    '.volume-pane,.chart-volume,.stx-volume,[data-name="volume-pane"],[data-name="volume-panel"]';
+  const information = axes + "," + metadata + "," + volume;
+  const safeAction =
+    '[data-name="chart-timeframe"],[data-name="chart-instrument"],[data-name="legend-source-title"],[data-name="header-toolbar-symbol-search"],[data-name="header-toolbar-intervals"]';
+  const pane = 'table.chart-markup-table,.pane,.chart-pane,[data-name="pane"]';
+  const widgets =
+    'button,a,[role="button"],[role="menu"],[role="listbox"],[role="alert"],aside,nav';
+  const sensitiveParts =
+    '[data-name*="order" i],[data-name*="position" i],[data-name*="account" i],[data-name*="balance" i],[data-testid*="order" i],[data-testid*="position" i],[data-testid*="account" i],[class*="order-panel" i],[class*="order-ticket" i],[class*="order-entry" i],[class*="orders-panel" i],[class*="positions-panel" i],[class*="account-info" i],[class*="account-summary" i],[class*="balance-panel" i],[class*="portfolio-panel" i]';
+  type Piece = { el: Element; box: Box; layout: boolean };
   let candidateFound = false;
-  for (const layer of scope) {
-    const guards = [
+  let closestIssue: ReturnType<typeof measure>["issue"];
+  let best:
+    | { kind: "ready"; stamp: string; box: number[]; region: Rect }
+    | undefined;
+  const blockersFor = (layer: Layer, host: Element) =>
+    [
       ...layer.doc.querySelectorAll(
-        controls +
-          ',button,a,[role="button"],[role="menu"],[role="listbox"],[role="alert"],[data-name*="order" i],[data-name*="position" i]',
+        controls + "," + widgets + "," + sensitiveParts,
       ),
     ]
-      .filter((el) => visible(el, layer.doc))
-      .map((el) => positioned(rect(el), layer));
-    const topGuards =
-      layer.frame && crop
-        ? [
-            ...document.querySelectorAll(
-              controls + ',button,a,[role="menu"],[role="alert"]',
-            ),
-          ]
-            .filter((el) => visible(el, document))
-            .map((el) => positioned(rect(el), root))
-        : [];
+      .filter((el) => {
+        if (!visible(el, layer.doc)) return false;
+        // Only the known chart symbol and timeframe controls are capture content.
+        const action = el.closest(safeAction);
+        return !(
+          action &&
+          host.contains(action) &&
+          !el.matches(controls + "," + sensitiveParts) &&
+          el.matches('button,[role="button"]') &&
+          !el.matches("a") &&
+          !fieldRisk(el)
+        );
+      })
+      .map((el) => ({ boundary: locate(el, layer), reason: category(el) }))
+      .filter((entry) => entry.boundary.width > 0 && entry.boundary.height > 0);
+  for (const layer of scope) {
+    const visited = new Set<Element>();
     for (const canvas of layer.doc.querySelectorAll("canvas")) {
       if (
         !visible(canvas, layer.doc) ||
         canvas.width < 160 ||
-        canvas.height < 100
+        canvas.height < 100 ||
+        canvas.closest(axes + "," + volume)
       )
         continue;
       const tv =
         options.libraries.includes("tradingview") &&
-        canvas.closest(
-          '.chart-markup-table,.chart-container,.chart-widget,.tv-lightweight-charts,[data-name="chart-container"]',
-        );
+        (canvas.closest(
+          '.chart-container,[data-name="chart-container"],.tv-lightweight-charts',
+        ) ??
+          canvas.closest("table.chart-markup-table,.chart-widget"));
       const ciq =
         options.libraries.includes("chartiq") &&
-        canvas.closest(
-          "cq-context .stx-chart,cq-context .stx-holder,.stx-chart-panel .stx-holder,.chartContainer .stx-holder",
-        );
+        canvas.closest("cq-context,.stx-chart-panel,.chartContainer");
       const local =
         fixture &&
         canvas.getAttribute("aria-label") === "Synthetic candlestick chart";
       const tvProof =
         tv &&
-        (tv.matches(".chart-markup-table,.tv-lightweight-charts") ||
-          !!tv.querySelector(
-            '.chart-markup-table,.pane,.chart-pane,.chart-price-axis,[data-name="pane"],[data-name="legend"]',
-          ) ||
-          (canvas.hasAttribute("data-name") &&
-            /(?:pane|chart)[-_\w]*canvas/i.test(
-              canvas.getAttribute("data-name") ?? "",
-            )));
+        (tv.matches("table.chart-markup-table,.tv-lightweight-charts") ||
+          !!tv.querySelector(pane + "," + information) ||
+          /(?:pane|chart)[-_\\w]*canvas/i.test(
+            canvas.getAttribute("data-name") ?? "",
+          ));
       const host = local ? canvas : ciq || (tvProof && tv);
-      if (!host) continue;
-      const box = clip(clip(positioned(rect(canvas), layer), layer), root);
-      if (box.width < 120 || box.height < 80) continue;
+      if (!host || visited.has(host)) continue;
+      visited.add(host);
+      const hostBoundary = locate(host, layer);
+      const plot = clip(locate(canvas, layer), hostBoundary);
+      if (plot.width < 24 || plot.height < 24) continue;
       candidateFound = true;
-      if (crop && !contains(box, crop)) continue;
-      if (
-        crop &&
-        [...guards, ...topGuards].some((blocker) => overlaps(crop, blocker))
-      )
-        continue;
-      const area = crop ?? box;
-      let clear = true;
-      const points = crop ? [0.02, 0.25, 0.5, 0.75, 0.98] : [0.3, 0.5, 0.7];
-      for (const x of points)
-        for (const y of points) {
-          const px = area.x + x * area.width,
-            py = area.y + y * area.height;
-          if (
-            !pointInside(root, px, py) ||
-            (layer.frame && document.elementFromPoint(px, py) !== layer.frame)
-          ) {
-            clear = false;
+      const pieces: Piece[] = [{ el: canvas, box: plot, layout: false }];
+      if (!local) {
+        const elements = [
+          ...host.querySelectorAll(information + ",table.chart-markup-table"),
+        ];
+        if (host.matches("table.chart-markup-table")) elements.unshift(host);
+        for (const el of elements) {
+          const nearestRoot = el.closest(chartRoots);
+          if (nearestRoot && nearestRoot !== host && host.contains(nearestRoot))
             continue;
-          }
-          const front = layer.doc.elementFromPoint(px - layer.x, py - layer.y);
-          if (
-            !front ||
-            !(
-              front === host ||
-              front === canvas ||
-              front.contains(canvas) ||
-              (front.localName === "canvas" && host.contains(front))
-            ) ||
-            front.closest(controls + "," + dialogs)
-          )
-            clear = false;
+          if (!visible(el, layer.doc)) continue;
+          const box = clip(locate(el, layer), hostBoundary);
+          if (box.width > 0 && box.height > 0)
+            pieces.push({
+              el,
+              box,
+              layout: el.matches("table.chart-markup-table"),
+            });
         }
-      if (!clear) continue;
+      }
+      if (pieces.length > 64) continue;
+      const guards: Exclusion[] = blockersFor(layer, host);
+      if (layer.frame) guards.push(...blockersFor(root, host));
+      // Only pieces of this verified chart can contribute to the region.
+      const measured = measure(
+        pieces.map((piece) => piece.box),
+        guards,
+        plot,
+        crop,
+      );
+      const checkHit = (region: Rect, known: Piece[]) => {
+        const samples = crop
+          ? [0.02, 0.25, 0.5, 0.75, 0.98]
+          : [0.02, 0.2, 0.5, 0.8, 0.98];
+        for (const x of samples)
+          for (const y of samples) {
+            const dx = region.x + x * region.width,
+              dy = region.y + y * region.height;
+            const px = dx / options.zoom,
+              py = dy / options.zoom;
+            const external = layer.frame
+              ? document.elementFromPoint(px, py)
+              : null;
+            if (layer.frame && external !== layer.frame)
+              return external
+                ? issueAt("overlay", external, root)
+                : { reason: "overlay" as const, boundary: region };
+            const front = layer.doc.elementFromPoint(
+              px - layer.x,
+              py - layer.y,
+            );
+            const safe =
+              front &&
+              !front.closest(controls + "," + dialogs + "," + sensitiveParts) &&
+              known.some((piece) => {
+                // Chromium hit-tests rasterized edges. A neighboring verified
+                // component may win within one DIP of a shared boundary.
+                const { x, y, width, height } = piece.box;
+                if (
+                  !pointInside(
+                    {
+                      x: x - 1,
+                      y: y - 1,
+                      width: width + 2,
+                      height: height + 2,
+                    },
+                    dx,
+                    dy,
+                  )
+                )
+                  return false;
+                if (piece.el === front) return true;
+                if (piece.layout)
+                  return (
+                    piece.el.contains(front) &&
+                    front.matches(
+                      "canvas,table,tbody,tr,td,.pane,.chart-pane,[data-name=pane]",
+                    )
+                  );
+                if (piece.el === canvas)
+                  return (
+                    (front.contains(canvas) && host.contains(front)) ||
+                    (front.localName === "canvas" && host.contains(front))
+                  );
+                return (
+                  piece.el.contains(front) ||
+                  (front.contains(piece.el) && host.contains(front))
+                );
+              });
+            if (!safe)
+              return front
+                ? (issueAt("overlay", front, layer) ?? {
+                    reason: "overlay" as const,
+                    boundary: region,
+                  })
+                : { reason: "overlay" as const, boundary: region };
+          }
+      };
+      let region = measured.region && (crop ?? pixels(measured.region, true));
+      let obscured = region && checkHit(region, pieces);
+      if (!crop && obscured) {
+        const fallback = measure([plot], guards, plot).region;
+        region = fallback && pixels(fallback, true);
+        obscured = region && checkHit(region, pieces);
+      }
+      if (!region || region.width < 24 || region.height < 24 || obscured) {
+        const issue = obscured || measured.issue;
+        if (issue && (!closestIssue || closestIssue.reason === "outside")) {
+          const boundary = pixels(issue.boundary, issue.reason === "outside");
+          if (boundary.width > 0 && boundary.height > 0)
+            closestIssue = { ...issue, boundary };
+        }
+        continue;
+      }
       let key = evidence.elements.get(canvas);
       if (key === undefined) {
         key = ++evidence.next;
         evidence.elements.set(canvas, key);
       }
-      return {
-        kind: "ready",
+      const result = {
+        kind: "ready" as const,
         stamp: `${evidence.id}:${evidence.risk}:${key}`,
-        box: [box.x, box.y, box.width, box.height],
+        box: [
+          measured.boundary.x,
+          measured.boundary.y,
+          measured.boundary.width,
+          measured.boundary.height,
+        ],
+        region,
       };
+      if (crop) return result;
+      if (
+        !best ||
+        region.width * region.height > best.region.width * best.region.height
+      )
+        best = result;
     }
   }
-  return {
-    kind: candidateFound ? (crop ? "outside" : "blocked") : "unverified",
-  };
+  return (
+    best ?? {
+      kind: candidateFound ? (crop ? "outside" : "blocked") : "unverified",
+      issue: closestIssue,
+    }
+  );
 }
 export function chartProbe(
   adapter: ChartAdapter,
   viewport: Rect,
+  zoom: number,
   region?: Rect,
 ) {
-  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, viewport, region })})`;
+  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, viewport, zoom, region })},${measureChartRegion.toString()})`;
 }

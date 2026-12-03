@@ -688,7 +688,7 @@ async function brokerChecks(scratch) {
     assert.equal((await state()).region, null, label);
     return result;
   }
-  async function approveRegion(usePointer) {
+  async function selector() {
     const modal = await waitFor(
       async () =>
         connect(
@@ -700,15 +700,52 @@ async function brokerChecks(scratch) {
       "region overlay available",
     );
     await waitFor(
-      () => modal.eval("!!document.querySelector('#approve')"),
+      () =>
+        modal.eval(
+          "!!document.querySelector('#approve') && !document.querySelector('#mode').disabled && Number(document.querySelector('.fields input[min=\"24\"]').value)>0",
+        ),
       "region overlay rendered",
     );
-    await delay(160);
+    return modal;
+  }
+  const selectorRegion = (modal) =>
+    modal.eval(
+      "[...document.querySelectorAll('.fields input')].map(field=>Number(field.value))",
+    );
+  const fillRegion = (modal, region) =>
+    modal.eval(`
+    [...document.querySelectorAll('.fields input')].forEach((field,index)=>{
+      field.value=${JSON.stringify(region)}[index];
+      field.dispatchEvent(new Event('input'));
+    });
+  `);
+  const approveSelector = (modal) =>
+    modal.eval(
+      "setTimeout(()=>document.querySelector('#approve').click(),75);true",
+    );
+  async function selectChart() {
+    await waitFor(async () => {
+      const snapshot = await state();
+      if (
+        !snapshot.window.viewport ||
+        snapshot.captureStatus.state === "loading"
+      )
+        return false;
+      const result = await cmd({ type: "select" });
+      if (result.ok) return true;
+      if (/restore the app|wait for .*finish loading/i.test(result.error))
+        return false;
+      throw Error(result.error);
+    }, "visible, settled chart viewport");
+  }
+  async function approveRegion(usePointer) {
+    const modal = await selector();
     if (usePointer) {
       const rect = await modal.eval(`(() => {
         const surface=document.querySelector("#selector");
+        const frame=document.querySelector("#shade").getBoundingClientRect();
         const dispatch=(type,x,y,target=surface)=>target.dispatchEvent(new PointerEvent(type,{
-          bubbles:true,cancelable:true,button:0,pointerId:1,clientX:x,clientY:y
+          bubbles:true,cancelable:true,button:0,pointerId:1,clientX:x+frame.x,clientY:y+frame.y
         }));
         dispatch("pointerdown",25,80);
         dispatch("pointermove",320,245);
@@ -743,9 +780,7 @@ async function brokerChecks(scratch) {
       await modal.eval("document.querySelector('#approve').disabled"),
       false,
     );
-    await modal.eval(
-      "setTimeout(()=>document.querySelector('#approve').click(),100);true",
-    );
+    await approveSelector(modal);
     try {
       await status("ready");
     } catch (error) {
@@ -773,6 +808,148 @@ async function brokerChecks(scratch) {
       ) < 0.03,
     );
   }
+  async function completeAngelChart(local) {
+    const zooms = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1, 1.1, 1.25, 1.5];
+    const surfacePoints = () =>
+      local.eval(`(() => {
+      const frame=document.querySelector('iframe');
+      const parent=frame.getBoundingClientRect();
+      return ['.chart-header','.price-axis','.time-axis','.volume-panel'].map(selector=>{
+        const box=frame.contentDocument.querySelector(selector).getBoundingClientRect();
+        return {x:parent.left+box.right-8,y:parent.top+box.top+8};
+      });
+    })()`);
+    const sampleSurface = (points, rect) =>
+      ui.eval(`(() => {
+      const preview=document.querySelector('.preview img'),canvas=document.createElement('canvas');
+      canvas.width=preview.naturalWidth;canvas.height=preview.naturalHeight;
+      const context=canvas.getContext('2d'); context.drawImage(preview,0,0);
+      const rect=${JSON.stringify(rect)};
+      return ${JSON.stringify(points)}.map(({x,y})=>[...context.getImageData(
+        Math.floor((x-rect.x)*canvas.width/rect.width),Math.floor((y-rect.y)*canvas.height/rect.height),1,1).data].slice(0,3));
+    })()`);
+    const expected = [
+      [112, 43, 149],
+      [169, 99, 33],
+      [33, 109, 97],
+      [73, 59, 124],
+    ];
+    const assertPixels = async (zoom, rect) => {
+      const points = (await surfacePoints()).map(({ x, y }) => ({
+        x: x * zoom,
+        y: y * zoom,
+      }));
+      for (const { x, y } of points)
+        assert.ok(
+          x >= rect.x &&
+            x < rect.x + rect.width &&
+            y >= rect.y &&
+            y < rect.y + rect.height,
+          `all chart components at ${zoom}, point ${JSON.stringify({ x, y })}, crop ${JSON.stringify(rect)}`,
+        );
+      const actual = await sampleSurface(points, rect);
+      actual.forEach((rgb, index) =>
+        rgb.forEach((value, channel) =>
+          assert.ok(
+            Math.abs(value - expected[index][channel]) < 15,
+            `chart component ${index} at ${zoom}, sampled ${rgb}`,
+          ),
+        ),
+      );
+    };
+
+    for (const zoom of zooms) {
+      await call({ type: "zoom", zoom });
+      await status("detected");
+      await selectChart();
+      const modal = await selector();
+      assert.equal(
+        await modal.eval("document.querySelector('#mode').value"),
+        "auto",
+      );
+      const expectedRegion = await selectorRegion(modal);
+      await approveSelector(modal);
+      await status("ready");
+      const approved = (await state()).region;
+      assert.deepEqual(Object.values(approved), expectedRegion);
+      assert.equal(
+        await ui.eval(
+          "document.querySelector('button[aria-label=\"Capture Now\"]').disabled",
+        ),
+        false,
+      );
+      await assertPixels(zoom, approved);
+    }
+    console.log("Angel One chart and axes passed at all 11 zoom presets.");
+    await call({ type: "zoom", zoom: 0.85 });
+    await status("detected");
+    await selectChart();
+    const modal = await selector();
+    const [x, y, width, height] = await selectorRegion(modal);
+    await modal.eval("document.querySelector('#reset').click()");
+    assert.deepEqual(await selectorRegion(modal), [0, 0, 0, 0]);
+    assert.equal(
+      await modal.eval("document.querySelector('#mode').value"),
+      "manual",
+    );
+    await modal.eval("document.querySelector('#fit').click()");
+    await waitFor(
+      () =>
+        modal.eval(
+          "document.querySelector('#mode').value==='auto' && !document.querySelector('#approve').disabled",
+        ),
+      "auto fit after reset",
+    );
+    assert.deepEqual(await selectorRegion(modal), [x, y, width, height]);
+    await fillRegion(modal, [x, 0, width, y + height]);
+    await modal.eval("document.querySelector('#approve').click()");
+    await waitFor(
+      () =>
+        modal.eval(
+          "document.querySelector('#selection-error').textContent.includes('top edge') && document.querySelector('#boundary').style.display==='block'",
+        ),
+      "offending chart boundary shown",
+    );
+    await local.eval(
+      "document.querySelector('iframe').contentWindow.fixtureScreen('order')",
+    );
+    await fillRegion(modal, [x, y, width, height]);
+    await modal.eval("document.querySelector('#approve').click()");
+    await waitFor(
+      () =>
+        modal.eval(
+          "document.querySelector('#selection-error').textContent.includes('order control or panel') && document.querySelector('#boundary').style.display==='block'",
+        ),
+      "order panel exact boundary shown",
+    );
+    await local.eval(
+      "document.querySelector('iframe').contentWindow.fixtureScreen('none')",
+    );
+    await fillRegion(modal, [x + 2, y + 2, width - 4, height - 4]);
+    assert.equal(
+      await modal.eval("document.querySelector('#mode').value"),
+      "manual",
+    );
+    await approveSelector(modal);
+    await status("ready");
+    const manual = (await state()).region;
+    await assertPixels(0.85, manual);
+
+    settings.scanner.session = { enabled: true, start: "00:00", stop: "00:00" };
+    await call({ type: "settings", settings });
+    await call({ type: "start" });
+    assert.equal((await state()).scan.status, "waiting");
+    const beforeManual = (await state()).scan.total;
+    await call({ type: "capture" });
+    await status("success");
+    const afterManual = await state();
+    assert.equal(afterManual.scan.total, beforeManual + 1);
+    assert.equal(afterManual.scan.status, "waiting");
+    await assertPixels(0.85, manual);
+    await call({ type: "stop" });
+    settings.scanner.session.enabled = false;
+    await call({ type: "settings", settings });
+  }
   for (const [label, url] of cases) {
     console.log("Checking offline broker fixture:", label);
     const local = await page(url);
@@ -783,8 +960,9 @@ async function brokerChecks(scratch) {
       ["undefined", "undefined", "undefined"],
     );
     await status("detected");
+    if (label === "Angel One") await completeAngelChart(local);
     const baseline = (await state()).scan.total;
-    await call({ type: "select" });
+    await selectChart();
     await approveRegion(label === "Angel One");
     assert.equal(
       (await state()).scan.total,
@@ -814,7 +992,7 @@ async function brokerChecks(scratch) {
         const context=canvas.getContext("2d");
         context.drawImage(img,0,0);
         const read=(x,y)=>[...context.getImageData(Math.round(canvas.width*x/310),Math.round(canvas.height*y/178),1,1).data];
-        return {marker:read(14,9),outside:read(48,9)};
+        return {marker:read(14,24),outside:read(48,24)};
       })()`);
       assert.ok(
         cropPixels.marker[2] > 130 &&
@@ -838,20 +1016,36 @@ async function brokerChecks(scratch) {
         );
       }, "Angel One fixture suppresses identical frames");
       await local.eval("window.changePlot()");
-      await waitFor(
-        async () => (await state()).scan.total > baseline + 1,
-        "Angel One fixture captures changed plot automatically",
-      );
+      await waitFor(async () => {
+        const snapshot = await state();
+        if (snapshot.scan.total > baseline + 1) return true;
+        throw Error(
+          JSON.stringify({
+            scan: snapshot.scan,
+            capture: snapshot.captureStatus,
+            region: snapshot.region,
+          }),
+        );
+      }, "Angel One fixture captures changed plot automatically");
       // The modal is on the same chart URL: a URL-only gate would miss it.
       await local.eval(
         "document.querySelector('iframe').contentWindow.fixtureScreen('otp')",
       );
       await waitFor(async () => {
         const snapshot = await state();
-        return (
+        if (
           snapshot.scan.status === "paused" &&
           snapshot.region === null &&
           snapshot.captureStatus.state === "blocked"
+        )
+          return true;
+        throw Error(
+          JSON.stringify({
+            scan: snapshot.scan,
+            capture: snapshot.captureStatus,
+            region: snapshot.region,
+            error: snapshot.error,
+          }),
         );
       }, "OTP invalidates automatic capture");
       await blocked(
@@ -882,7 +1076,7 @@ async function brokerChecks(scratch) {
       await status("blocked");
       await local.eval("window.fixtureScreen('none')");
       await status("detected");
-      await call({ type: "select" });
+      await selectChart();
       await approveRegion(false);
       settings.scanner.mode = "fixed";
       settings.scanner.skipDuplicates = false;
@@ -901,7 +1095,7 @@ async function brokerChecks(scratch) {
         "broker zoom invalidates approval",
       );
       await status("detected");
-      await call({ type: "select" });
+      await selectChart();
       await approveRegion(false);
       await call({ type: "capture" });
     }

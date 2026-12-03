@@ -3,6 +3,45 @@ export type Point = { x: number; y: number };
 export type DragMode = "draw" | "move" | "nw" | "ne" | "se" | "sw";
 const clamp = (n: number, min: number, max: number) =>
   Math.min(Math.max(n, min), max);
+
+export function placeSelectionPanel(
+  viewport: Rect,
+  region: Rect,
+  panel: Pick<Rect, "width" | "height">,
+): Point {
+  const margin = 8;
+  const right = Math.max(margin, viewport.width - panel.width - margin);
+  const bottom = Math.max(margin, viewport.height - panel.height - margin);
+  const candidates = [
+    { x: right, y: margin },
+    { x: margin, y: margin },
+    { x: right, y: bottom },
+    { x: margin, y: bottom },
+    { x: region.x - panel.width - margin, y: region.y },
+    { x: region.x + region.width + margin, y: region.y },
+    { x: region.x, y: region.y - panel.height - margin },
+    { x: region.x, y: region.y + region.height + margin },
+  ];
+  const intersection = (point: Point) =>
+    Math.max(
+      0,
+      Math.min(point.x + panel.width, region.x + region.width) -
+        Math.max(point.x, region.x),
+    ) *
+    Math.max(
+      0,
+      Math.min(point.y + panel.height, region.y + region.height) -
+        Math.max(point.y, region.y),
+    );
+  return candidates
+    .map(({ x, y }) => ({
+      x: clamp(x, margin, right),
+      y: clamp(y, margin, bottom),
+    }))
+    .reduce((best, candidate) =>
+      intersection(candidate) < intersection(best) ? candidate : best,
+    );
+}
 export function editRegion(
   bounds: Rect,
   initial: Rect,

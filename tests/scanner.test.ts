@@ -69,6 +69,19 @@ describe("scanner", () => {
     expect(deliver).toHaveBeenCalledWith(false, expect.any(Function));
     expect(subject.state.analysis).toBe(analysisUnavailable);
   });
+  it("allows an approved manual capture while the schedule is closed", async () => {
+    cfg.session = { enabled: true, start: "15:00", stop: "15:01" };
+    subject.control("start");
+    expect(subject.state.status).toBe("waiting");
+    deliver.mockImplementationOnce(async (automatic, valid) => {
+      expect(automatic).toBe(false);
+      expect(valid()).toBe(true);
+      return { duplicate: false, meaningful: true, time: Date.now() };
+    });
+    await subject.take();
+    expect(subject.state.total).toBe(1);
+    expect(subject.state.status).toBe("waiting");
+  });
   it("pauses, captures manually, resumes and stops", async () => {
     subject.control("start");
     subject.control("pause");

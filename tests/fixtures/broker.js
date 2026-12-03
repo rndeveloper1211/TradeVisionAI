@@ -32,6 +32,14 @@ if (useFrame) {
   if (chartiq) {
     plot.innerHTML =
       '<cq-context><div class="stx-chart"><div class="stx-holder"><canvas></canvas></div></div></cq-context>';
+  } else if (inside && parent.location.hostname === "www.angelone.in") {
+    plot.innerHTML = `<div class="chart-container complete-chart">
+      <div data-name="chart-header" class="chart-header"><b>NIFTY 50</b> · 5m · O 101 H 106 L 99 C 104</div>
+      <div class="pane"><canvas data-name="pane-canvas"></canvas></div>
+      <div class="price-axis" data-name="price-axis">110.00<br>100.00</div>
+      <div class="volume-panel" data-name="volume-panel">Volume 12K</div>
+      <div class="time-axis" data-name="time-axis">09:15 · 09:20 · 09:25</div>
+    </div>`;
   } else if (origin === "unverified.example.test") {
     plot.innerHTML = "<canvas></canvas>";
   } else {
@@ -73,6 +81,15 @@ function fixtureScreen(kind) {
     control.id = "chart-controls";
     control.textContent = "Plot overlay";
     plot.append(control);
+    return;
+  }
+  if (kind === "order") {
+    const panel = document.createElement("aside");
+    panel.id = "chart-controls";
+    panel.className = "order-panel";
+    panel.style.cssText = "width:90px;height:70px;background:#682f35";
+    panel.textContent = "Mock order panel";
+    plot.append(panel);
     return;
   }
   if (kind === "frame") {

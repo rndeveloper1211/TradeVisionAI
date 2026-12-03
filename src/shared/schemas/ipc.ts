@@ -78,15 +78,21 @@ export const commandSchema = z.discriminatedUnion("type", [
     .strict(),
 ]);
 export const selectionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ready") }).strict(),
+  z.object({ type: z.enum(["ready", "autoFit"]) }).strict(),
   z.object({ type: z.literal("cancel") }).strict(),
   z.object({ type: z.literal("approve"), rect: rectSchema }).strict(),
 ]);
 export type Command = z.infer<typeof commandSchema>;
 export type SelectionCommand = z.infer<typeof selectionSchema>;
 export type SelectionResult =
-  | { bounds: Rect; initial: Rect | null }
-  | { error: string }
+  | {
+      bounds: Rect;
+      chartFrame: Rect;
+      surface: Rect;
+      initial: Rect | null;
+      suggested: Rect;
+    }
+  | { error: string; boundary?: Rect }
   | null;
 export type Tab = {
   id: string;
