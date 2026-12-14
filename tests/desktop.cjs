@@ -43,6 +43,8 @@ async function launch(profile, useBrokerFixtures = false) {
     require("electron"),
     [
       ".",
+      // Keep the fixture rendering when another Windows app covers the test window.
+      "--disable-features=CalculateNativeWinOcclusion",
       `--remote-debugging-port=${port}`,
       "--remote-debugging-address=127.0.0.1",
     ],
@@ -884,6 +886,17 @@ async function brokerChecks(scratch) {
     await call({ type: "zoom", zoom: 0.85 });
     await status("detected");
     await selectChart();
+    const analysisRegion = await selector();
+    await approveSelector(analysisRegion);
+    await status("ready");
+    await call({ type: "both" });
+    assert.deepEqual((await state()).scan.analysisData, {
+      open: 101,
+      high: 106,
+      low: 99,
+      close: 104,
+    });
+    await selectChart();
     const modal = await selector();
     const [x, y, width, height] = await selectorRegion(modal);
     await modal.eval("document.querySelector('#reset').click()");
@@ -1032,6 +1045,10 @@ async function brokerChecks(scratch) {
     );
     await status("detected");
     if (label === "Angel One") {
+      if (process.argv.includes("--overlay-only")) {
+        await tradeOneOverlay(local);
+        return;
+      }
       await completeAngelChart(local);
       await tradeOneOverlay(local);
     }
@@ -1049,7 +1066,7 @@ async function brokerChecks(scratch) {
     if (label === "Angel One") {
       assert.equal(
         (await state()).scan.analysis,
-        "Analysis Engine Not Connected",
+        "OHLC not found in the approved chart region",
       );
       const preview = await ui.eval(
         "document.querySelector('.preview img').src",
@@ -1189,13 +1206,15 @@ async function brokerChecks(scratch) {
     "Offline broker fixture checks passed: Angel One, Groww, Dhan, Kite, Upstox, TradingView and guarded Custom Chart. No live broker endpoints were contacted.",
   );
 }
-const run = process.argv.includes("--brokers-only")
-  ? async () => {
-      const directory = resolve(".tools/desktop");
-      await mkdir(directory, { recursive: true });
-      await brokerChecks(directory);
-    }
-  : main;
+const run =
+  process.argv.includes("--brokers-only") ||
+  process.argv.includes("--overlay-only")
+    ? async () => {
+        const directory = resolve(".tools/desktop");
+        await mkdir(directory, { recursive: true });
+        await brokerChecks(directory);
+      }
+    : main;
 run()
   .catch((error) => {
     console.error(error);

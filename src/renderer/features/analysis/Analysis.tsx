@@ -5,8 +5,14 @@ import {
   PanelRightClose,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
-import type { Frame } from "../../../shared/schemas/ipc";
-import { analysisUnavailable } from "../../../shared/constants/catalog";
+import type {
+  DailyLevels,
+  DailyLevelsStatus,
+  FiveMinuteStatus,
+  Frame,
+  Scan,
+} from "../../../shared/schemas/ipc";
+import { candleMidpoint } from "../../../shared/utils/chart-ohlc";
 const groups = [
   [
     "Market overview",
@@ -90,15 +96,31 @@ const groups = [
     ],
   ],
 ] as const;
+const dailyFields: Partial<Record<string, keyof Omit<DailyLevels, "session">>> =
+  {
+    "Previous Day High": "high",
+    "Previous Day Low": "low",
+    "Previous Day Close": "close",
+    "Previous Day Midpoint": "midpoint",
+  };
 export function Analysis({
   frame,
+  scan,
+  dailyLevels,
+  fiveMinute,
   standalone = false,
   onCollapse,
 }: {
   frame: Frame | null;
+  scan: Scan;
+  dailyLevels?: DailyLevelsStatus;
+  fiveMinute?: FiveMinuteStatus;
   standalone?: boolean;
   onCollapse?: () => void;
 }) {
+  const ohlc = scan.analysisData;
+  const plotted =
+    dailyLevels?.state === "plotted" ? dailyLevels.levels : undefined;
   return (
     <section
       className={standalone ? "analysis standalone" : "analysis"}
@@ -122,7 +144,9 @@ export function Analysis({
       <div className="analysis-body">
         <div className="engine">
           <i />
-          {analysisUnavailable}
+          {scan.analysis === "Idle"
+            ? "Capture & Analyze to read chart OHLC"
+            : scan.analysis}
         </div>
         <div className="preview">
           <div className="preview-label">Screenshot preview</div>
@@ -141,19 +165,86 @@ export function Analysis({
             </div>
           )}
         </div>
+        {ohlc && (
+          <details open>
+            <summary>
+              Last analyzed candle <ChevronDown size={14} />
+            </summary>
+            <dl>
+              {[
+                ["Open", ohlc.open],
+                ["High", ohlc.high],
+                ["Low", ohlc.low],
+                ["Close", ohlc.close],
+                ["Candle midpoint", candleMidpoint(ohlc)],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
         {groups.map(([title, fields], index) => (
-          <details key={title} open={index === 0 || undefined}>
+          <details
+            key={title}
+            open={
+              index === 0 ||
+              (title === "Important levels" && !!dailyLevels) ||
+              (title === "Smart Money Concepts" && !!fiveMinute) ||
+              undefined
+            }
+          >
             <summary>
               {title}
               <ChevronDown size={14} />
             </summary>
+            {title === "Important levels" && dailyLevels && (
+              <div
+                className="preview-label"
+                role={dailyLevels.state === "failed" ? "alert" : "status"}
+              >
+                {dailyLevels.state === "plotted"
+                  ? `NIFTY · Session ${dailyLevels.levels.session} · Plotted`
+                  : dailyLevels.state === "loading"
+                    ? "Reading the previous NIFTY session…"
+                    : dailyLevels.error}
+              </div>
+            )}
+            {title === "Smart Money Concepts" && fiveMinute && (
+              <div
+                className="preview-label"
+                role={fiveMinute.state === "failed" ? "alert" : "status"}
+              >
+                {fiveMinute.state === "loading" ? (
+                  "Reading completed NIFTY 5-minute candles…"
+                ) : fiveMinute.state === "failed" ? (
+                  fiveMinute.error
+                ) : (
+                  <small title={fiveMinute.filename}>
+                    {fiveMinute.filename}
+                  </small>
+                )}
+              </div>
+            )}
             <dl>
-              {fields.map((field) => (
-                <div key={field}>
-                  <dt>{field}</dt>
-                  <dd>N/A</dd>
-                </div>
-              ))}
+              {fields.map((field) => {
+                const key = dailyFields[field];
+                return (
+                  <div key={field}>
+                    <dt>{field}</dt>
+                    <dd>
+                      {field === "Fair Value Gap" &&
+                      fiveMinute?.state === "complete"
+                        ? fiveMinute.detail
+                        : key && plotted
+                          ? plotted[key].toFixed(2)
+                          : "N/A"}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           </details>
         ))}

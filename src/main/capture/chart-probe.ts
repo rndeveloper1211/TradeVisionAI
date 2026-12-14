@@ -7,6 +7,7 @@ import {
   type RegionReason,
 } from "./chart-region";
 import type { ChartAdapter, Library } from "./adapters";
+import { parseChartOhlc, type ChartOhlc } from "../../shared/utils/chart-ohlc";
 
 const overlaySchema = z.object({
   tag: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/),
@@ -29,6 +30,14 @@ const proof = z.object({
   box: z.array(z.number().finite()).length(4),
   region: rectSchema,
   overlay: overlaySchema.optional(),
+  ohlc: z
+    .object({
+      open: z.number().finite(),
+      high: z.number().finite(),
+      low: z.number().finite(),
+      close: z.number().finite(),
+    })
+    .optional(),
 });
 export const probeSchema = z.union([
   proof,
@@ -62,6 +71,7 @@ type ProbeOptions = {
   viewport: Rect;
   zoom: number;
   angelOne: boolean;
+  readOhlc: boolean;
 };
 type Evidence = {
   elements: WeakMap<Element, number>;
@@ -72,11 +82,11 @@ type Evidence = {
   overlays: WeakMap<Element, Set<Element>>;
 };
 
-// This function is serialized into an isolated Chromium world. It reads layout
-// and structural attributes only, and returns no text, input values, or URLs.
+// The isolated probe can return verified numeric OHLC, never raw page text.
 function inspectChart(
   options: ProbeOptions,
   measure: typeof measureChartRegion,
+  parseOhlc: typeof parseChartOhlc,
 ) {
   const wc = window as Window & { tradeVisionChartEvidence?: Evidence };
   const evidence = (wc.tradeVisionChartEvidence ??= {
@@ -284,8 +294,34 @@ function inspectChart(
       : undefined;
   };
   const overlayAt = (el: Element, layer: Layer, crossesFrame = false) => {
-    const issue = issueAt("overlay", el, layer);
-    if (!issue) return;
+    const bounds = rect(el);
+    // Inline content can paint and hit-test outside the element's own box.
+    const contents = layer.doc.createRange();
+    contents.selectNodeContents(el);
+    const ink = contents.getBoundingClientRect();
+    const hasInk = ink.width > 0 && ink.height > 0;
+    const left = hasInk ? Math.min(bounds.left, ink.left) : bounds.left;
+    const top = hasInk ? Math.min(bounds.top, ink.top) : bounds.top;
+    const right = hasInk ? Math.max(bounds.right, ink.right) : bounds.right;
+    const bottom = hasInk ? Math.max(bounds.bottom, ink.bottom) : bounds.bottom;
+    const boundary = pixels(
+      dips(
+        clip(
+          clip(
+            {
+              x: layer.x + left,
+              y: layer.y + top,
+              width: right - left,
+              height: bottom - top,
+            },
+            layer,
+          ),
+          root,
+        ),
+      ),
+      false,
+    );
+    if (boundary.width <= 0 || boundary.height <= 0) return;
     const tag = /^[a-z][a-z0-9-]{0,30}$/.test(el.localName)
       ? el.localName
       : "redacted";
@@ -303,14 +339,14 @@ function inspectChart(
     const overlay: OverlayDiagnostic = {
       tag,
       className,
-      boundary: issue.boundary,
+      boundary,
       frame: layer.frame ? "verified chart iframe" : "top document",
       coordinateSpace: "viewport-relative DIP",
       reason: crossesFrame
         ? "element in front of chart iframe"
         : "unrecognized chart element",
     };
-    return { ...issue, overlay };
+    return { reason: "overlay" as const, boundary, overlay };
   };
   const category = (el: Element): RegionReason => {
     const label = [
@@ -441,11 +477,16 @@ function inspectChart(
   const legendLabel = (el: Element, host: Element, layer: Layer) => {
     if (!options.angelOne || !layer.frame || el.closest(unsafe + "," + widgets))
       return false;
-    // TradeOne styles these passive TradingView title and interval nodes.
-    const label = el.closest(
+    const title = el.closest(
       '[data-name="legend-source-interval"],[class|="titlesWrapper"]',
     );
-    const series = label?.closest('[data-name|="legend-series-item"]');
+    const value = el.closest('[class~="valueValue-l31H9iuA"]');
+    const label = title ?? value;
+    const series = title
+      ? title.closest('[data-name|="legend-series-item"]')
+      : value?.closest(
+          '[data-name|="legend-series-item"],[data-name="legend-source-item"]',
+        );
     const inline = "div,span,b,strong,small,em";
     return !!(
       label &&
@@ -464,6 +505,71 @@ function inspectChart(
           ),
       )
     );
+  };
+  const chartOhlc = (host: Element, layer: Layer, region: Rect) => {
+    const read = (node: Element) => {
+      if (
+        !visible(node, layer.doc) ||
+        node.closest(unsafe) ||
+        node.querySelector(unsafe + "," + widgets) ||
+        fieldRisk(node)
+      )
+        return "";
+      const text = layer.doc.createRange();
+      text.selectNodeContents(node);
+      const { x, y, width, height } = dips(
+        positioned(text.getBoundingClientRect(), layer),
+      );
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        x < region.x ||
+        y < region.y ||
+        x + width > region.x + region.width ||
+        y + height > region.y + region.height
+      )
+        return "";
+      const px = (x + width / 2) / options.zoom;
+      const py = (y + height / 2) / options.zoom;
+      if (layer.frame && document.elementFromPoint(px, py) !== layer.frame)
+        return "";
+      const front = layer.doc.elementFromPoint(px - layer.x, py - layer.y);
+      return front && node.contains(front)
+        ? (node as HTMLElement).innerText || ""
+        : "";
+    };
+    const matches = new Map<string, ChartOhlc>();
+    const record = (text: string) => {
+      const price = parseOhlc(text);
+      if (price) matches.set(JSON.stringify(price), price);
+    };
+    for (const node of host.querySelectorAll(
+      '[data-name="chart-header"],[data-name="ohlc"]',
+    ))
+      record(read(node));
+    for (const source of host.querySelectorAll(
+      '[data-name|="legend-series-item"],[data-name="legend-source-item"]',
+    )) {
+      const entries = new Map<string, string>();
+      const ambiguous = new Set<string>();
+      for (const row of source.querySelectorAll('[class*="valueItem-"]')) {
+        const title = row.querySelector('[class*="valueTitle-"]');
+        const value = row.querySelector('[class*="valueValue-"]');
+        if (!title || !value) continue;
+        const key = read(title).trim().toUpperCase();
+        if (!/^(O|OPEN|H|HIGH|L|LOW|C|CLOSE)$/.test(key)) continue;
+        const letter = key.charAt(0);
+        if (entries.has(letter)) ambiguous.add(letter);
+        entries.set(letter, read(value).trim());
+      }
+      if (!ambiguous.size && entries.size === 4)
+        record(
+          ["O", "H", "L", "C"]
+            .map((key) => `${key} ${entries.get(key)}`)
+            .join(" "),
+        );
+    }
+    return matches.size === 1 ? matches.values().next().value : undefined;
   };
   type Piece = { el: Element; box: Box; layout: boolean };
   let candidateFound = false;
@@ -738,6 +844,8 @@ function inspectChart(
         region,
         overlay:
           guards.find((guard) => guard.overlay)?.overlay ?? verifiedLabel,
+        ohlc:
+          crop && options.readOhlc ? chartOhlc(host, layer, region) : undefined,
       };
       if (crop) return result;
       if (
@@ -759,6 +867,7 @@ export function chartProbe(
   viewport: Rect,
   zoom: number,
   region?: Rect,
+  readOhlc = false,
 ) {
-  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, angelOne: adapter.id === "angel-one", viewport, zoom, region })},${measureChartRegion.toString()})`;
+  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, angelOne: adapter.id === "angel-one", viewport, zoom, region, readOhlc })},${measureChartRegion.toString()},${parseChartOhlc.toString()})`;
 }

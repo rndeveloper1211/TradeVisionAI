@@ -3,5 +3,6 @@ build/
 dist/
 release/
 .tools/
+scan-reports/
 *.log
 

@@ -1,6 +1,9 @@
-import type { Scan } from "../../shared/schemas/ipc";
+import type { Rect, Scan } from "../../shared/schemas/ipc";
 import type { Settings } from "../../shared/schemas/settings";
-import { analysisUnavailable } from "../../shared/constants/catalog";
+import type { ChartOhlc } from "../../shared/utils/chart-ohlc";
+
+export const noChartOhlc = "OHLC not found in the approved chart region";
+const chartAnalysisComplete = "Chart OHLC read";
 export function sessionOpen(date: Date, start: string, stop: string) {
   const ist = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
@@ -21,7 +24,25 @@ export function nextOpening(now: number, start: string, stop: string) {
   const today = localMidnight + ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000;
   return today > now ? today : today + 86_400_000;
 }
-type CaptureResult = { duplicate: boolean; meaningful: boolean; time: number };
+export type ScanReport = {
+  time: number;
+  details: {
+    source: string;
+    broker: string;
+    origin: string;
+    zoom: number;
+    region: Rect;
+    width: number;
+    height: number;
+    ohlc?: ChartOhlc;
+  };
+};
+type CaptureResult = {
+  duplicate: boolean;
+  meaningful: boolean;
+  time: number;
+  details?: ScanReport["details"];
+};
 export class Scanner {
   readonly state: Scan = {
     status: "stopped",
@@ -37,6 +58,7 @@ export class Scanner {
   private capturing = false;
   private analyzing = false;
   private epoch = 0;
+  private lastReport?: ScanReport;
   constructor(
     private settings: () => Settings["scanner"],
     private ready: () => boolean,
@@ -45,6 +67,11 @@ export class Scanner {
       valid: () => boolean,
     ) => Promise<CaptureResult>,
     private emit: () => void,
+    private saveReport?: (
+      report: ScanReport,
+      analysis: string,
+      ohlc?: ChartOhlc,
+    ) => Promise<void>,
   ) {}
   resetSchedule() {
     clearTimeout(this.timer);
@@ -138,14 +165,24 @@ export class Scanner {
       else {
         this.state.total++;
         this.state.last = result.time;
+        const report = result.details
+          ? { time: result.time, details: result.details }
+          : undefined;
+        this.lastReport = report;
         const frequency = this.settings().analysis;
-        if (
+        const analysisRequested =
           analyze ||
           (automatic &&
             (frequency === "every" ||
-              (frequency === "meaningful" && result.meaningful)))
-        )
-          void this.analyze();
+              (frequency === "meaningful" && result.meaningful)));
+        const ohlc = analysisRequested ? report?.details.ohlc : undefined;
+        this.state.analysisData = ohlc;
+        this.state.analysis = analysisRequested
+          ? ohlc
+            ? chartAnalysisComplete
+            : noChartOhlc
+          : "Analysis not requested";
+        if (report) await this.exportReport(report, this.state.analysis, ohlc);
       }
     } catch (error) {
       if (valid())
@@ -158,14 +195,29 @@ export class Scanner {
       this.emit();
     }
   }
+  private async exportReport(
+    report: ScanReport,
+    analysis: string,
+    ohlc?: ChartOhlc,
+  ) {
+    try {
+      await this.saveReport?.(report, analysis, ohlc);
+    } catch {
+      this.state.error =
+        "Chart captured, but the scan report could not be saved. Check folder access.";
+    }
+  }
   async analyze() {
     if (this.analyzing) return;
     if (this.state.last === null)
       throw Error("Capture a screenshot before analyzing.");
     this.analyzing = true;
     try {
-      await Promise.resolve();
-      this.state.analysis = analysisUnavailable;
+      const report = this.lastReport;
+      const ohlc = report?.details.ohlc;
+      this.state.analysisData = ohlc;
+      this.state.analysis = ohlc ? chartAnalysisComplete : noChartOhlc;
+      if (report) await this.exportReport(report, this.state.analysis, ohlc);
       this.emit();
     } finally {
       this.analyzing = false;

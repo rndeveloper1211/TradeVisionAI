@@ -16,6 +16,8 @@ import { readFile, access, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Browser } from "./browser/browser";
+import { plotDailyLevels } from "./browser/daily-levels";
+import { scanFiveMinute } from "./browser/five-minute-patterns";
 import { Capture } from "./capture/capture";
 import { brokerAdapters } from "./capture/adapters";
 import { Scanner } from "./scheduler/scanner";
@@ -33,12 +35,15 @@ import {
   type DisplayMode,
 } from "../shared/schemas/workspace";
 import { History } from "./storage/history";
+import { saveFiveMinuteReport, saveScanReport } from "./storage/scan-reports";
 import { Selection } from "./windows/selection";
 import { trustedFrame } from "./ipc/trust";
 import {
   commandSchema,
   selectionSchema,
   type Command,
+  type DailyLevelsStatus,
+  type FiveMinuteStatus,
   type Result,
   type State,
   type Frame,
@@ -254,6 +259,16 @@ async function run() {
     () => settings.scanner.storage,
     join(app.getPath("userData"), "screenshots"),
   );
+  const projectRoot = app.isPackaged
+    ? "E:\\TradeVisionAI"
+    : resolve(__dirname, "../..");
+  const reportRoot = testProfile
+    ? resolve(testProfile)
+    : await access(join(projectRoot, "package.json")).then(
+        () => projectRoot,
+        () => app.getPath("userData"),
+      );
+  const reportDirectory = join(reportRoot, "scan-reports");
   let persistence: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(work: () => Promise<T>) => {
     const pending = persistence.then(work);
@@ -261,6 +276,10 @@ async function run() {
     return pending;
   };
   let layoutRevision = 0;
+  let dailyLevels:
+    | { tab: string | null; status: DailyLevelsStatus }
+    | undefined;
+  let fiveMinute: { tab: string | null; status: FiveMinuteStatus } | undefined;
   const windowInsets = () => {
     if (!win.isMaximized() && !win.isFullScreen()) return noInsets;
     const display = screen.getDisplayMatching(win.getBounds());
@@ -283,6 +302,18 @@ async function run() {
     layoutRevision,
     region: capture.approval?.region ?? null,
     captureStatus: capture.status,
+    dailyLevels:
+      dailyLevels?.tab === browser.tabs.active &&
+      browser.current?.tab.url ===
+        "https://www.angelone.in/trade/tradeone/chart"
+        ? dailyLevels?.status
+        : undefined,
+    fiveMinute:
+      fiveMinute?.tab === browser.tabs.active &&
+      browser.current?.tab.url ===
+        "https://www.angelone.in/trade/tradeone/chart"
+        ? fiveMinute?.status
+        : undefined,
     scan: scanner.state,
     settings,
     error,
@@ -381,6 +412,17 @@ async function run() {
     () => !!capture.approval && !selection.contents,
     (automatic, valid) => capture.take(automatic, valid),
     emit,
+    async (scan, analysis, ohlc) => {
+      await enqueue(() =>
+        saveScanReport(
+          reportDirectory,
+          scan,
+          analysis,
+          fixtureBrokerSession,
+          ohlc,
+        ),
+      );
+    },
   );
   const selection = new Selection(
     win,
@@ -413,9 +455,60 @@ async function run() {
     ...more,
   });
   let saving = false;
+  let plotting = false;
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "scanFiveMinute": {
+        if (plotting)
+          throw Error("A chart drawing operation is already running.");
+        plotting = true;
+        const tab = browser.tabs.active;
+        fiveMinute = { tab, status: { state: "loading" } };
+        emit();
+        try {
+          const result = await scanFiveMinute(capture);
+          const report = await enqueue(() =>
+            saveFiveMinuteReport(reportDirectory, result, fixtureBrokerSession),
+          );
+          fiveMinute = { tab, status: { state: "complete", ...report } };
+          emit();
+          return ok();
+        } catch (caught) {
+          const detail =
+            caught instanceof Error ? caught.message : String(caught);
+          fiveMinute = { tab, status: { state: "failed", error: detail } };
+          throw caught;
+        } finally {
+          plotting = false;
+        }
+      }
+      case "plotDailyLevels": {
+        if (plotting)
+          throw Error("A chart drawing operation is already running.");
+        plotting = true;
+        const tab = browser.tabs.active;
+        dailyLevels = { tab, status: { state: "loading" } };
+        emit();
+        try {
+          dailyLevels = {
+            tab,
+            status: {
+              state: "plotted",
+              levels: await plotDailyLevels(capture),
+            },
+          };
+          emit();
+          return ok();
+        } catch (caught) {
+          const detail =
+            caught instanceof Error ? caught.message : String(caught);
+          dailyLevels = { tab, status: { state: "failed", error: detail } };
+          throw caught;
+        } finally {
+          plotting = false;
+        }
+      }
       case "state":
         if (frame) send("tradevision:frame", frame);
         return ok({ state: state() });

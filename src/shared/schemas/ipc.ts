@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CaptureStatus } from "../types/capture";
 import type { WindowInsets } from "../utils/geometry";
+import type { ChartOhlc } from "../utils/chart-ohlc";
 import { settingsSchema } from "./settings";
 import {
   displayModeSchema,
@@ -33,6 +34,8 @@ export const commandSchema = z.discriminatedUnion("type", [
         "logout",
         "select",
         "customChart",
+        "plotDailyLevels",
+        "scanFiveMinute",
         "fullTab",
         "clearRegion",
         "start",
@@ -113,9 +116,25 @@ export type Scan = {
   skipped: number;
   duration: number | null;
   analysis: string;
+  analysisData?: ChartOhlc;
   error: string;
 };
 export type HistoryItem = { name: string; modified: number; bytes: number };
+export type DailyLevels = {
+  session: string;
+  high: number;
+  low: number;
+  close: number;
+  midpoint: number;
+};
+export type DailyLevelsStatus =
+  | { state: "loading" }
+  | { state: "failed"; error: string }
+  | { state: "plotted"; levels: DailyLevels };
+export type FiveMinuteStatus =
+  | { state: "loading" }
+  | { state: "failed"; error: string }
+  | { state: "complete"; detail: string; filename: string };
 export type State = {
   tabs: Tab[];
   active: string | null;
@@ -130,6 +149,8 @@ export type State = {
   layoutRevision: number;
   region: Rect | null;
   captureStatus: CaptureStatus;
+  dailyLevels?: DailyLevelsStatus;
+  fiveMinute?: FiveMinuteStatus;
   scan: Scan;
   settings: z.infer<typeof settingsSchema>;
   error: string;

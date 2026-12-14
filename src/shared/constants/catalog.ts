@@ -25,4 +25,3 @@ export const brokers = {
 export const intervals = [1, 3, 5, 10, 15, 30, 60] as const;
 export const fixture = "tradevision-chart://local/chart";
 export const fixtureDetail = "tradevision-chart://local/chart/detail";
-export const analysisUnavailable = "Analysis Engine Not Connected";

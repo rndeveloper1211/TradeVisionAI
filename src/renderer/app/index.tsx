@@ -266,7 +266,13 @@ function App() {
             <div className="page-head">
               <h1>AI Analysis</h1>
             </div>
-            <Analysis frame={frame} standalone />
+            <Analysis
+              frame={frame}
+              scan={state.scan}
+              dailyLevels={state.dailyLevels}
+              fiveMinute={state.fiveMinute}
+              standalone
+            />
           </div>
         ) : page === "Strategies" ? (
           <Strategies state={state} send={send} />

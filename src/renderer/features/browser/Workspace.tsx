@@ -99,6 +99,8 @@ export function Workspace({
   const full = state.window.fullscreen;
   const panelVisible = prefs.analysisVisible && !full;
   const [url, setURL] = useState(active?.url ?? "");
+  const plotting = state.dailyLevels?.state === "loading";
+  const scanningPatterns = state.fiveMinute?.state === "loading";
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragStart = useRef<{ x: number; width: number; latest: number } | null>(
     null,
@@ -547,6 +549,24 @@ export function Workspace({
             </Icon>
           </form>
           <div className="broker-row">
+            {active?.url === "https://www.angelone.in/trade/tradeone/chart" && (
+              <>
+                <Button
+                  size="small"
+                  disabled={plotting || scanningPatterns || active.loading}
+                  onClick={() => void send({ type: "plotDailyLevels" })}
+                >
+                  {plotting ? "Plotting…" : "Plot Daily Levels"}
+                </Button>
+                <Button
+                  size="small"
+                  disabled={plotting || scanningPatterns || active.loading}
+                  onClick={() => void send({ type: "scanFiveMinute" })}
+                >
+                  {scanningPatterns ? "Scanning 5m…" : "Scan 5m FVG & Retest"}
+                </Button>
+              </>
+            )}
             {Object.entries(brokers).map(([name, target]) => (
               <Button
                 size="small"
@@ -637,11 +657,27 @@ export function Workspace({
                 }
               }}
             />
-            <Analysis frame={frame} onCollapse={togglePanel} />
+            <Analysis
+              frame={frame}
+              scan={state.scan}
+              dailyLevels={state.dailyLevels}
+              fiveMinute={state.fiveMinute}
+              onCollapse={togglePanel}
+            />
           </>
         )}
       </div>
       <div className="telemetry">
+        {state.fiveMinute?.state === "complete" && (
+          <span role="status" title={state.fiveMinute.filename}>
+            {state.fiveMinute.detail}
+          </span>
+        )}
+        {!panelVisible && state.dailyLevels?.state === "plotted" && (
+          <span role="status">
+            Daily levels plotted · {state.dailyLevels.levels.session}
+          </span>
+        )}
         <span
           className="capture-status"
           role="status"

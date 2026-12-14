@@ -3,16 +3,22 @@ import {
   Scanner,
   nextOpening,
   sessionOpen,
+  noChartOhlc,
+  type ScanReport,
 } from "../src/main/scheduler/scanner";
 import { defaults } from "../src/shared/schemas/settings";
-import { analysisUnavailable } from "../src/shared/constants/catalog";
 describe("scanner", () => {
   let cfg: typeof defaults.scanner, ready: boolean;
   const deliver = vi.fn<
     (
       automatic: boolean,
       valid: () => boolean,
-    ) => Promise<{ duplicate: boolean; meaningful: boolean; time: number }>
+    ) => Promise<{
+      duplicate: boolean;
+      meaningful: boolean;
+      time: number;
+      details?: ScanReport["details"];
+    }>
   >(async () => ({ duplicate: false, meaningful: true, time: Date.now() }));
   let subject: Scanner;
   beforeEach(() => {
@@ -35,7 +41,7 @@ describe("scanner", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(deliver).toHaveBeenCalledWith(true, expect.any(Function));
     expect(subject.state.total).toBe(1);
-    expect(subject.state.analysis).toBe(analysisUnavailable);
+    expect(subject.state.analysis).toBe(noChartOhlc);
   });
   it("counts skipped Smart Auto duplicates independently", async () => {
     deliver.mockResolvedValueOnce({
@@ -67,7 +73,50 @@ describe("scanner", () => {
     expect(deliver).not.toHaveBeenCalled();
     await subject.take(true);
     expect(deliver).toHaveBeenCalledWith(false, expect.any(Function));
-    expect(subject.state.analysis).toBe(analysisUnavailable);
+    expect(subject.state.analysis).toBe(noChartOhlc);
+  });
+  it("reports the captured source before returning from Capture and Analyze", async () => {
+    const saveReport = vi.fn(async () => {});
+    const details = {
+      source: "angel-one",
+      broker: "Angel One",
+      origin: "https://www.angelone.in",
+      zoom: 0.85,
+      region: { x: 0, y: 20, width: 500, height: 350 },
+      width: 500,
+      height: 350,
+      ohlc: { open: 101, high: 106, low: 99, close: 104 },
+    };
+    const time = Date.now();
+    deliver.mockResolvedValueOnce({
+      duplicate: false,
+      meaningful: true,
+      time,
+      details,
+    });
+    subject = new Scanner(
+      () => cfg,
+      () => ready,
+      deliver,
+      vi.fn(),
+      saveReport,
+    );
+    await subject.take(true);
+    expect(saveReport).toHaveBeenCalledExactlyOnceWith(
+      { time, details },
+      "Chart OHLC read",
+      details.ohlc,
+    );
+    expect(subject.state.analysisData).toEqual(details.ohlc);
+
+    deliver.mockResolvedValueOnce({
+      duplicate: true,
+      meaningful: false,
+      time,
+      details,
+    });
+    await subject.take(false, true);
+    expect(saveReport).toHaveBeenCalledTimes(1);
   });
   it("allows an approved manual capture while the schedule is closed", async () => {
     cfg.session = { enabled: true, start: "15:00", stop: "15:01" };

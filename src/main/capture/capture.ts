@@ -139,7 +139,7 @@ export class Capture {
       this.polling = false;
     }
   }
-  async verify(region?: Rect, diagnoseOverlay = false) {
+  async verify(region?: Rect, diagnoseOverlay = false, readOhlc = false) {
     const current = this.browser.current,
       bounds = this.browser.bounds,
       version = this.version;
@@ -206,7 +206,15 @@ export class Capture {
     let raw: unknown;
     try {
       raw = await wc.executeJavaScriptInIsolatedWorld(1001, [
-        { code: chartProbe(route.adapter, bounds, wc.getZoomFactor(), region) },
+        {
+          code: chartProbe(
+            route.adapter,
+            bounds,
+            wc.getZoomFactor(),
+            region,
+            readOhlc,
+          ),
+        },
       ]);
     } catch {
       throw changed();
@@ -272,6 +280,7 @@ export class Capture {
       url,
       version,
       label: route.adapter.label,
+      source: route.adapter.id,
       proof: result,
     };
   }
@@ -315,7 +324,10 @@ export class Capture {
   }
   private async withImage<T>(
     valid: () => boolean,
-    consume: (image: Electron.NativeImage) => T,
+    consume: (
+      image: Electron.NativeImage,
+      verified: Awaited<ReturnType<Capture["verify"]>>,
+    ) => T,
     settlingPreview = false,
   ) {
     if (this.busy) throw Error("A chart capture is already in progress.");
@@ -339,19 +351,32 @@ export class Capture {
           throw changed();
       };
       const read = async () => {
-        const before = await this.verify(approved.region);
+        const before = await this.verify(
+          approved.region,
+          false,
+          !settlingPreview,
+        );
         ensureCurrent(before);
         const image = await before.wc.capturePage(approved.region).catch(() => {
           throw new CaptureSurfaceError(
             "The chart surface is unavailable. Wait for it to render, then try again.",
           );
         });
-        ensureCurrent(await this.verify(approved.region));
+        const after = await this.verify(
+          approved.region,
+          false,
+          !settlingPreview,
+        );
+        ensureCurrent(after);
         if (image.isEmpty())
           throw new CaptureSurfaceError(
             "The selected chart produced a blank screenshot.",
           );
-        return consume(image);
+        const ohlc =
+          JSON.stringify(before.proof.ohlc) === JSON.stringify(after.proof.ohlc)
+            ? before.proof.ohlc
+            : undefined;
+        return consume(image, { ...before, proof: { ...before.proof, ohlc } });
       };
       if (!settlingPreview) return await read();
       await delay(60);
@@ -431,7 +456,7 @@ export class Capture {
     }
   }
   async take(automatic: boolean, valid: () => boolean) {
-    return this.withImage(valid, (image) => {
+    return this.withImage(valid, (image, verified) => {
       const sample = signature(
         image.resize({ width: 64, height: 40, quality: "good" }).toBitmap(),
       );
@@ -448,14 +473,29 @@ export class Capture {
             ? !meaningful
             : !!this.previous && similarity(this.previous, sample) === 1),
         time = Date.now();
-      if (!duplicate) {
-        this.previous = sample;
-        if (meaningful) this.reference = sample;
-        const { frame, jpeg } = this.encode(image, time);
-        this.publish(frame, jpeg);
-        this.setStatus("success", "The approved chart region was captured.");
-      }
-      return { duplicate, meaningful, time };
+      if (duplicate) return { duplicate, meaningful, time };
+      this.previous = sample;
+      if (meaningful) this.reference = sample;
+      const { frame, jpeg } = this.encode(image, time);
+      this.publish(frame, jpeg);
+      this.setStatus("success", "The approved chart region was captured.");
+      return {
+        duplicate,
+        meaningful,
+        time,
+        details: {
+          source: verified.source,
+          broker: verified.label,
+          origin: verified.current.adapter.fixture
+            ? "tradevision-chart://local"
+            : new URL(verified.url).origin,
+          zoom: verified.wc.getZoomFactor(),
+          region: verified.proof.region,
+          width: frame.width,
+          height: frame.height,
+          ohlc: verified.proof.ohlc,
+        },
+      };
     });
   }
 }

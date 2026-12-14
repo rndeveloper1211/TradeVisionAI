@@ -86,3 +86,14 @@ Live authenticated broker capture remains unverified. An unrecognized plot, cros
 The existing Electron Builder NSIS configuration produced the updated unsigned x64 installer at `release/TradeVision AI Setup 1.0.0.exe`. Installation itself was not exercised.
 
 **Development checkpoint** — Phase 1 chart-region validation passed with offline fixtures. The next checkpoint is a manual authenticated Angel One chart check using the updated build. Phase 2 is outside this checkpoint.
+
+## Angel One TradeOne overlay regression
+
+The full-chart and plot-only hit tests could both reject a small foreground label when it fell outside the recognized chart elements. TradeOne’s public chart bundle identifies passive TradingView title and interval markers. The probe now accepts those narrowly verified labels in the chart iframe. Auto Fit can exclude an unrecognized overlay using its measured visible boundary, including any overflowing inline content. Manual approval still rejects an overlap. The exact DOM element reported at x 62–99, y 133–150 on the authenticated page remains unidentified.
+
+- Typecheck, ESLint, production build, and all 48 unit tests passed.
+- The full Windows Electron suite passed with native occlusion disabled only in the test launcher. The Angel One fixture at 85% preserved the full crop with a passive legend label, excluded an unknown overlay from Auto Fit, blocked a manual overlap, and captured the approved crop. The suite also passed the existing 11 zoom presets, OTP invalidation, login and payment rejection, order-panel checks, frame isolation, and other broker regressions.
+- Electron Builder produced the unsigned Windows x64 NSIS installer at `release/TradeVision AI Setup 1.0.0.exe`. Installation and the authenticated broker flow remain manual checks.
+- Changed files are `src/main/capture/{chart-probe,chart-region,capture}.ts`, `src/main/main.ts`, `tests/desktop.cjs`, and `tests/fixtures/broker.js`.
+
+**Development checkpoint** — Install the rebuilt x64 package and retry **Select Region** at 85% on the authenticated Angel One chart. If it still fails, share `chart-overlay-diagnostic.json` from the desktop app profile, typically `%APPDATA%\tradevision-ai`. The explicit selection attempt records the sanitized tag, CSS classes, bounds, frame, coordinate space, and classification reason. It records no page text, form values, URLs, or screenshots.
