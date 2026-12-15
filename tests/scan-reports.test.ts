@@ -62,7 +62,7 @@ it("saves distinct IST-dated reports and identifies live and fixture sources", a
   }
 });
 
-it("preserves the 5m setup evidence and reports an incomplete plot accurately", async () => {
+it("preserves the selected FVG timeframe and reports an incomplete plot accurately", async () => {
   const root = await mkdtemp(join(tmpdir(), "tradevision-5m-"));
   try {
     const time = Date.UTC(2026, 11, 4, 4) / 1000;
@@ -78,28 +78,12 @@ it("preserves the 5m setup evidence and reports an incomplete plot accurately", 
       root,
       {
         bars: [retest, confirmation],
-        zones: [
-          {
-            direction: "bullish",
-            low: 99,
-            high: 101,
-            from: time - 900,
-            formed: time - 300,
-          },
-        ],
-        detected: 1,
-        activeCount: 1,
-        pattern: {
-          gap: {
-            direction: "bullish",
-            low: 99,
-            high: 101,
-            from: time - 900,
-            formed: time - 300,
-          },
-          retest,
-          confirmation,
-        },
+        mode: "fvg",
+        symbol: "BANKNIFTY",
+        resolution: "3",
+        openingRanges: [],
+        events: ["bullish FVG 99–101"],
+        detail: "drawing incomplete",
         markings: ["TV AI bullish FVG"],
         plotError: "Chart changed",
       },
@@ -107,9 +91,9 @@ it("preserves the 5m setup evidence and reports an incomplete plot accurately", 
     );
     const report = await readFile(join(root, filename), "utf8");
     expect(detail).toContain("drawing incomplete");
-    expect(report).toContain(
-      "A later close (107) broke the retest candle's high (104)",
-    );
+    expect(report).toContain("Instrument: BANKNIFTY");
+    expect(report).toContain("Timeframe: 3m");
+    expect(report).toContain("bullish FVG 99–101");
     expect(report).toContain("Native drawings verified: TV AI bullish FVG");
     expect(report).toContain("Chart drawing error: Chart changed");
     expect(report).toContain("2026-12-04T09:35:00 IST,103,108,103,107");

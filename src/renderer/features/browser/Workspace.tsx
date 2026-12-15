@@ -26,6 +26,8 @@ import {
   WandSparkles,
   SlidersHorizontal,
   PanelRightOpen,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { brokers, fixture } from "../../../shared/constants/catalog";
@@ -42,6 +44,195 @@ import {
   chartBounds,
   preferredAnalysisWidth,
 } from "../../../shared/utils/geometry";
+import {
+  strategies,
+  allLayers,
+  scanEnabled,
+  type Layer,
+} from "./live-strategies";
+const chartUrl = "https://www.angelone.in/trade/tradeone/chart";
+type Selection = { enabled: Layer[]; hidden: Layer[] };
+const tabSelections = new Map<string, Selection>();
+function LiveControls({
+  id,
+  state,
+  send,
+}: {
+  id: string;
+  state: State;
+  send: Send;
+}) {
+  const [selection, select] = useState<Selection>(
+    () => tabSelections.get(id) ?? { enabled: [], hidden: [] },
+  );
+  const { enabled, hidden } = selection;
+  const [feed, setFeed] = useState("Checking");
+  const [paused, setPaused] = useState(false);
+  const [failed, setFailed] = useState<Layer[]>([]);
+  const [changing, setChanging] = useState(false);
+  const keys = useRef<Partial<Record<Layer, string>>>({});
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  const loading = state.tabs.find((t) => t.id === id)?.loading;
+  const drawing =
+    state.dailyLevels?.state === "loading" ||
+    allLayers.some((g) => g !== "levels" && state[g]?.state === "loading");
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    tabSelections.set(id, selection);
+  }, [id, selection]);
+  useEffect(() => {
+    if (loading) {
+      keys.current = {};
+      setFeed("Waiting");
+      return;
+    }
+    if (!enabled.length) return;
+    let cancelled = false;
+    async function refresh() {
+      if (cancelled || busy.current) return;
+      busy.current = true;
+      try {
+        const r = await send({ type: "chartWindow" });
+        if (cancelled) return;
+        if (!r.ok || !r.liveKeys) {
+          setFeed("Waiting");
+          return;
+        }
+        setFeed(r.liveKeys.feed);
+        setPaused(r.liveKeys.scalp === null);
+        const errors = await scanEnabled(
+          enabled,
+          r.liveKeys,
+          keys.current,
+          send,
+          () => cancelled,
+        );
+        if (!cancelled) setFailed(errors);
+      } finally {
+        busy.current = false;
+      }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [enabled, loading, send]);
+  const changeEnabled = async (next: Layer[]) => {
+    setChanging(true);
+    const remaining = [...hidden];
+    try {
+      for (const group of next) {
+        if (!enabled.includes(group)) delete keys.current[group];
+        if (!remaining.includes(group)) continue;
+        const r = await send({ type: "toggleDrawings", group, visible: true });
+        if (!mounted.current) return;
+        if (r.ok) remaining.splice(remaining.indexOf(group), 1);
+      }
+      if (!enabled.length) setFeed("Checking");
+      setFailed([]);
+      select({
+        enabled: next.filter((g) => !remaining.includes(g)),
+        hidden: remaining,
+      });
+    } finally {
+      setChanging(false);
+    }
+  };
+  return (
+    <>
+      <Button
+        size="small"
+        variant="primary"
+        disabled={changing || loading || enabled.length === allLayers.length}
+        title="Follow all six chart strategies on this tab"
+        onClick={() => void changeEnabled(allLayers)}
+      >
+        Live All
+      </Button>
+      {enabled.length > 0 && (
+        <>
+          <Button
+            size="small"
+            disabled={changing}
+            onClick={() => void changeEnabled([])}
+          >
+            Stop live
+          </Button>
+          <span role="status" style={{ padding: "0 5px", fontSize: 11 }}>
+            {enabled.length}/{allLayers.length} on · {feed}
+          </span>
+        </>
+      )}
+      {strategies.map(([group, label, , hint]) => {
+        const on = enabled.includes(group),
+          visible = !hidden.includes(group);
+        const status = on
+          ? group === "scalp" && paused
+            ? " · 1m/5m"
+            : failed.includes(group)
+              ? " · Retry"
+              : " · ON"
+          : "";
+        return (
+          <div key={group} style={{ display: "flex", alignItems: "center" }}>
+            <Button
+              size="small"
+              disabled={changing || loading}
+              aria-pressed={on}
+              title={hint}
+              style={
+                on
+                  ? { color: "var(--tv-accent)", borderColor: "currentColor" }
+                  : undefined
+              }
+              onClick={() =>
+                void changeEnabled(
+                  on ? enabled.filter((g) => g !== group) : [...enabled, group],
+                )
+              }
+            >
+              {label}
+              {status}
+            </Button>
+            <Icon
+              disabled={changing || loading || drawing}
+              label={(visible ? "Hide " : "Show ") + label}
+              onClick={async () => {
+                setChanging(true);
+                try {
+                  const r = await send({
+                    type: "toggleDrawings",
+                    group,
+                    visible: !visible,
+                  });
+                  if (r.ok && mounted.current)
+                    select({
+                      enabled: enabled.filter((g) => g !== group),
+                      hidden: visible
+                        ? [...hidden, group]
+                        : hidden.filter((g) => g !== group),
+                    });
+                } finally {
+                  setChanging(false);
+                }
+              }}
+            >
+              {visible ? <Eye /> : <EyeOff />}
+            </Icon>
+          </div>
+        );
+      })}
+    </>
+  );
+}
 export const modes = {
   smart: "Smart Auto",
   fixed: "Fixed Interval",
@@ -99,8 +290,11 @@ export function Workspace({
   const full = state.window.fullscreen;
   const panelVisible = prefs.analysisVisible && !full;
   const [url, setURL] = useState(active?.url ?? "");
-  const plotting = state.dailyLevels?.state === "loading";
-  const scanningPatterns = state.fiveMinute?.state === "loading";
+  useEffect(() => {
+    for (const id of tabSelections.keys())
+      if (!state.tabs.some((t) => t.id === id && t.url === chartUrl))
+        tabSelections.delete(id);
+  }, [state.tabs]);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragStart = useRef<{ x: number; width: number; latest: number } | null>(
     null,
@@ -549,23 +743,13 @@ export function Workspace({
             </Icon>
           </form>
           <div className="broker-row">
-            {active?.url === "https://www.angelone.in/trade/tradeone/chart" && (
-              <>
-                <Button
-                  size="small"
-                  disabled={plotting || scanningPatterns || active.loading}
-                  onClick={() => void send({ type: "plotDailyLevels" })}
-                >
-                  {plotting ? "Plotting…" : "Plot Daily Levels"}
-                </Button>
-                <Button
-                  size="small"
-                  disabled={plotting || scanningPatterns || active.loading}
-                  onClick={() => void send({ type: "scanFiveMinute" })}
-                >
-                  {scanningPatterns ? "Scanning 5m…" : "Scan 5m FVG & Retest"}
-                </Button>
-              </>
+            {active?.url === chartUrl && (
+              <LiveControls
+                key={active.id}
+                id={active.id}
+                state={state}
+                send={send}
+              />
             )}
             {Object.entries(brokers).map(([name, target]) => (
               <Button
@@ -661,17 +845,24 @@ export function Workspace({
               frame={frame}
               scan={state.scan}
               dailyLevels={state.dailyLevels}
-              fiveMinute={state.fiveMinute}
+              orb={state.orb}
+              bigbar={state.bigbar}
+              sweep={state.sweep}
+              scalp={state.scalp}
+              fvg={state.fvg}
               onCollapse={togglePanel}
             />
           </>
         )}
       </div>
       <div className="telemetry">
-        {state.fiveMinute?.state === "complete" && (
-          <span role="status" title={state.fiveMinute.filename}>
-            {state.fiveMinute.detail}
-          </span>
+        {[state.bigbar, state.sweep, state.scalp, state.orb, state.fvg].map(
+          (result) =>
+            result?.state === "complete" && (
+              <span key={result.filename} role="status" title={result.filename}>
+                {result.detail}
+              </span>
+            ),
         )}
         {!panelVisible && state.dailyLevels?.state === "plotted" && (
           <span role="status">

@@ -96,25 +96,34 @@ const groups = [
     ],
   ],
 ] as const;
-const dailyFields: Partial<Record<string, keyof Omit<DailyLevels, "session">>> =
-  {
-    "Previous Day High": "high",
-    "Previous Day Low": "low",
-    "Previous Day Close": "close",
-    "Previous Day Midpoint": "midpoint",
-  };
+const dailyFields: Partial<
+  Record<string, keyof Omit<DailyLevels, "session" | "symbol">>
+> = {
+  "Previous Day High": "high",
+  "Previous Day Low": "low",
+  "Previous Day Close": "close",
+  "Previous Day Midpoint": "midpoint",
+};
 export function Analysis({
   frame,
   scan,
   dailyLevels,
-  fiveMinute,
+  orb,
+  bigbar,
+  sweep,
+  scalp,
+  fvg,
   standalone = false,
   onCollapse,
 }: {
   frame: Frame | null;
   scan: Scan;
   dailyLevels?: DailyLevelsStatus;
-  fiveMinute?: FiveMinuteStatus;
+  orb?: FiveMinuteStatus;
+  bigbar?: FiveMinuteStatus;
+  sweep?: FiveMinuteStatus;
+  scalp?: FiveMinuteStatus;
+  fvg?: FiveMinuteStatus;
   standalone?: boolean;
   onCollapse?: () => void;
 }) {
@@ -148,6 +157,40 @@ export function Analysis({
             ? "Capture & Analyze to read chart OHLC"
             : scan.analysis}
         </div>
+        {(
+          [
+            ["Big Bar", bigbar],
+            ["Liquidity Sweep", sweep],
+          ] as const
+        ).map(
+          ([label, status]) =>
+            status && (
+              <details open key={label}>
+                <summary>{label} · simulation</summary>
+                <p role="status" style={{ padding: "8px", lineHeight: 1.6 }}>
+                  {status.state === "loading" ? (
+                    "Checking closed candles…"
+                  ) : status.state === "failed" ? (
+                    status.error
+                  ) : (
+                    <span title={status.filename}>{status.detail}</span>
+                  )}
+                </p>
+              </details>
+            ),
+        )}
+        {scalp && (
+          <details open>
+            <summary>Morning Scalp · simulation</summary>
+            <p role="status" style={{ padding: "8px", lineHeight: 1.6 }}>
+              {scalp.state === "loading"
+                ? "Checking closed candles…"
+                : scalp.state === "failed"
+                  ? scalp.error
+                  : scalp.detail}
+            </p>
+          </details>
+        )}
         <div className="preview">
           <div className="preview-label">Screenshot preview</div>
           {frame ? (
@@ -191,8 +234,8 @@ export function Analysis({
             key={title}
             open={
               index === 0 ||
-              (title === "Important levels" && !!dailyLevels) ||
-              (title === "Smart Money Concepts" && !!fiveMinute) ||
+              (title === "Important levels" && (!!dailyLevels || !!orb)) ||
+              (title === "Smart Money Concepts" && !!fvg) ||
               undefined
             }
           >
@@ -200,31 +243,40 @@ export function Analysis({
               {title}
               <ChevronDown size={14} />
             </summary>
+            {title === "Important levels" && orb && (
+              <div role="status" className="preview-label">
+                {orb.state === "complete" ? (
+                  <span title={orb.filename}>{orb.detail}</span>
+                ) : orb.state === "failed" ? (
+                  orb.error
+                ) : (
+                  "Reading 15m opening ranges…"
+                )}
+              </div>
+            )}
             {title === "Important levels" && dailyLevels && (
               <div
                 className="preview-label"
                 role={dailyLevels.state === "failed" ? "alert" : "status"}
               >
                 {dailyLevels.state === "plotted"
-                  ? `NIFTY · Session ${dailyLevels.levels.session} · Plotted`
+                  ? `${dailyLevels.levels.symbol} · Session ${dailyLevels.levels.session} · Plotted`
                   : dailyLevels.state === "loading"
-                    ? "Reading the previous NIFTY session…"
+                    ? "Reading the previous session…"
                     : dailyLevels.error}
               </div>
             )}
-            {title === "Smart Money Concepts" && fiveMinute && (
+            {title === "Smart Money Concepts" && fvg && (
               <div
                 className="preview-label"
-                role={fiveMinute.state === "failed" ? "alert" : "status"}
+                role={fvg.state === "failed" ? "alert" : "status"}
               >
-                {fiveMinute.state === "loading" ? (
-                  "Reading completed NIFTY 5-minute candles…"
-                ) : fiveMinute.state === "failed" ? (
-                  fiveMinute.error
+                {fvg.state === "loading" ? (
+                  "Reading selected timeframe…"
+                ) : fvg.state === "failed" ? (
+                  fvg.error
                 ) : (
-                  <small title={fiveMinute.filename}>
-                    {fiveMinute.filename}
-                  </small>
+                  <small title={fvg.filename}>{fvg.filename}</small>
                 )}
               </div>
             )}
@@ -235,9 +287,8 @@ export function Analysis({
                   <div key={field}>
                     <dt>{field}</dt>
                     <dd>
-                      {field === "Fair Value Gap" &&
-                      fiveMinute?.state === "complete"
-                        ? fiveMinute.detail
+                      {field === "Fair Value Gap" && fvg?.state === "complete"
+                        ? fvg.detail
                         : key && plotted
                           ? plotted[key].toFixed(2)
                           : "N/A"}

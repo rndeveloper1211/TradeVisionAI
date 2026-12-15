@@ -35,7 +35,12 @@ export const commandSchema = z.discriminatedUnion("type", [
         "select",
         "customChart",
         "plotDailyLevels",
-        "scanFiveMinute",
+        "scanOrb",
+        "scanFvg",
+        "scanScalp",
+        "scanBigBar",
+        "scanSweep",
+        "chartWindow",
         "fullTab",
         "clearRegion",
         "start",
@@ -49,6 +54,13 @@ export const commandSchema = z.discriminatedUnion("type", [
         "deleteHistory",
         "history",
       ]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("toggleDrawings"),
+      group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep"]),
+      visible: z.boolean(),
     })
     .strict(),
   z
@@ -121,6 +133,7 @@ export type Scan = {
 };
 export type HistoryItem = { name: string; modified: number; bytes: number };
 export type DailyLevels = {
+  symbol: string;
   session: string;
   high: number;
   low: number;
@@ -150,7 +163,11 @@ export type State = {
   region: Rect | null;
   captureStatus: CaptureStatus;
   dailyLevels?: DailyLevelsStatus;
-  fiveMinute?: FiveMinuteStatus;
+  orb?: FiveMinuteStatus;
+  bigbar?: FiveMinuteStatus;
+  sweep?: FiveMinuteStatus;
+  scalp?: FiveMinuteStatus;
+  fvg?: FiveMinuteStatus;
   scan: Scan;
   settings: z.infer<typeof settingsSchema>;
   error: string;
@@ -165,6 +182,15 @@ export type Result =
   | {
       ok: true;
       state?: State;
+      liveKeys?: {
+        feed: string;
+        bigbar: string;
+        sweep: string;
+        levels: string;
+        orb: string;
+        fvg: string;
+        scalp: string | null;
+      };
       history?: HistoryItem[];
       frame?: Frame;
       directory?: string;

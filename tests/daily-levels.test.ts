@@ -104,6 +104,7 @@ function fixture() {
 it("plots the previous IST session, keeps manual drawings, and avoids duplicates on retry", async () => {
   const { capture, createShape, drawings } = fixture();
   expect(await plotDailyLevels(capture)).toEqual({
+    symbol: "NSE:NIFTY",
     session: "2026-12-03",
     high: 25820,
     low: 25480.75,

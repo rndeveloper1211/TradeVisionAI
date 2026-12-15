@@ -1,16 +1,28 @@
 import type { Capture } from "../capture/capture";
 import type { DailyLevels } from "../../shared/schemas/ipc";
 
-type DailyBar = { time: number; high: number; low: number; close: number };
+type DailyBar = {
+  open?: number;
+  time: number;
+  high: number;
+  low: number;
+  close: number;
+};
 type ShapeId = string;
 type ShapePoint = { price: number; time?: number };
 type Chart = {
+  removeEntity?(id: ShapeId): void;
   symbol(): string;
   symbolExt(): { name?: string; ticker?: string; description?: string };
   getAllShapes(): { id: ShapeId; name: string }[];
-  getShapeById(id: ShapeId): { getPoints(): ShapePoint[] };
+  getShapeById(id: ShapeId): {
+    setPoints?(points: ShapePoint[]): void;
+    getPoints(): ShapePoint[];
+    getProperties?(): { text?: string };
+    setProperties?(properties: { visible: boolean }): void;
+  };
   resolution?(): string;
-  setResolution?(resolution: string): Promise<boolean>;
+  getVisibleRange?(): { from: number; to: number };
   chartType?(): number;
   exportData?(options: {
     includeTime: boolean;
@@ -29,10 +41,10 @@ type Chart = {
   createMultipointShape?(
     points: ShapePoint[],
     options: {
-      shape: "rectangle";
+      shape: "rectangle" | "trend_line";
       text: string;
       disableSave: boolean;
-      overrides: Record<string, string | boolean>;
+      overrides: Record<string, string | boolean | number>;
     },
   ): ShapeId | Promise<ShapeId>;
   createShape(
@@ -45,6 +57,50 @@ type Chart = {
     },
   ): ShapeId | Promise<ShapeId>;
 };
+
+export type DrawingGroup =
+  | "levels"
+  | "orb"
+  | "fvg"
+  | "scalp"
+  | "bigbar"
+  | "sweep";
+
+// This function is serialized into the broker chart's isolated document.
+// Only drawings created by TradeVision AI, plus its previous-day labels, match.
+export function setDrawingVisibility(
+  access: typeof chartAccess,
+  group: DrawingGroup,
+  visible: boolean,
+) {
+  const { chart, fvg } = access();
+  const matches = (text: string) => {
+    if (group === "scalp") return text.startsWith("TV AI Scalp ");
+    if (group === "levels") return /^(?:PDH|PDL|PDC|PD Mid)$/i.test(text);
+    if (group === "orb") return /TV AI .*ORB/i.test(text);
+    return (
+      group === "fvg" &&
+      !visible &&
+      /^TV AI (?:(?:bullish|bearish) FVG(?: \d+m)?|FVG retest|retest setup)$/.test(
+        text,
+      )
+    );
+  };
+  let changed = 0;
+  for (const shape of chart.getAllShapes()) {
+    const drawing = chart.getShapeById(shape.id);
+    const text = drawing.getProperties?.()?.text ?? "";
+    const current =
+      group === fvg.get(shape.id)?.layer &&
+      fvg.get(shape.id)?.current &&
+      (!visible || fvg.get(shape.id)?.resolution === chart.resolution?.());
+    if ((current || matches(text)) && drawing.setProperties) {
+      drawing.setProperties({ visible });
+      changed++;
+    }
+  }
+  return changed;
+}
 type SymbolInfo = { name: string; ticker?: string; description?: string };
 type Feed = {
   resolveSymbol(
@@ -95,19 +151,27 @@ export function chartAccess() {
     throw Error(
       "TradeOne has not exposed the native drawing API on this chart frame.",
     );
-  const info = chart.symbolExt();
-  const isNifty = (value?: string) =>
-    /^(?:NSE:)?NIFTY(?: ?50)?$/i.test(value?.trim() ?? "");
-  if (![info.name, info.ticker, chart.symbol(), info.description].some(isNifty))
-    throw Error("Select the NIFTY cash index on the TradeOne chart.");
   const config = (window as unknown as Record<string, { datafeed?: Feed }>)[
     frame.id
   ];
-  return { chart, feed: config?.datafeed, symbol: chart.symbol(), isNifty };
+  // Native FVG drawings have no visible text. Keep their IDs on the chart
+  // widget so a rescan or eye click never has to guess ownership by price.
+  type Registry = Map<
+    string,
+    Map<
+      string,
+      { resolution: string; key: string; layer: DrawingGroup; current: boolean }
+    >
+  >;
+  const host = widget as Widget & { tradeVisionFvg?: Registry };
+  const registry = (host.tradeVisionFvg ??= new Map());
+  const symbol = chart.symbol();
+  if (!registry.has(symbol)) registry.set(symbol, new Map());
+  return { chart, feed: config?.datafeed, symbol, fvg: registry.get(symbol)! };
 }
 
 async function readDaily(access: typeof chartAccess) {
-  const { feed, symbol, isNifty } = access();
+  const { feed, symbol } = access();
   if (!feed?.resolveSymbol || !feed.getBars)
     throw Error("TradeOne has not exposed its daily chart data feed.");
   const now = Date.now();
@@ -118,13 +182,11 @@ async function readDaily(access: typeof chartAccess) {
     );
     const fail = () => {
       clearTimeout(timer);
-      reject(Error("TradeOne could not supply NIFTY daily bars."));
+      reject(Error("TradeOne could not supply daily bars."));
     };
     feed.resolveSymbol(
       symbol,
       (info) => {
-        if (![info.name, info.ticker, info.description].some(isNifty))
-          return fail();
         const to = Math.floor(now / 1000);
         try {
           feed.getBars(
@@ -163,17 +225,19 @@ async function readDaily(access: typeof chartAccess) {
     session.low > session.close ||
     session.close > session.high
   )
-    throw Error("TradeOne returned no valid previous-session NIFTY daily bar.");
+    throw Error("TradeOne returned no valid previous-session daily bar.");
   const { time, high, low, close } = session;
-  return { time, high, low, close };
+  return { time, high, low, close, symbol };
 }
 
 async function plotOne(
   access: typeof chartAccess,
   price: number,
   label: string,
+  symbol: string,
 ) {
   const { chart } = access();
+  if (chart.symbol() !== symbol) throw Error("Chart symbol changed.");
   const matches = (id: string) => {
     const point = chart.getShapeById(id).getPoints()[0];
     return !!point && Math.abs(price - point.price) < 0.000001;
@@ -202,9 +266,9 @@ async function plotOne(
 export async function plotDailyLevels(capture: Capture): Promise<DailyLevels> {
   const start = await capture.verify();
   if (start.source !== "angel-one")
-    throw Error("Open the Angel One TradeOne NIFTY chart.");
+    throw Error("Open the Angel One TradeOne chart.");
   const access = chartAccess.toString();
-  const bar: DailyBar = await start.wc.executeJavaScript(
+  const bar: DailyBar & { symbol: string } = await start.wc.executeJavaScript(
     `(${readDaily.toString()})(${access})`,
   );
   const { high, low, close } = bar;
@@ -229,10 +293,11 @@ export async function plotDailyLevels(capture: Capture): Promise<DailyLevels> {
     )
       throw Error("Invalid chart data.");
     await live.wc.executeJavaScript(
-      `(${plotOne.toString()})(${access},${price},${JSON.stringify(label)})`,
+      `(${plotOne.toString()})(${access},${price},${JSON.stringify(label)},${JSON.stringify(bar.symbol)})`,
     );
   }
   return {
+    symbol: bar.symbol,
     session: new Date(bar.time + 19800000).toISOString().slice(0, 10),
     high,
     low,

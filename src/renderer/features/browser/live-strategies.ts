@@ -1,0 +1,50 @@
+import type { Send } from "../../services/desktop";
+import type { Result } from "../../../shared/schemas/ipc";
+
+export const strategies = [
+  ["levels", "Daily Levels", "plotDailyLevels", "Previous session"],
+  ["orb", "15m ORB", "scanOrb", "First 15m range · 5m close"],
+  ["fvg", "FVG", "scanFvg", "Selected timeframe"],
+  [
+    "bigbar",
+    "Big Bar",
+    "scanBigBar",
+    "10-bar breakout · next close confirmation",
+  ],
+  [
+    "sweep",
+    "Liquidity Sweep",
+    "scanSweep",
+    "10-bar sweep · reversal confirmation",
+  ],
+  ["scalp", "Morning Scalp", "scanScalp", "1m / 5m · 09:30–11:00 IST"],
+] as const;
+export type Layer = (typeof strategies)[number][0];
+export const allLayers = strategies.map(([group]) => group);
+type Keys = NonNullable<Extract<Result, { ok: true }>["liveKeys"]>;
+
+// The main process permits one drawing operation at a time. Only commit
+// successful updates so one unavailable indicator cannot starve the others.
+export async function scanEnabled(
+  enabled: readonly Layer[],
+  current: Keys,
+  previous: Partial<Record<Layer, string>>,
+  send: Send,
+  cancelled: () => boolean,
+) {
+  const failures: Layer[] = [];
+  for (const [group, , type] of strategies) {
+    if (cancelled()) break;
+    const next = current[group];
+    if (!next) {
+      delete previous[group];
+      continue;
+    }
+    if (!enabled.includes(group) || previous[group] === next) continue;
+    const result = await send({ type });
+    if (cancelled()) break;
+    if (result.ok) previous[group] = next;
+    else failures.push(group);
+  }
+  return failures;
+}

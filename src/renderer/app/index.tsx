@@ -270,7 +270,11 @@ function App() {
               frame={frame}
               scan={state.scan}
               dailyLevels={state.dailyLevels}
-              fiveMinute={state.fiveMinute}
+              orb={state.orb}
+              bigbar={state.bigbar}
+              sweep={state.sweep}
+              scalp={state.scalp}
+              fvg={state.fvg}
               standalone
             />
           </div>

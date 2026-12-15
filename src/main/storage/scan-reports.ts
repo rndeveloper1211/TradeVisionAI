@@ -76,56 +76,44 @@ export async function saveFiveMinuteReport(
   result: Awaited<ReturnType<typeof scanFiveMinute>>,
   fixture: boolean,
 ) {
-  const ist = (seconds: number) =>
-    new Date(seconds * 1000 + istOffset).toISOString().slice(0, 19) + " IST";
-  const { bars, pattern, markings, plotError, zones, detected, activeCount } =
-    result;
-  const last = bars.at(-1)!;
-  const direction = pattern?.gap.direction;
-  const detail = pattern
-    ? `${activeCount} active FVG${activeCount === 1 ? "" : "s"} · ${plotError ? "drawing incomplete" : `${zones.length} marked`} · ${pattern.confirmation ? "retest setup detected" : pattern.retest ? "retested, awaiting confirmation" : "awaiting retest"}`
-    : detected
-      ? "No active FVG · all detected zones expired or became unverified"
-      : "No FVG formed in the scanned candles";
+  const {
+    detail,
+    mode,
+    symbol,
+    resolution,
+    openingRanges,
+    bars,
+    events,
+    markings,
+    plotError,
+  } = result;
+  const ist = (t: number) =>
+    new Date(t * 1000 + istOffset).toISOString().slice(0, 19) + " IST";
   const contents = [
-    "TradeVision AI 5-minute pattern scan",
-    `Source: ${fixture ? "Angel One offline test fixture" : "Live Angel One TradeOne chart"}`,
-    "Instrument: NIFTY",
-    `Completed candle count: ${bars.length}`,
-    `Last closed candle: ${ist(last.time)}`,
-    `Result: ${detail}`,
-    `FVGs detected: ${detected}. Still active at the end of the scan: ${activeCount}.`,
-    ...zones.map(
-      (zone) =>
-        `${zone.direction} FVG: ${zone.low.toFixed(2)}–${zone.high.toFixed(2)} · formed ${ist(zone.formed)}`,
-    ),
-    ...(pattern
-      ? [
-          `FVG formed: ${ist(pattern.gap.formed)}`,
-          `Retest: ${pattern.retest ? ist(pattern.retest.time) : "Not detected"}`,
-          ...(pattern.confirmation && pattern.retest
-            ? [
-                `Setup confirmation candle: ${ist(pattern.confirmation.time)}`,
-                `Reason: Price reached the FVG and closed back beyond its near edge. A later close (${pattern.confirmation.close}) broke the retest candle's ${direction === "bullish" ? `high (${pattern.retest.high})` : `low (${pattern.retest.low})`}.`,
-              ]
-            : []),
-        ]
-      : []),
-    `Native drawings verified: ${markings.join(", ") || "None"}`,
-    ...(plotError ? [`Chart drawing error: ${plotError}`] : []),
-    "",
+    detail,
+    fixture ? "Offline fixture" : "Angel One TradeOne",
+    "Instrument: " + symbol,
+    "Timeframe: " + (mode === "orb" ? "5" : resolution) + "m",
+    ...events,
+    ...openingRanges.flatMap(({ from, low, high, breakout: b }) => [
+      ist(from) + " · ORB " + low + "–" + high,
+      b
+        ? ist(b.time + 300) +
+          " · " +
+          b.direction +
+          " entry " +
+          b.entry +
+          " · targets " +
+          b.target10 +
+          ", " +
+          b.target15
+        : "No confirmed breakout",
+    ]),
+    "Native drawings verified: " + markings.join(", "),
+    plotError ? "Chart drawing error: " + plotError : "",
     "Candle time,Open,High,Low,Close",
-    ...bars.map(
-      (bar) =>
-        `${ist(bar.time)},${bar.open},${bar.high},${bar.low},${bar.close}`,
-    ),
-    "",
+    ...bars.map((b) => [ist(b.time), b.open, b.high, b.low, b.close].join(",")),
   ].join("\n");
-  const filename = await writeReport(
-    directory,
-    "nifty-5m",
-    Date.now(),
-    contents,
-  );
+  const filename = await writeReport(directory, mode, Date.now(), contents);
   return { detail, filename };
 }

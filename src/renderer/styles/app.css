@@ -511,6 +511,8 @@ textarea {
   width: 48px;
 }
 .broker-row {
+  overflow-x: auto;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 3px;

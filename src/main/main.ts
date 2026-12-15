@@ -16,8 +16,13 @@ import { readFile, access, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Browser } from "./browser/browser";
-import { plotDailyLevels } from "./browser/daily-levels";
-import { scanFiveMinute } from "./browser/five-minute-patterns";
+import {
+  chartAccess,
+  plotDailyLevels,
+  setDrawingVisibility,
+} from "./browser/daily-levels";
+import { chartWindow, scanFiveMinute } from "./browser/five-minute-patterns";
+import { liveWindow, liveKeys } from "./browser/live-chart";
 import { Capture } from "./capture/capture";
 import { brokerAdapters } from "./capture/adapters";
 import { Scanner } from "./scheduler/scanner";
@@ -279,7 +284,12 @@ async function run() {
   let dailyLevels:
     | { tab: string | null; status: DailyLevelsStatus }
     | undefined;
-  let fiveMinute: { tab: string | null; status: FiveMinuteStatus } | undefined;
+  const plots: Partial<
+    Record<
+      "orb" | "fvg" | "scalp" | "bigbar" | "sweep",
+      { tab: string | null; status: FiveMinuteStatus }
+    >
+  > = {};
   const windowInsets = () => {
     if (!win.isMaximized() && !win.isFullScreen()) return noInsets;
     const display = screen.getDisplayMatching(win.getBounds());
@@ -308,12 +318,20 @@ async function run() {
         "https://www.angelone.in/trade/tradeone/chart"
         ? dailyLevels?.status
         : undefined,
-    fiveMinute:
-      fiveMinute?.tab === browser.tabs.active &&
-      browser.current?.tab.url ===
-        "https://www.angelone.in/trade/tradeone/chart"
-        ? fiveMinute?.status
+    orb: plots.orb?.tab === browser.tabs.active ? plots.orb?.status : undefined,
+    bigbar:
+      plots.bigbar?.tab === browser.tabs.active
+        ? plots.bigbar?.status
         : undefined,
+    sweep:
+      plots.sweep?.tab === browser.tabs.active
+        ? plots.sweep?.status
+        : undefined,
+    scalp:
+      plots.scalp?.tab === browser.tabs.active
+        ? plots.scalp?.status
+        : undefined,
+    fvg: plots.fvg?.tab === browser.tabs.active ? plots.fvg?.status : undefined,
     scan: scanner.state,
     settings,
     error,
@@ -459,25 +477,52 @@ async function run() {
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
-      case "scanFiveMinute": {
+      case "chartWindow": {
+        if (plotting || win.isMinimized() || !win.isVisible()) return ok();
+        const live = await capture.verify();
+        if (live.source !== "angel-one") return ok();
+        const view = await live.wc.executeJavaScript(
+          `(${liveWindow.toString()})(${chartAccess.toString()},${chartWindow.toString()})`,
+        );
+        return ok({ liveKeys: liveKeys(view, Math.floor(Date.now() / 1000)) });
+      }
+      case "scanOrb":
+      case "scanBigBar":
+      case "scanSweep":
+      case "scanScalp":
+      case "scanFvg": {
+        const mode =
+          command.type === "scanBigBar"
+            ? "bigbar"
+            : command.type === "scanSweep"
+              ? "sweep"
+              : command.type === "scanScalp"
+                ? "scalp"
+                : command.type === "scanOrb"
+                  ? "orb"
+                  : "fvg";
         if (plotting)
           throw Error("A chart drawing operation is already running.");
         plotting = true;
         const tab = browser.tabs.active;
-        fiveMinute = { tab, status: { state: "loading" } };
+        plots[mode] = { tab, status: { state: "loading" } };
         emit();
         try {
-          const result = await scanFiveMinute(capture);
+          const result = await scanFiveMinute(
+            capture,
+            mode,
+            settings.trading.stop,
+          );
           const report = await enqueue(() =>
             saveFiveMinuteReport(reportDirectory, result, fixtureBrokerSession),
           );
-          fiveMinute = { tab, status: { state: "complete", ...report } };
+          plots[mode] = { tab, status: { state: "complete", ...report } };
           emit();
           return ok();
         } catch (caught) {
           const detail =
             caught instanceof Error ? caught.message : String(caught);
-          fiveMinute = { tab, status: { state: "failed", error: detail } };
+          plots[mode] = { tab, status: { state: "failed", error: detail } };
           throw caught;
         } finally {
           plotting = false;
@@ -508,6 +553,14 @@ async function run() {
         } finally {
           plotting = false;
         }
+      }
+      case "toggleDrawings": {
+        const verified = await capture.verify();
+        const access = chartAccess.toString();
+        await verified.wc.executeJavaScript(
+          `(${setDrawingVisibility.toString()})(${access},${JSON.stringify(command.group)},${command.visible})`,
+        );
+        return ok();
       }
       case "state":
         if (frame) send("tradevision:frame", frame);
