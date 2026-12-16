@@ -1298,6 +1298,9 @@ async function premiumChecks() {
   await mkdir(folder, { recursive: true });
   const profile = await mkdtemp(join(folder, "premium-"));
   const ui = await launch(profile);
+  // A rebuild may remove old hashed worker assets while the window is open.
+  await ui.command("Network.enable");
+  await ui.command("Network.setBlockedURLs", { urls: ["*replayWorker*.js"] });
   await waitFor(
     () => ui.eval("!!document.querySelector('.broker-row button')"),
     "toolbar",
@@ -1350,6 +1353,69 @@ async function premiumChecks() {
     "premium result",
   );
   console.log("Premium toolbar, CSV worker and two-lot result passed.");
+  await ui.eval(
+    `document.querySelector('[aria-label="Paper Trading"]').click()`,
+  );
+  await waitFor(
+    () => ui.eval("!!document.querySelector('.algo input[type=file]')"),
+    "algo page",
+  );
+  const press = async (label) => {
+    const find = `[...document.querySelectorAll('.algo button')].find(b=>b.textContent.startsWith(${JSON.stringify(label)})&&!b.disabled)`;
+    await waitFor(() => ui.eval("!!" + find), label);
+    await ui.eval(find + ".click()");
+  };
+  await ui.eval(`(()=>{
+    const file=document.querySelector('.algo input[type=file]');
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([${JSON.stringify(csv)}],"fixture.csv"));
+    file.files=transfer.files;
+    file.dispatchEvent(new Event("change",{bubbles:true}));
+  })()`);
+  await press("Start session");
+  await press("Buy 24000 CE");
+  await press("Next minute");
+  await press("Exit virtual position");
+  await press("Semi-Auto Algo");
+  await press("Start session");
+  await press("Confirm entry");
+  await waitFor(
+    () => ui.eval("document.querySelectorAll('.algo tbody tr').length===2"),
+    "confirmed entry",
+  );
+  await press("Fully Automatic Algo");
+  await press("Start session");
+  await waitFor(
+    () => ui.eval("document.querySelectorAll('.algo tbody tr').length===3"),
+    "automatic exit",
+  );
+  assert.ok(
+    await ui.eval(
+      "document.querySelector('.algo tbody tr').textContent.includes('975')",
+    ),
+  );
+  assert.ok(
+    await ui.eval(
+      `document.querySelector('.algo svg')?.textContent.includes("Entry")&&document.querySelector('.algo svg')?.textContent.includes("SL")&&document.querySelector('.algo svg')?.textContent.includes("T2")`,
+    ),
+  );
+  await ui.eval(
+    `document.querySelector('[aria-label="Option Chain"]').click()`,
+  );
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelector('.chain [role="alert"]')?.textContent.includes("Connect INDstocks")`,
+      ),
+    "disconnected chain",
+  );
+  assert.equal(
+    await ui.eval("document.querySelectorAll('.chain tbody tr').length"),
+    0,
+  );
+  console.log(
+    "All three virtual algo modes, annotated strike chart, disconnected option chain and trade journal passed.",
+  );
 }
 const run = process.argv.includes("--premium-only")
   ? premiumChecks

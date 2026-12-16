@@ -1,9 +1,13 @@
+import { direction } from "./priceDirection";
 import { z } from "zod";
 import { indices, type Bar } from "./indices";
 
 const positive = z.number().finite().positive().max(100000);
 export const premiumSettings = z
   .object({
+    strategy: z
+      .enum(["Premium scalp", "Big Bar EMA 9/15"])
+      .default("Premium scalp"),
     index: z.enum(indices),
     opening: z.boolean(),
     goalMode: z.boolean(),
@@ -24,6 +28,8 @@ export const premiumSettings = z
   })
   .refine(
     (o) =>
+      (o.strategy !== "Big Bar EMA 9/15" ||
+        (!o.opening && !o.goalMode && o.itm)) &&
       (o.goalMode || o.t2 > o.t1) &&
       o.stretch >= o.goal &&
       (!o.split || o.lots >= 2),
@@ -31,6 +37,7 @@ export const premiumSettings = z
   );
 export type PremiumSettings = z.infer<typeof premiumSettings>;
 export const initialPremium: PremiumSettings = {
+  strategy: "Premium scalp",
   index: "NIFTY 50",
   opening: true,
   goalMode: false,
@@ -65,6 +72,8 @@ export type PremiumBar = Bar &
   ({ side: "INDEX" } | { side: Side; strike: number; expiry: string });
 export type Trade = {
   day: string;
+  signalTime?: number;
+  fees?: number;
   status: string;
   side?: Side;
   strike?: number;
@@ -80,6 +89,10 @@ export type Trade = {
   ambiguous?: boolean;
   gross?: number;
   net?: number;
+  mark?: number;
+  markedAt?: number;
+  openNet?: number;
+  remainingLots?: number;
   deadline?: number;
 };
 export const dateIST = (time: number) =>
@@ -150,7 +163,7 @@ export function targets(o: PremiumSettings) {
     ? { first: points(o.goal), second: points(o.stretch) }
     : { first: o.t1, second: o.t2 };
 }
-function simulate(
+export function simulate(
   trade: Trade,
   series: Series,
   at: number,
@@ -159,7 +172,7 @@ function simulate(
   now: number,
 ): Trade {
   const deadline = Math.min(at + o.hold * 60, cutoff);
-  const start = series.get(at);
+  const start = at + 60 <= now ? series.get(at) : undefined;
   const pending = (time: number) =>
     time + 60 > now ? "Awaiting candle" : "Missing premium bar";
   if (!start) return { ...trade, status: pending(at) };
@@ -182,12 +195,29 @@ function simulate(
   let remaining = o.lots,
     proceeds = 0;
   for (let t = at; t < deadline; t += 60) {
-    const bar = series.get(t);
-    if (!bar)
+    const bar = t + 60 <= now ? series.get(t) : undefined;
+    if (!bar) {
+      const last = series.get(t - 60);
+      const open = t + 60 > now;
+      const openNet =
+        open && last
+          ? money(
+              (proceeds +
+                remaining * Math.max(0, last.close - o.slip) -
+                o.lots * entry) *
+                o.lotSize -
+                o.fees,
+            )
+          : undefined;
       return {
         ...trade,
-        status: t + 60 > now ? "Paper position open" : "Incomplete trade",
+        mark: last?.close,
+        markedAt: t,
+        openNet,
+        remainingLots: remaining,
+        status: open ? "Paper position open" : "Incomplete trade",
       };
+    }
     const target = trade.firstHit ? t2 : t1;
     const stopped = bar.low <= stop;
     // If the candle opens through a target, that fill precedes any intrabar stop.
@@ -211,6 +241,7 @@ function simulate(
         exitTime: t + 60,
         exit,
         gross,
+        fees: o.fees,
         net: money(gross - o.fees),
       };
     }
@@ -238,10 +269,87 @@ function simulate(
       exitTime: t + 60,
       exit,
       gross,
+      fees: o.fees,
       net: money(gross - o.fees),
     };
   }
   return { ...trade, status: "Incomplete trade" };
+}
+export function premiumSignal(
+  spot: Map<number, Bar>,
+  open: number,
+  t: number,
+  o: PremiumSettings,
+) {
+  if (o.strategy === "Big Bar EMA 9/15")
+    return bigBarEmaSignal(spot, open, t, o);
+  const boundary = open + Math.floor((t - open) / 300) * 300;
+  const index = Array.from({ length: 5 }, (_, n) =>
+    spot.get(boundary - 300 + n * 60),
+  );
+  if (index.some((b) => !b)) return;
+  const a = index[0]!.open,
+    b = index[4]!.close;
+  if (a === b) return null;
+  const side: Side = b > a ? "CE" : "PE";
+  const strike = money(
+    (Math.round(b / o.step) + (o.itm ? (side === "CE" ? -1 : 1) : 0)) * o.step,
+  );
+  return { side, strike };
+}
+export function bigBarEmaSignal(
+  spot: Map<number, Bar>,
+  open: number,
+  t: number,
+  o: PremiumSettings,
+) {
+  if (t - open < 16 * 300) return null;
+  const bars: Bar[] = [];
+  for (let end = open + 300; end <= t; end += 300) {
+    const minutes = Array.from({ length: 5 }, (_, i) =>
+      spot.get(end - 300 + i * 60),
+    );
+    if (minutes.some((b) => !b)) return;
+    bars.push({
+      time: end - 300,
+      open: minutes[0]!.open,
+      high: Math.max(...minutes.map((b) => b!.high)),
+      low: Math.min(...minutes.map((b) => b!.low)),
+      close: minutes[4]!.close,
+    });
+  }
+  const sign = direction(
+    "bigbar",
+    bars.slice(-12, -2),
+    bars.at(-2)!,
+    bars.at(-1)!,
+  );
+  if (!sign) return null;
+  let fast = 0,
+    slow = 0,
+    previous = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const close = bars[i]!.close;
+    previous = fast - slow;
+    const ema = (period: number, old: number) =>
+      i + 1 < period
+        ? 0
+        : i + 1 === period
+          ? bars.slice(0, period).reduce((sum, b) => sum + b.close, 0) / period
+          : old + (2 / (period + 1)) * (close - old);
+    fast = ema(9, fast);
+    slow = ema(15, slow);
+  }
+  if (sign * previous > 0 || sign * (fast - slow) <= 0) return null;
+  const strike = money(
+    (Math.round(bars.at(-1)!.close / o.step) +
+      (o.itm ? (sign > 0 ? -1 : 1) : 0)) *
+      o.step,
+  );
+  return { side: sign > 0 ? ("CE" as const) : ("PE" as const), strike };
+}
+export function breakout(previous: Bar, bar: Bar) {
+  return bar.close > bar.open && bar.close > previous.high;
 }
 function replay(
   day: string,
@@ -252,23 +360,21 @@ function replay(
   const open = Date.parse(day + "T09:15:00+05:30") / 1000;
   const cutoff = open + (o.opening || o.goalMode ? 900 : 22500);
   let missing = false;
+  let setup: Partial<Trade> = {};
   for (let t = open + 300; t + 60 < cutoff && t + 60 <= now; t += 60) {
-    const boundary = open + Math.floor((t - open) / 300) * 300;
-    const index = Array.from({ length: 5 }, (_, n) =>
-      s.spot.get(boundary - 300 + n * 60),
-    );
-    if (index.some((b) => !b)) {
-      missing = true;
+    const signal = premiumSignal(s.spot, open, t, o);
+    if (!signal) {
+      if (signal === undefined) missing = true;
       continue;
     }
-    const a = index[0]!.open,
-      b = index[4]!.close;
-    if (a === b) continue;
-    const side = b > a ? "CE" : "PE";
-    const strike = money(
-      (Math.round(b / o.step) + (o.itm ? (side === "CE" ? -1 : 1) : 0)) *
-        o.step,
-    );
+    const { side, strike } = signal;
+    if (o.strategy === "Big Bar EMA 9/15")
+      setup = {
+        side,
+        strike,
+        expiry: s.expiry,
+        signalTime: open + Math.floor((t - open) / 300) * 300,
+      };
     // Freeze the contract at signal time. The expiry is fixed for each supplied session.
     const series = s.options.get(side + "/" + strike);
     const prev = series?.get(t - 60),
@@ -277,13 +383,14 @@ function replay(
       missing = true;
       continue;
     }
-    if (bar.close <= bar.open || bar.close <= prev.high) continue;
+    if (!breakout(prev, bar)) continue;
     return simulate(
       {
         day,
         side,
         strike,
         expiry: s.expiry,
+        signalTime: t + 60,
         status: "Confirmed",
       },
       series,
@@ -295,11 +402,14 @@ function replay(
   }
   return {
     day,
+    ...setup,
     status: missing
       ? "Incomplete or unmatched data"
       : now < cutoff
         ? "Waiting for confirmation"
-        : "No setup",
+        : setup.signalTime
+          ? "No option confirmation"
+          : "No setup",
   };
 }
 export function backtest(

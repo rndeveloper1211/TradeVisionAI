@@ -1,3 +1,4 @@
+import { chainRequest, autoRequest, type ChainView, type Pair } from "../chain";
 import { premiumFeed, type PremiumBar } from "../premium";
 import { indexCommand, type Snapshot } from "../indices";
 import { z } from "zod";
@@ -23,6 +24,8 @@ const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
   premiumFeed,
+  chainRequest,
+  autoRequest,
   z
     .object({
       type: z.enum([
@@ -45,6 +48,7 @@ export const commandSchema = z.discriminatedUnion("type", [
         "scanBigBar",
         "scanSweep",
         "chartWindow",
+        "latestChart",
         "fullTab",
         "clearRegion",
         "start",
@@ -208,6 +212,8 @@ export type Result =
       indFeed?: CandleFeed;
       indices?: Snapshot;
       premium?: PremiumBar[];
+      chainView?: ChainView;
+      autoPair?: Pair;
       liveKeys?: {
         candle?: CandleFeed["bars"][number];
         symbol?: string;

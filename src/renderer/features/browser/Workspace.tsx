@@ -107,7 +107,7 @@ function LiveControls({
         if (cancelled) return;
         if (!r.ok || !r.liveKeys) {
           setBar(undefined);
-          setFeed("Waiting");
+          setFeed(r.ok ? "Waiting" : r.error);
           return;
         }
         setBar(r.liveKeys.candle);
@@ -116,7 +116,8 @@ function LiveControls({
             " · " +
             r.liveKeys.resolution +
             "m · " +
-            r.liveKeys.feed,
+            r.liveKeys.feed +
+            (r.liveKeys.feed === "History" ? " · Use Latest candles" : ""),
         );
         setPaused(r.liveKeys.scalp === null);
         const errors = await scanEnabled(
@@ -127,6 +128,8 @@ function LiveControls({
           () => cancelled,
         );
         if (!cancelled) setFailed(errors);
+      } catch {
+        if (!cancelled) setFeed("Chart unavailable · retrying");
       } finally {
         busy.current = false;
       }
@@ -142,6 +145,15 @@ function LiveControls({
     setChanging(true);
     const remaining = [...hidden];
     try {
+      if (enabled.includes("bigbar") && !next.includes("bigbar")) {
+        const r = await send({
+          type: "toggleDrawings",
+          group: "bigbar",
+          visible: false,
+        });
+        if (!mounted.current) return;
+        if (r.ok && !remaining.includes("bigbar")) remaining.push("bigbar");
+      }
       for (const group of next) {
         if (!enabled.includes(group)) delete keys.current[group];
         if (!remaining.includes(group)) continue;
@@ -161,6 +173,27 @@ function LiveControls({
   };
   return (
     <>
+      <Button
+        size="small"
+        disabled={changing || loading || drawing}
+        title="Reload the current Angel One index or CE/PE chart and show the latest session"
+        onClick={async () => {
+          setChanging(true);
+          try {
+            const r = await send({ type: "latestChart" });
+            if (r.ok && mounted.current) {
+              keys.current = {};
+              setBar(undefined);
+              setFeed("Checking");
+              if (!enabled.length) setWatch(true);
+            }
+          } finally {
+            setChanging(false);
+          }
+        }}
+      >
+        Latest candles
+      </Button>
       <Button
         size="small"
         variant="primary"
@@ -233,6 +266,7 @@ function LiveControls({
               }
             >
               {label}
+              {group === "bigbar" && on && " + EMA 9/15"}
               {status}
             </Button>
             <Icon

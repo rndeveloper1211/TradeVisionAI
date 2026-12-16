@@ -1,0 +1,25 @@
+days,lotSize,mode,strikeType,signals,trades,wins,net,ambiguous,missing
+17,75,Base,ATM,11,9,3,-4725,1,0
+17,75,Base,ITM,11,8,2,-4800,2,0
+17,75,Fresh cross,ATM,1,1,0,-825,0,0
+17,75,Fresh cross,ITM,1,1,1,75,0,0
+17,75,Retest,ATM,11,4,1,-2400,0,0
+17,75,Retest,ITM,11,4,2,-1500,0,0
+17,75,Breakeven,ATM,11,9,3,-3600,3,0
+17,75,Breakeven,ITM,11,8,2,-4050,4,0
+17,75,Trailing,ATM,11,9,3,-2598.75,1,0
+17,75,Trailing,ITM,11,8,2,-3123.75,2,0
+17,75,Volume,ATM,11,6,2,-3150,1,0
+17,75,Volume,ITM,11,5,1,-3225,2,0
+5,25,Base,ATM,4,3,0,-945,0,0
+5,25,Base,ITM,3,2,0,-630,0,0
+5,25,Fresh cross,ATM,2,2,1,170,0,0
+5,25,Fresh cross,ITM,2,2,1,170,0,0
+5,25,Retest,ATM,5,2,0,-630,0,0
+5,25,Retest,ITM,5,1,0,-315,0,0
+5,25,Breakeven,ATM,4,3,0,-945,0,0
+5,25,Breakeven,ITM,3,2,0,-630,0,0
+5,25,Trailing,ATM,4,3,0,-685,0,0
+5,25,Trailing,ITM,3,2,0,-547.5,0,0
+5,25,Volume,ATM,6,0,0,0,0,0
+5,25,Volume,ITM,6,0,0,0,0,0

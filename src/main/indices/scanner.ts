@@ -3,6 +3,12 @@ import {
   type PremiumBar,
   type premiumFeed,
 } from "../../shared/premium";
+import { OptionService } from "./chain";
+import {
+  selectPair,
+  type autoRequest,
+  type chainRequest,
+} from "../../shared/chain";
 import { prefix } from "../../shared/indices";
 import { aggregate, analyze, inSession, parseHistory } from "./analysis";
 import { HistoryFeed, Stream, mapping } from "./feed";
@@ -50,9 +56,44 @@ export class IndexScanner {
     private feed = new HistoryFeed(),
     private socket = new Stream(),
   ) {}
+  private options = new OptionService();
+  async optionChain(q: typeof chainRequest._output, now = seconds()) {
+    const service = this.options;
+    const result = await service.view(this.token, q, now, this.feed);
+    if (this.options !== service) throw Error("Session changed");
+    return result;
+  }
+  async autoPremium(q: typeof autoRequest._output, now = seconds()) {
+    const token = this.token,
+      service = this.options;
+    const code = mapping(this.config, q.index, "rest");
+    if (!token || !code)
+      throw Error("Connect and set the index history ID in Index Scanner.");
+    const { open, end, weekend } = session(now);
+    if (weekend || now < open + 62 || (q.expiry && q.expiry < dateIST(now)))
+      throw Error("No current session or contract expired.");
+    const [chain, snap] = await Promise.all([
+      service.chain(token, q.index, q.expiry, now),
+      this.feed.read(token, [code], Math.min(end + 2, now), open),
+    ]);
+    if (this.options !== service) throw Error("Session changed");
+    const bars = snap.get(code) ?? [];
+    // Match premiumSignal's last completed five-minute index candle at the option bar's open.
+    const t = Math.floor((now - 2) / 60) * 60 - 60;
+    const boundary = open + Math.floor((t - open) / 300) * 300;
+    const reference =
+      boundary <= open
+        ? chain.spot
+        : bars.find((b) => b.time === boundary - 60)?.close;
+    if (!reference) throw Error("Waiting for the five-minute index close.");
+    const autoPair = selectPair(chain, reference, q.step, q.itm);
+    const premium = await this.premium(autoPair, now, bars);
+    return { autoPair, premium };
+  }
   async premium(
     q: typeof premiumFeed._output,
     now = seconds(),
+    knownSpot?: Bar[],
   ): Promise<PremiumBar[]> {
     const token = this.token;
     const code = mapping(this.config, q.index, "rest");
@@ -69,11 +110,12 @@ export class IndexScanner {
     const ids = [code, segment + q.CE.id, segment + q.PE.id];
     const result = await this.feed.read(
       token,
-      ids,
+      knownSpot ? ids.slice(1) : ids,
       Math.min(end + 2, now),
       open,
     );
     if (this.token !== token) throw Error("Session changed");
+    if (knownSpot) result.set(code, knownSpot);
     if (ids.some((id) => !result.get(id)?.length))
       throw Error(
         "Missing index, CE or PE bars. Verify instrument IDs and API access.",
@@ -87,6 +129,7 @@ export class IndexScanner {
     return rows.filter((b) => b.time >= open && b.time < end);
   }
   dispose() {
+    this.options = new OptionService();
     this.token = "";
     this.socket.close();
     this.revision++;

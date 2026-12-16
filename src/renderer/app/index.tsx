@@ -30,6 +30,9 @@ import { Workspace, ist, modes } from "../features/browser/Workspace";
 import { Analysis } from "../features/analysis/Analysis";
 import { Settings, Strategies } from "../features/settings/Settings";
 import "../styles/app.css";
+import { OptionChain } from "../features/premium/OptionChain";
+import type { ChainIntent, Overlay } from "../../shared/chain";
+import { AlgoPanel } from "../features/premium/AlgoPanel";
 import { PremiumPanel } from "../features/premium/PremiumPanel";
 import { IndexDashboard } from "../features/indices/IndexDashboard";
 const nav = [
@@ -49,6 +52,9 @@ type Page = (typeof nav)[number][0];
 function App() {
   const dispatch = useDispatch(),
     { snapshot: state, frame } = useSelector((x: RootState) => x.terminal);
+  const [intent, setIntent] = useState<ChainIntent>();
+  const [overlay, setOverlay] = useState<Overlay>();
+  const [algoState, setAlgoState] = useState("");
   const [page, setPage] = useState<Page>("Trading Browser"),
     [clock, setClock] = useState(Date.now()),
     [connection, setConnection] = useState("");
@@ -191,7 +197,18 @@ function App() {
               <button
                 key={title}
                 onClick={() => go(title)}
-                title={title}
+                data-algo={
+                  title === "Paper Trading" && algoState
+                    ? algoState === "Confirm entry"
+                      ? "pending"
+                      : "running"
+                    : undefined
+                }
+                title={
+                  title === "Paper Trading" && algoState
+                    ? "Paper Trading · " + algoState
+                    : title
+                }
                 aria-label={title}
                 aria-current={page === title ? "page" : undefined}
               >
@@ -248,7 +265,16 @@ function App() {
               {connection}
             </div>
           )}
-        {page === "Trading Browser" ? (
+        <AlgoPanel
+          visible={page === "Paper Trading"}
+          settings={() => go("Backtesting")}
+          scanner={() => go("Index Scanner")}
+          report={setAlgoState}
+          intent={intent}
+          consume={setIntent}
+          onOverlay={setOverlay}
+        />
+        {page === "Paper Trading" ? null : page === "Trading Browser" ? (
           <Workspace
             state={state}
             connectionError={connection}
@@ -256,6 +282,16 @@ function App() {
             send={send}
             settings={() => go("Chart Scanner")}
             premium={() => go("Backtesting")}
+          />
+        ) : page === "Option Chain" ? (
+          <OptionChain
+            scanner={() => go("Index Scanner")}
+            busy={!!algoState}
+            overlay={overlay}
+            algo={(v) => {
+              setIntent(v);
+              go("Paper Trading");
+            }}
           />
         ) : page === "Backtesting" ? (
           <PremiumPanel send={send} scanner={() => go("Index Scanner")} />

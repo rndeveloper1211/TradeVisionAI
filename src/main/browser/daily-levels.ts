@@ -11,6 +11,20 @@ type DailyBar = {
 type ShapeId = string;
 type ShapePoint = { price: number; time?: number };
 type Chart = {
+  createStudy?(
+    name: string,
+    overlay: boolean,
+    locked: boolean,
+    inputs: { length: number } | number[],
+    overrides: Record<string, string | number>,
+  ): ShapeId | null | Promise<ShapeId | null>;
+  getAllStudies?(): { id: ShapeId; name: string }[];
+  getStudyById?(id: ShapeId): {
+    getInputValues?(): { id: string; value: unknown }[];
+    setInputValues?(values: { id: string; value: number }[]): void;
+    isVisible?(): boolean;
+    setVisible(visible: boolean): void;
+  };
   removeEntity?(id: ShapeId): void;
   symbol(): string;
   symbolExt(): { name?: string; ticker?: string; description?: string };
@@ -23,6 +37,12 @@ type Chart = {
   };
   resolution?(): string;
   getVisibleRange?(): { from: number; to: number };
+  setVisibleRange?(
+    range: { from: number; to: number },
+    options?: { rejectByTimeout: number },
+  ): Promise<void>;
+  resetData?(): void;
+  dataReady?(callback: () => void): boolean;
   chartType?(): number;
   exportData?(options: {
     includeTime: boolean;
@@ -41,7 +61,7 @@ type Chart = {
   createMultipointShape?(
     points: ShapePoint[],
     options: {
-      shape: "rectangle" | "trend_line";
+      shape: "rectangle" | "trend_line" | "path";
       text: string;
       disableSave: boolean;
       overrides: Record<string, string | boolean | number>;
@@ -53,7 +73,12 @@ type Chart = {
       shape: "horizontal_line" | "text" | "arrow_up" | "arrow_down";
       text: string;
       disableSave: boolean;
-      overrides?: { showLabel: boolean };
+      overrides?: {
+        showLabel?: boolean;
+        color?: string;
+        fontsize?: number;
+        bold?: boolean;
+      };
     },
   ): ShapeId | Promise<ShapeId>;
 };
@@ -73,7 +98,7 @@ export function setDrawingVisibility(
   group: DrawingGroup,
   visible: boolean,
 ) {
-  const { chart, fvg } = access();
+  const { chart, fvg, ema } = access();
   const matches = (text: string) => {
     if (group === "scalp") return text.startsWith("TV AI Scalp ");
     if (group === "levels") return /^(?:PDH|PDL|PDC|PD Mid)$/i.test(text);
@@ -87,6 +112,14 @@ export function setDrawingVisibility(
     );
   };
   let changed = 0;
+  if (group === "bigbar") {
+    ema.visible = visible;
+    for (const { id } of chart.getAllStudies?.() ?? []) {
+      if (!ema.owned.has(id)) continue;
+      chart.getStudyById?.(id).setVisible(visible);
+      changed++;
+    }
+  }
   for (const shape of chart.getAllShapes()) {
     const drawing = chart.getShapeById(shape.id);
     const text = drawing.getProperties?.()?.text ?? "";
@@ -163,11 +196,25 @@ export function chartAccess() {
       { resolution: string; key: string; layer: DrawingGroup; current: boolean }
     >
   >;
-  const host = widget as Widget & { tradeVisionFvg?: Registry };
+  const host = widget as Widget & {
+    tradeVisionFvg?: Registry;
+    tradeVisionEma?: { owned: Map<string, number>; visible: boolean };
+  };
+  // Studies follow the chart across symbols and resolutions.
+  const ema = (host.tradeVisionEma ??= {
+    owned: new Map<string, number>(),
+    visible: true,
+  });
   const registry = (host.tradeVisionFvg ??= new Map());
   const symbol = chart.symbol();
   if (!registry.has(symbol)) registry.set(symbol, new Map());
-  return { chart, feed: config?.datafeed, symbol, fvg: registry.get(symbol)! };
+  return {
+    chart,
+    feed: config?.datafeed,
+    symbol,
+    fvg: registry.get(symbol)!,
+    ema,
+  };
 }
 
 async function readDaily(access: typeof chartAccess) {

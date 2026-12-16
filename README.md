@@ -110,7 +110,7 @@ The index direction comes from the last fully closed five-minute candle. A bulli
 
 Use one-minute CSV with the header `time,side,strike,expiry,open,high,low,close`. Time is Unix seconds at candle open. Supply INDEX rows with empty strike and expiry plus CE and PE rows with numeric strikes and YYYY-MM-DD expiry. Supply one underlying, one lot size per run and a single expiry per session. The engine uses only available matching contracts. Use complete data including the preceding option minute and all bars through exit. The app cannot verify that manually labelled contracts match their identifiers.
 
-**Today’s paper session** uses the INDstocks token and history mapping from Index Scanner. Enter each option’s numeric history ID, strike and expiry. The two contracts are checked against the computed strike. Only those two contracts are loaded. The page replays completed one-minute bars from market open every 15 seconds while open. It can report a historical entry after that minute closes. It does not submit orders or automatically switch strikes. Angel One chart scans remain separate.
+The separate **Today’s paper session** on the Backtesting page uses the INDstocks token and history mapping from Index Scanner. Enter each option’s numeric history ID, strike and expiry. The two contracts are checked against the computed strike. Only those two contracts are loaded. The page replays completed one-minute bars from market open every 15 seconds while open. It can report a historical entry after that minute closes. It does not submit orders or automatically switch strikes. Angel One chart scans remain separate.
 
 ### Saved educational replay
 
@@ -121,3 +121,37 @@ The run paired spot bars with the nearest January expiry (2, 9, 16, 23 or 30), r
 All eight variants lost money in this sample. The ATM opening ₹1,000 objective was reached in 5 of 22 sessions and lost ₹880 overall. The separate ₹1,500 objective was reached once and lost ₹4,877.50 overall. These are separate scenarios, not additive. Do not extrapolate from a single month.
 
 Run `npm test`, then `npm run build` and `node tests/desktop.cjs --premium-only` to verify calculation and desktop import behavior.
+
+## Algo modes
+
+Open **Paper Trading** in the sidebar. All three modes use virtual positions. There are no broker order requests. Use **Strategy settings** to configure the CE/PE strategy, contract lot size, strike interval, costs, exit rules and session. Return to **Paper Trading** after saving. The app freezes the configuration for each active run.
+
+| Mode | Entry | Exit |
+|---|---|---|
+| Paper Algo | Select a supplied option after its minute closes | Manual exit or strategy rules |
+| Semi-Auto Algo | Confirm or skip a 5m index and 1m premium signal | Manual exit or strategy rules |
+| Fully Automatic Algo | The first eligible signal queues a virtual buy | Automatic stop, target or timed exit, with a manual override |
+
+For historical playback, load the same one-minute CSV format as Backtesting, choose a date and start a session. Each run permits one position. Paper Algo starts paused. Step one minute at a time or play at one minute per second. Semi-Auto pauses at a signal until you confirm or skip. CSV entries use the following minute’s open after the signal. Fills are revealed only after the bar closes.
+
+For current market data, connect in Index Scanner and set the index history ID. Choose **INDstocks · Today** under Paper Trading. **Auto contracts** discovers the nearest expiry and uses the last completed five-minute index close to select the ATM or one-step ITM call and put. Verify the strike interval and lot size for the selected index. Turn off Auto contracts to enter CE and PE history IDs, strikes and expiry manually. The app checks completed bars every 12 seconds. A live confirmation expires at the next minute. A new position uses the first minute open at or after a decision, so entry time can differ from the historical replay. Missing data cannot generate an assumed fill. If a feed is interrupted, an incomplete session can be ended without recording a result.
+
+Estimated P&L uses the latest completed option close, includes partial exits and deducts estimated slippage and charges. Active monitoring continues across app pages while the desktop app is open. Closing the app ends the active simulation. The last 200 closed simulations are kept in a local journal, including repeated historical runs. The desktop test for all three modes runs with `node tests/desktop.cjs --premium-only` after building.
+
+## Big Bar EMA 9/15
+
+Select **Backtesting → Strategy → Big Bar EMA 9/15 · Fresh crossover + ITM**. Supply the historical strike interval and units per lot. The preset selects two lots, split exits at +7 and +15, a five point stop and a 15 minute maximum hold. Review fees and slippage before saving. In **Paper Trading**, select Semi-Auto to approve signals or Fully Automatic to replay virtual fills. Paper Algo uses manual entries.
+
+EMAs reset at 09:15 IST and start with simple averages. The five minute candle confirming the Big Bar must cross EMA 9 through EMA 15 in the breakout direction. This requires 16 completed bars and continuous index data. From that close, watch one step ITM for five minutes. A bullish one minute option close above the preceding high signals entry at the next open. The daily backtest takes at most one trade. Signal and entry timestamps coincide when consecutive bars share a boundary. Live decisions can fill later.
+
+The [daily simulation log](docs/bigbar-fresh-itm-daily.csv) uses [bsakash137's historical data](https://huggingface.co/datasets/bsakash137/india-index-options-1m) under CC BY-NC 4.0, transformed into nearest expiry bars and simulated results. The run covers 59 supplied sessions through March 27, 2025, with 50 point strike spacing, ₹60 fees per trade and 0.10 points slippage per fill. January 30 expiry uses 25 units per lot and the other sampled expiries use 75 under the [NSE transition schedule](https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf). January was used to select the strategy. February and March were evaluated separately without changing the parameters.
+
+## Option Chain
+
+Connect an INDstocks token in **Index Scanner**, then open **Option Chain**. Choose an index and the nearest or a specific listed expiry. The dashboard requests up to 50 strikes per side and refreshes about every 12 seconds. **Retrieved** is the time the snapshot was requested. The provider may return a previous session’s prices when markets are closed. The chart uses the latest 90 completed one-minute bars and shows their timestamps in IST.
+
+Select **Follow CE** or **Follow PE** to track ATM or one step ITM based on spot. Click a price in the table to pin a strike. The selected leg shows open interest and its change since the previous day, traded volume, bid and ask, IV, the IV difference against the opposite leg and all four supplied Greeks. The sensitivity calculator gives a local premium estimate for a small change in spot, IV or elapsed time. It uses delta and gamma for spot, vega per IV percentage point and theta per day. It never substitutes estimates for market data. Read the [Options Industry Council Greeks guide](https://prd-web.optionseducation.org/advancedconcepts/volatility-the-greeks) for the assumptions behind these measures.
+
+The OI put/call ratio and totals cover only the visible strike range. A missing field displays a dash and prevents totals that would require that value. **Use auto pair in Paper Trading** transfers the index, expiry, strike interval and ATM/ITM preference. Verify the contract’s units per lot. The algo uses the index history ID configured in Index Scanner. It locks the selected contracts for a pending signal or open position. Starting a session is a separate action. Paper chart annotations show the signal candle, entry, stop, configured targets and exit when available. CSV replay shows markings on its own historical chart. Angel One browser charts are independent.
+
+The data adapter uses the [INDstocks option chain](https://api-docs.indstocks.com/utility/), [listed expiries](https://api-docs.indstocks.com/contracts/), [index master](https://api-docs.indstocks.com/instruments/) and [contract history](https://api-docs.indstocks.com/historicalData/). Contract automatic selection uses the security IDs returned by the chain. Missing expiry, ambiguous mapping or unavailable data produces an explicit error.

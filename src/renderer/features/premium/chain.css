@@ -1,0 +1,57 @@
+﻿.chain-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.chain-grid div {
+  padding: 8px;
+  background: var(--tv-card);
+  border-radius: 6px;
+}
+.chain-grid strong {
+  display: block;
+  font-size: 14px;
+}
+.chain table {
+  text-align: right;
+  font-size: 11px;
+}
+.chain td,
+.chain th {
+  padding: 6px;
+}
+.chain td button {
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+.chain td button[aria-pressed="true"] {
+  background: var(--tv-primary);
+  color: var(--tv-background);
+}
+.chain tr[data-atm="true"] td {
+  background: var(--tv-secondary);
+}
+.chain tbody tr {
+  cursor: default;
+}
+.chain p + .ix-line,
+.strike-chart {
+  margin-top: 12px;
+}
+.strike-chart svg {
+  min-width: 660px;
+  display: block;
+}
+.strike-chart {
+  overflow-x: auto;
+}
+.chain .ix-scroll {
+  max-height: 530px;
+}
+.chain thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--tv-surface);
+}

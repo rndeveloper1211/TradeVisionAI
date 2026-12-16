@@ -1,0 +1,56 @@
+﻿.algo-modes,
+.algo-values {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  margin: 14px 0;
+}
+.algo-modes button {
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+  padding: 15px;
+  border-radius: 9px;
+  text-align: left;
+}
+.algo-modes button[aria-pressed="true"] {
+  border-color: var(--tv-primary);
+  background: color-mix(in srgb, var(--tv-primary) 7%, var(--tv-surface));
+}
+.algo-modes strong {
+  font-size: 14px;
+}
+.algo-modes button[aria-pressed="true"] strong {
+  color: var(--tv-primary);
+}
+.algo-modes small {
+  font-size: 12px;
+  line-height: 1.55;
+  margin-top: 5px;
+}
+.algo-values {
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+}
+.algo-values strong {
+  display: block;
+  font-size: 15px;
+  margin-top: 4px;
+}
+.algo p + .ix-line {
+  margin-top: 10px;
+}
+.algo input[type="file"]::file-selector-button {
+  border: 1px solid var(--tv-border);
+  border-radius: 5px;
+  padding: 4px 10px;
+  cursor: pointer;
+  background: var(--tv-card);
+  margin-right: 10px;
+}
+.sidebar nav button[data-algo="running"] {
+  color: var(--tv-primary);
+}
+.sidebar nav button[data-algo="pending"] {
+  color: var(--tv-warning);
+  outline: 1px solid var(--tv-warning);
+  outline-offset: -2px;
+}

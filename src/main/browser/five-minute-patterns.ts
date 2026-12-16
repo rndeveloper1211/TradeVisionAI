@@ -1,4 +1,9 @@
-import { priceNames, priceSignals, type PriceMode } from "./price-action";
+import {
+  bigBarCandles,
+  priceNames,
+  priceSignals,
+  type PriceMode,
+} from "./price-action";
 import type { Capture } from "../capture/capture";
 import { chartAccess } from "./daily-levels";
 
@@ -303,9 +308,13 @@ async function exportCandles(
   access: typeof chartAccess,
   windowInfo: typeof chartWindow,
   mode: Strategy,
+  plotEma?: typeof plotBigBarEma,
 ) {
   const view = windowInfo(access);
   const { chart, feed, symbol } = access();
+  const missingEma = plotEma
+    ? await plotEma(access, symbol, view.resolution).catch(() => [9, 15])
+    : [];
   const start = (t: number) => Math.floor((t + 19800) / 86400) * 86400 + 13500;
   const from = start(view.from),
     to = Math.min(start(view.to) + 22500, Math.floor(Date.now() / 1000));
@@ -313,6 +322,7 @@ async function exportCandles(
   if (to <= from) throw Error("No trading session in view.");
   if (to - from > 180 * 86400)
     throw Error("Zoom in to 180 days or less, then rescan.");
+  const historyFrom = mode === "bigbar" ? from - 5 * 86400 : from;
   const bars: Bar[] = [];
   if (chart.exportData && resolution === view.resolution) {
     try {
@@ -320,7 +330,7 @@ async function exportCandles(
         includeTime: true,
         includeSeries: true,
         includedStudies: [],
-        from,
+        from: historyFrom,
         to,
       });
       const indices = [
@@ -355,7 +365,7 @@ async function exportCandles(
   ) {
     const rows: Bar[] = [];
     try {
-      for (let cursor = from; cursor < to; cursor += 7 * 86400) {
+      for (let cursor = historyFrom; cursor < to; cursor += 7 * 86400) {
         const end = Math.min(cursor + 7 * 86400, to);
         const batch = await new Promise<Bar[]>((resolve, reject) => {
           const timer = setTimeout(
@@ -420,10 +430,20 @@ async function exportCandles(
     );
   if (access().symbol !== symbol || chart.resolution?.() !== view.resolution)
     throw Error("Chart changed during history load.");
-  return { ...view, bars: bars.filter((b) => b.time >= from && b.time < to) };
+  return {
+    ...view,
+    missingEma,
+    bars: bars.filter((b) => b.time >= historyFrom && b.time < to),
+  };
 }
 type Mark = {
-  shape: "rectangle" | "text" | "arrow_up" | "arrow_down" | "trend_line";
+  shape:
+    | "rectangle"
+    | "text"
+    | "arrow_up"
+    | "arrow_down"
+    | "trend_line"
+    | "path";
   points: { time: number; price: number }[];
   text: string;
   direction?: Direction;
@@ -501,6 +521,120 @@ export function compactFvg(
   return marks;
 }
 
+// Serialized into the chart document. Native studies update on every price tick.
+async function plotBigBarEma(
+  access: typeof chartAccess,
+  symbol: string,
+  resolution: string,
+) {
+  const { chart, ema } = access();
+  if (!chart.createStudy || !chart.getAllStudies || !chart.getStudyById)
+    return [9, 15];
+  const studies = chart.getAllStudies();
+  for (const id of ema.owned.keys())
+    if (!studies.some((s) => s.id === id)) ema.owned.delete(id);
+  const lengthInput = (id: string) => {
+    const inputs = chart.getStudyById!(id).getInputValues?.() ?? [];
+    return (
+      inputs.find((i) => i.id.toLowerCase() === "length") ??
+      inputs.find((i) => i.id === "in_0")
+    );
+  };
+  const failed: number[] = [];
+  for (const length of [9, 15]) {
+    if (chart.symbol() !== symbol || chart.resolution?.() !== resolution)
+      throw Error("Chart changed. Retry chart scan.");
+    let created: string | null = null;
+    try {
+      const existing = studies.find(({ id, name }) => {
+        if (ema.owned.get(id) === length) return true;
+        if (
+          !/^(Moving Average Exponential|EMA)$/i.test(name) ||
+          ema.owned.has(id)
+        )
+          return false;
+        return (
+          chart.getStudyById!(id).isVisible?.() !== false &&
+          Number(lengthInput(id)?.value) === length
+        );
+      });
+      if (existing && !ema.owned.has(existing.id)) continue;
+      if (!existing) {
+        const style = {
+          "plot.color": length === 9 ? "#2563eb" : "#f97316",
+          "plot.linewidth": 2,
+        };
+        try {
+          created = await chart.createStudy(
+            "Moving Average Exponential",
+            true,
+            false,
+            { length },
+            style,
+          );
+        } catch {
+          // Older embedded chart versions accept positional inputs.
+          created = await chart.createStudy(
+            "Moving Average Exponential",
+            true,
+            false,
+            [length],
+            style,
+          );
+        }
+        if (!created) throw Error("Indicator unavailable");
+        ema.owned.set(created, length);
+      }
+      const id = existing?.id ?? created!;
+      const study = chart.getStudyById(id);
+      const input = lengthInput(id);
+      if (input && Number(input.value) !== length) {
+        if (!study.setInputValues) throw Error("Cannot configure EMA");
+        await study.setInputValues([{ id: input.id, value: length }]);
+        if (Number(lengthInput(id)?.value) !== length)
+          throw Error("EMA period unavailable");
+      }
+      if (study.isVisible?.() !== ema.visible) study.setVisible(ema.visible);
+    } catch {
+      if (created && chart.removeEntity) {
+        chart.removeEntity(created);
+        ema.owned.delete(created);
+      }
+      failed.push(length);
+    }
+  }
+  return failed;
+}
+
+function emaPaths(
+  bars: Bar[],
+  period: number,
+  from: number,
+  until: number,
+  step: number,
+): Mark[] {
+  const points: Mark["points"] = [];
+  let value = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i]!;
+    if (b.time + step > until) break;
+    if (i < period) {
+      value += b.close;
+      if (i + 1 < period) continue;
+      value /= period;
+    } else value += ((b.close - value) * 2) / (period + 1);
+    if (b.time >= from) points.push({ time: b.time, price: value });
+  }
+  const paths: Mark[] = [];
+  for (let i = 0; i + 1 < points.length; i += 200)
+    paths.push({
+      shape: "path",
+      points: points.slice(i, i + 201),
+      text: "EMA " + period,
+    });
+  return paths;
+}
+
 // Runs inside the chart document. Reconcile only this symbol's temporary strategy layer.
 async function syncLayer(
   layer: "fvg" | PriceMode,
@@ -520,7 +654,13 @@ async function syncLayer(
   };
   check();
   const key = (m: Mark) =>
-    JSON.stringify([resolution, m.shape, m.direction, m.points]);
+    JSON.stringify([
+      resolution,
+      m.shape,
+      m.direction,
+      m.points,
+      m.shape === "path" ? m.text : undefined,
+    ]);
   const wanted = new Set(marks.map(key));
   const existing = new Set<string>();
   const shapes = chart.getAllShapes();
@@ -562,35 +702,53 @@ async function syncLayer(
     const { points, shape, direction } = mark;
     const up = direction === "bullish";
     const id =
-      shape === "rectangle"
+      shape === "path"
         ? await chart.createMultipointShape?.(points, {
             shape,
             text: "",
             disableSave: true,
             overrides: {
-              color: up ? "#169579" : "#d45c65",
-              backgroundColor: up
-                ? "rgba(22,149,121,0.10)"
-                : "rgba(212,92,101,0.10)",
-              fillBackground: true,
-              linewidth: 1,
+              linecolor: mark.text === "EMA 9" ? "#2563eb" : "#f97316",
+              linewidth: 2,
               showLabel: false,
-              extendRight: false,
-              extendLeft: false,
             },
           })
-        : shape === "arrow_up" || shape === "arrow_down"
-          ? await chart.createShape(points[0]!, {
+        : shape === "rectangle"
+          ? await chart.createMultipointShape?.(points, {
               shape,
-              text: layer === "fvg" ? "" : mark.text,
+              text: "",
               disableSave: true,
+              overrides: {
+                color: up ? "#169579" : "#d45c65",
+                backgroundColor: up
+                  ? "rgba(22,149,121,0.10)"
+                  : "rgba(212,92,101,0.10)",
+                fillBackground: true,
+                linewidth: 1,
+                showLabel: false,
+                extendRight: false,
+                extendLeft: false,
+              },
             })
-          : undefined;
-    if (!id) throw Error("Cannot draw FVG on this chart.");
+          : shape === "text"
+            ? await chart.createShape(points[0]!, {
+                shape,
+                text: mark.text,
+                disableSave: true,
+                overrides: { color: "#c47c12", fontsize: 10, bold: true },
+              })
+            : shape === "arrow_up" || shape === "arrow_down"
+              ? await chart.createShape(points[0]!, {
+                  shape,
+                  text: layer === "fvg" ? "" : mark.text,
+                  disableSave: true,
+                })
+              : undefined;
+    if (!id) throw Error("Cannot draw " + layer + " on this chart.");
     fvg.set(id, { layer, resolution, key: k, current: true });
     check();
     if (!chart.getShapeById(id).getPoints().length)
-      throw Error("Cannot verify FVG drawing.");
+      throw Error("Cannot verify " + layer + " drawing.");
   }
 }
 
@@ -658,7 +816,7 @@ async function plotPatternMark(
             showLabel: false,
           },
         })
-      : shape === "rectangle"
+      : shape === "rectangle" || shape === "path"
         ? undefined
         : await chart.createShape(points[0]!, {
             shape,
@@ -680,7 +838,7 @@ export async function scanFiveMinute(
   const access = chartAccess.toString();
   const raw: Awaited<ReturnType<typeof exportCandles>> =
     await first.wc.executeJavaScript(
-      `(${exportCandles.toString()})(${access},${chartWindow.toString()},"${mode}")`,
+      `(${exportCandles.toString()})(${access},${chartWindow.toString()},"${mode}",${mode === "bigbar" ? plotBigBarEma.toString() : "undefined"})`,
     );
   if (
     !raw ||
@@ -719,7 +877,31 @@ export async function scanFiveMinute(
         `${format(s.time)} IST · ${s.side} ${s.entry} · SL ${s.stop} · T1 ${s.t1} (${s.first}) · T2 ${s.t2} (${s.second})`,
       );
     }
-    for (const s of signals.slice(-6)) {
+    let sizeDetail = "";
+    if (mode === "bigbar") {
+      const candles = bigBarCandles(bars, step, raw.from, until);
+      sizeDetail = candles.length + " large candles · ";
+      events.unshift(
+        "BB = size only · range ≥ 1.8× previous 10 median · body ≥ 70% · arrows require breakout and next close",
+      );
+      for (const b of candles) {
+        const offset = (b.high - b.low) * 0.08;
+        marks.push({
+          shape: "text",
+          text: "BB",
+          points: [
+            {
+              time: b.time,
+              price:
+                b.close > b.open
+                  ? Math.max(b.low - offset, b.low * 0.99)
+                  : b.high + offset,
+            },
+          ],
+        });
+      }
+    }
+    for (const s of mode === "bigbar" ? signals : signals.slice(-6)) {
       marks.push({
         shape: s.side === "Long" ? "arrow_up" : "arrow_down",
         points: [{ time: s.time - step, price: s.entry }],
@@ -727,7 +909,12 @@ export async function scanFiveMinute(
       });
     }
     const last = signals.at(-1);
-    priceDetail = `${resolution}m ${label} · Simulation · ${signals.length} confirmed · ${last ? "Last " + events.at(-1) : "No setup"}`;
+    if (mode === "bigbar" && marks.length > 300) {
+      marks.sort((a, b) => a.points[0]!.time - b.points[0]!.time);
+      marks.splice(0, marks.length - 300);
+      sizeDetail += "Latest 300 marks shown · zoom in for earlier bars · ";
+    }
+    priceDetail = `${resolution}m ${label} · ${sizeDetail}Simulation · ${signals.length} confirmed · ${last ? "Last " + events.at(-1) : "No confirmed setup"}`;
   }
   let scalpDetail = "";
   if (mode === "scalp") {
@@ -836,6 +1023,29 @@ export async function scanFiveMinute(
       first.proof.stamp !== live.proof.stamp
     )
       throw Error("Chart changed. Retry chart scan.");
+    if (mode === "bigbar") {
+      const missing = [9, 15].filter(
+        (n) => Array.isArray(raw.missingEma) && raw.missingEma.includes(n),
+      );
+      const pending: number[] = [];
+      for (const period of missing) {
+        const paths = emaPaths(
+          bars,
+          period,
+          raw.from,
+          Math.min(now, raw.to),
+          step,
+        );
+        if (!paths.length) pending.push(period);
+        marks.push(...paths);
+      }
+      const ema = pending.length
+        ? "Need more candles for EMA " + pending.join("/")
+        : missing.length
+          ? "EMA 9/15 (closed bars)"
+          : "EMA 9/15";
+      priceDetail = ema + " · " + priceDetail;
+    }
     await live.wc.executeJavaScript(
       `(${syncLayer.toString()})("${mode}",${access},${JSON.stringify(marks)},${JSON.stringify(symbol)},${JSON.stringify(resolution)})`,
     );

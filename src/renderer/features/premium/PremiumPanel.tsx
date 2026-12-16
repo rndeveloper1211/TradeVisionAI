@@ -13,10 +13,11 @@ import {
 } from "../../../shared/premium";
 import type { Send } from "../../services/desktop";
 import { Button } from "../../components/ui/button";
+import ReplayWorker from "./replayWorker?worker&inline";
 import "../indices/indices.css";
 import january from "../../../../docs/nifty-premium-jan2025.csv?raw";
 const storage = "tradevision.premium.v1";
-function load() {
+export function loadPremiumSettings() {
   try {
     return premiumSettings.parse(
       JSON.parse(localStorage.getItem(storage) ?? "null"),
@@ -36,6 +37,7 @@ const modes = [
   "Opening 09:15–09:30",
   "Opening ₹ goal",
   "Opening ₹ stretch",
+  "Big Bar EMA 9/15 · Fresh crossover + ITM",
 ];
 const examples = january
   .trim()
@@ -113,7 +115,7 @@ export function PremiumPanel({
   send: Send;
   scanner: () => void;
 }) {
-  const [o, set] = useState(load);
+  const [o, set] = useState(loadPremiumSettings);
   const [file, pick] = useState<File>();
   const [message, status] = useState("");
   const [trades, results] = useState<Trade[]>([]);
@@ -127,7 +129,16 @@ export function PremiumPanel({
     peStrike: "",
   });
   const worker = useRef<Worker | undefined>(undefined);
-  const mode = o.goalMode ? (o.stretchMode ? 3 : 2) : o.opening ? 1 : 0;
+  const mode =
+    o.strategy === "Big Bar EMA 9/15"
+      ? 4
+      : o.goalMode
+        ? o.stretchMode
+          ? 3
+          : 2
+        : o.opening
+          ? 1
+          : 0;
   const valid = premiumSettings.safeParse(o).success;
   const stats = summary(trades, o);
   const levels = valid ? targets(o) : undefined;
@@ -145,6 +156,18 @@ export function PremiumPanel({
   function change(patch: Partial<PremiumSettings>) {
     set({ ...o, ...patch });
     reset();
+  }
+  function chooseStrategy(n: number) {
+    if (mode === n) return;
+    change({
+      strategy: n === 4 ? "Big Bar EMA 9/15" : "Premium scalp",
+      opening: n >= 1 && n <= 3,
+      goalMode: n === 2 || n === 3,
+      stretchMode: n === 3,
+      split: n === 0 || n === 4,
+      ...(n === 4 ? { itm: true, t1: 7, t2: 15, stop: 5, hold: 15 } : {}),
+      lots: 2,
+    });
   }
   useEffect(() => {
     if (valid) localStorage.setItem(storage, JSON.stringify(o));
@@ -185,25 +208,35 @@ export function PremiumPanel({
   function run() {
     if (!valid || !file) return;
     reset();
+    const failure =
+      "Backtest could not start. Restart TradeVision AI and select the CSV again.";
+    let w: Worker;
+    try {
+      worker.current = w = new ReplayWorker();
+    } catch {
+      status(failure);
+      return;
+    }
     working(true);
-    const w = (worker.current = new Worker(
-      new URL("./replayWorker.ts", import.meta.url),
-      { type: "module" },
-    ));
     const done = () => {
       working(false);
       w.terminate();
     };
-    w.onerror = () => {
+    w.onerror = w.onmessageerror = () => {
       done();
-      status("Cannot start backtest worker.");
+      status(failure);
     };
     w.onmessage = ({ data }) => {
       done();
       status(data.error ?? "Historical replay · " + file.name);
       results(data.trades ?? []);
     };
-    w.postMessage({ options: o, file });
+    try {
+      w.postMessage({ options: o, file });
+    } catch {
+      done();
+      status("Cannot read the selected CSV. Select the file again.");
+    }
   }
   function field(k: Numeric, label: string) {
     return (
@@ -231,19 +264,10 @@ export function PremiumPanel({
         <legend>Strategy settings</legend>
         <div className="ix-line">
           <label>
-            Strategy
+            Choose strategy
             <select
               value={mode}
-              onChange={(e) => {
-                const n = Number(e.target.value);
-                change({
-                  opening: n !== 0,
-                  goalMode: n >= 2,
-                  stretchMode: n === 3,
-                  split: n === 0,
-                  lots: 2,
-                });
-              }}
+              onChange={(e) => chooseStrategy(Number(e.target.value))}
             >
               {modes.map((m, j) => (
                 <option key={m} value={j}>
@@ -252,6 +276,20 @@ export function PremiumPanel({
               ))}
             </select>
           </label>
+          <Button
+            variant="primary"
+            disabled={mode === 4}
+            onClick={() => chooseStrategy(4)}
+          >
+            {mode === 4
+              ? "✓ Big Bar EMA 9/15 selected"
+              : "Use Big Bar EMA 9/15"}
+          </Button>
+          {mode !== 4 && (
+            <span>1 step ITM · 2 lots · T1 +7 · T2 +15 · SL −5 · 15 min</span>
+          )}
+        </div>
+        <div className="ix-line">
           <label>
             Index
             <select
@@ -281,6 +319,7 @@ export function PremiumPanel({
             Strike
             <select
               value={Number(o.itm)}
+              disabled={mode === 4}
               onChange={(e) => change({ itm: !!Number(e.target.value) })}
             >
               <option value="0">ATM</option>
@@ -335,9 +374,9 @@ export function PremiumPanel({
           )}
         </div>
         <p>
-          One trade per day. A green 5m index candle selects CE, red selects PE.
-          The next bullish 1m option close above the previous high confirms
-          entry at the following open.{" "}
+          {o.strategy === "Big Bar EMA 9/15"
+            ? "The 5m Big Bar confirmation must also cross EMA 9 above EMA 15 for CE or below for PE. From 10:35 IST, watch one step ITM for a bullish 1m close above the previous high within five minutes. Enter at the following open. One trade per day."
+            : "One trade per day. A green 5m index candle selects CE, red selects PE. The next bullish 1m option close above the previous high confirms entry at the following open."}{" "}
           {o.opening ? "Exit by 09:30 IST." : "Exit by 15:30 IST."}{" "}
           {o.goalMode
             ? "Goal replaces the fixed targets and exits all lots."
@@ -422,7 +461,6 @@ export function PremiumPanel({
           </Button>
         </div>
       </details>
-      <SampleReport />
       <p role="status">{message}</p>
       {!!trades.length && (
         <section className="ix-panel">
@@ -444,6 +482,7 @@ export function PremiumPanel({
                   {[
                     "Session",
                     "Contract",
+                    "Signal IST",
                     "Entry IST",
                     "Premium",
                     "Stop",
@@ -453,6 +492,7 @@ export function PremiumPanel({
                     "Exit bar end",
                     "Final fill",
                     "Outcome",
+                    "Fees ₹",
                     "Net ₹",
                   ].map((h) => (
                     <th key={h}>{h}</th>
@@ -468,6 +508,7 @@ export function PremiumPanel({
                         ? fmt(t.strike) + " " + t.side + " · " + t.expiry
                         : "—"}
                     </td>
+                    <td>{clock(t.signalTime)}</td>
                     <td>{clock(t.entryTime)}</td>
                     <td>{fmt(t.entry)}</td>
                     <td>{fmt(t.stop)}</td>
@@ -481,6 +522,7 @@ export function PremiumPanel({
                       {t.ambiguous ? " *" : ""}
                       {t.firstHit && o.split ? " · T1" : ""}
                     </td>
+                    <td>{fmt(t.fees)}</td>
                     <td>{fmt(t.net)}</td>
                   </tr>
                 ))}
@@ -494,6 +536,7 @@ export function PremiumPanel({
           </p>
         </section>
       )}
+      <SampleReport />
     </div>
   );
 }

@@ -25,7 +25,7 @@ import {
   setDrawingVisibility,
 } from "./browser/daily-levels";
 import { chartWindow, scanFiveMinute } from "./browser/five-minute-patterns";
-import { liveWindow, liveKeys } from "./browser/live-chart";
+import { liveWindow, liveKeys, latestChart } from "./browser/live-chart";
 import { Capture } from "./capture/capture";
 import { brokerAdapters } from "./capture/adapters";
 import { Scanner } from "./scheduler/scanner";
@@ -514,6 +514,21 @@ async function run() {
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "optionChain":
+      case "autoPremium":
+        try {
+          return command.type === "optionChain"
+            ? { ok: true, chainView: await indexScanner.optionChain(command) }
+            : { ok: true, ...(await indexScanner.autoPremium(command)) };
+        } catch (caught) {
+          return {
+            ok: false,
+            error:
+              caught instanceof Error
+                ? caught.message
+                : "Option data unavailable.",
+          };
+        }
       case "premiumFeed":
         return { ok: true, premium: await indexScanner.premium(command) };
       case "indexSettings":
@@ -523,6 +538,15 @@ async function run() {
         return { ok: true, indices: await indexScanner.command(command) };
       case "indCandles":
         return { ok: true, indFeed: await indCandles(command) };
+      case "latestChart": {
+        const live = await capture.verify();
+        if (live.source !== "angel-one")
+          throw Error("Open an Angel One chart.");
+        await live.wc.executeJavaScript(
+          `(${latestChart.toString()})(${chartAccess.toString()})`,
+        );
+        return ok();
+      }
       case "chartWindow": {
         if (plotting || win.isMinimized() || !win.isVisible()) return ok();
         const live = await capture.verify();

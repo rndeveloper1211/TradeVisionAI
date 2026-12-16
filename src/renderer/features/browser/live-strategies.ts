@@ -9,7 +9,7 @@ export const strategies = [
     "bigbar",
     "Big Bar",
     "scanBigBar",
-    "10-bar breakout · next close confirmation",
+    "EMA 9 blue · EMA 15 orange · BB = large candle (1.8× median range, 70% body) · arrows = 10-bar breakout confirmed by next close",
   ],
   [
     "sweep",

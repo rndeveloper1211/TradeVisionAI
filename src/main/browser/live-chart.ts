@@ -2,6 +2,44 @@ import { session } from "./indstocks";
 import type { chartAccess } from "./daily-levels";
 import type { chartWindow } from "./five-minute-patterns";
 
+// Explicit navigation only. A regular scan must respect a panned historical chart.
+export async function latestChart(access: typeof chartAccess) {
+  const { chart, symbol } = access();
+  const resolution = chart.resolution?.();
+  if (!chart.setVisibleRange || !resolution || !/^\d+$/.test(resolution))
+    throw Error(
+      "Use the chart's bottom-right >> button to return to the latest candle.",
+    );
+  const now = Math.floor(Date.now() / 1000);
+  let day = Math.floor((now + 19800) / 86400);
+  if (now <= day * 86400 + 13500) day--;
+  while ([0, 6].includes(new Date(day * 86400000).getUTCDay())) day--;
+  const open = day * 86400 + 13500;
+  const to = Math.min(now, open + 22500);
+  const from = Math.max(open, to - 120 * Number(resolution) * 60);
+  chart.resetData?.();
+  if (chart.dataReady)
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(Error("Chart data timed out. Retry Latest candles.")),
+        10000,
+      );
+      const ready = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (chart.dataReady!(ready)) ready();
+    });
+  if (chart.symbol() !== symbol || chart.resolution?.() !== resolution)
+    throw Error("Chart changed. Retry Latest candles.");
+  await chart.setVisibleRange({ from, to }, { rejectByTimeout: 10000 });
+  const view = chart.getVisibleRange?.();
+  if (view && view.to < from)
+    throw Error(
+      "Only older history available. Check contract expiry and broker feed.",
+    );
+}
+
 // Serialized into the chart. Poll a short tail to catch delayed bars even
 // when the viewport stays fixed. Never use a forming candle's price as a key.
 export async function liveWindow(
