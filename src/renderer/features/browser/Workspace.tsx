@@ -1,3 +1,5 @@
+import { Candle, IndWatch } from "./IndWatch";
+import type { CandleFeed } from "../../../shared/schemas/ipc";
 import {
   useEffect,
   useLayoutEffect,
@@ -50,7 +52,7 @@ import {
   scanEnabled,
   type Layer,
 } from "./live-strategies";
-const chartUrl = "https://www.angelone.in/trade/tradeone/chart";
+const chartUrl = brokers["Angel One"];
 type Selection = { enabled: Layer[]; hidden: Layer[] };
 const tabSelections = new Map<string, Selection>();
 function LiveControls({
@@ -66,6 +68,8 @@ function LiveControls({
     () => tabSelections.get(id) ?? { enabled: [], hidden: [] },
   );
   const { enabled, hidden } = selection;
+  const [watch, setWatch] = useState(false);
+  const [bar, setBar] = useState<CandleFeed["bars"][number]>();
   const [feed, setFeed] = useState("Checking");
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState<Layer[]>([]);
@@ -89,10 +93,11 @@ function LiveControls({
   useEffect(() => {
     if (loading) {
       keys.current = {};
+      setBar(undefined);
       setFeed("Waiting");
       return;
     }
-    if (!enabled.length) return;
+    if (!enabled.length && !watch) return;
     let cancelled = false;
     async function refresh() {
       if (cancelled || busy.current) return;
@@ -101,10 +106,18 @@ function LiveControls({
         const r = await send({ type: "chartWindow" });
         if (cancelled) return;
         if (!r.ok || !r.liveKeys) {
+          setBar(undefined);
           setFeed("Waiting");
           return;
         }
-        setFeed(r.liveKeys.feed);
+        setBar(r.liveKeys.candle);
+        setFeed(
+          r.liveKeys.symbol +
+            " · " +
+            r.liveKeys.resolution +
+            "m · " +
+            r.liveKeys.feed,
+        );
         setPaused(r.liveKeys.scalp === null);
         const errors = await scanEnabled(
           enabled,
@@ -124,7 +137,7 @@ function LiveControls({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [enabled, loading, send]);
+  }, [enabled, loading, send, watch]);
   const changeEnabled = async (next: Layer[]) => {
     setChanging(true);
     const remaining = [...hidden];
@@ -157,17 +170,37 @@ function LiveControls({
       >
         Live All
       </Button>
-      {enabled.length > 0 && (
+      {!enabled.length && !watch && (
+        <Button
+          size="small"
+          disabled={loading}
+          onClick={() => {
+            setFeed("Checking");
+            setBar(undefined);
+            setWatch(true);
+          }}
+        >
+          Watch candles
+        </Button>
+      )}
+      {(enabled.length > 0 || watch) && (
         <>
           <Button
             size="small"
             disabled={changing}
-            onClick={() => void changeEnabled([])}
+            onClick={() => {
+              setWatch(false);
+              setBar(undefined);
+              void changeEnabled([]);
+            }}
           >
             Stop live
           </Button>
           <span role="status" style={{ padding: "0 5px", fontSize: 11 }}>
-            {enabled.length}/{allLayers.length} on · {feed}
+            {enabled.length > 0 &&
+              enabled.length + "/" + allLayers.length + " on · "}
+            {feed}
+            {bar && <Candle bar={bar} />}
           </span>
         </>
       )}
@@ -277,6 +310,7 @@ export function Workspace({
   frame,
   send,
   settings,
+  premium,
   connectionError,
 }: {
   state: State;
@@ -284,8 +318,10 @@ export function Workspace({
   frame: Frame | null;
   send: Send;
   settings: () => void;
+  premium: () => void;
 }) {
   const active = state.tabs.find((t) => t.id === state.active);
+  const [indOpen, setIndOpen] = useState(false);
   const prefs = state.workspace;
   const full = state.window.fullscreen;
   const panelVisible = prefs.analysisVisible && !full;
@@ -743,6 +779,18 @@ export function Workspace({
             </Icon>
           </form>
           <div className="broker-row">
+            {state.offlineBrokerTest && (
+              <strong style={{ color: "var(--tv-warning)" }}>
+                OFFLINE TEST · No live prices
+              </strong>
+            )}
+            <Button
+              size="small"
+              title="CE/PE strategy settings and backtests"
+              onClick={premium}
+            >
+              <SlidersHorizontal size={13} /> Settings
+            </Button>
             {active?.url === chartUrl && (
               <LiveControls
                 key={active.id}
@@ -751,15 +799,27 @@ export function Workspace({
                 send={send}
               />
             )}
+            <Button
+              size="small"
+              aria-expanded={indOpen}
+              onClick={() => setIndOpen(!indOpen)}
+            >
+              {indOpen ? "Close IND live" : "IND live"}
+            </Button>
             {Object.entries(brokers).map(([name, target]) => (
               <Button
                 size="small"
                 className={
-                  ["Angel One", "Groww", "Zerodha"].includes(name)
+                  ["INDmoney", "Angel One", "Groww", "Zerodha"].includes(name)
                     ? "broker-primary"
                     : "broker-secondary"
                 }
                 key={name}
+                title={
+                  name === "INDmoney"
+                    ? "Open INDmoney and select Login"
+                    : undefined
+                }
                 onClick={() => void send({ type: "new", url: target })}
               >
                 {name}
@@ -790,6 +850,7 @@ export function Workspace({
               Custom Chart
             </Button>
           </div>
+          {indOpen && <IndWatch send={send} close={() => setIndOpen(false)} />}
           <div className="viewport" ref={area} data-viewport>
             {!active?.url && (
               <div className="browser-home">

@@ -1,0 +1,116 @@
+﻿.ix {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ix h1 {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.ix h2,
+.ix summary {
+  font-weight: 600;
+  font-size: 14px;
+}
+.ix summary,
+.ix button,
+.ix .tv-btn {
+  cursor: pointer;
+}
+.ix-panel {
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+  border-radius: 9px;
+  margin: 10px 0;
+  padding: 12px 15px;
+}
+.ix-line,
+.ix label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.ix-line + .ix-line,
+.ix summary + .ix-line {
+  margin-top: 10px;
+}
+.ix label {
+  gap: 6px;
+}
+.ix b,
+.ix td button {
+  color: var(--tv-primary);
+  font-weight: 650;
+}
+.ix p,
+.ix span,
+.ix small {
+  color: var(--tv-muted);
+}
+.ix p {
+  margin-top: 8px;
+}
+.ix input:not([type="checkbox"]),
+.ix select {
+  border: 1px solid var(--tv-border);
+  background: var(--tv-background);
+  border-radius: 5px;
+  padding: 5px 6px;
+  max-width: 100%;
+}
+.ix input[inputmode],
+.ix input[type="number"] {
+  width: 97px;
+}
+.ix input[type="checkbox"] {
+  accent-color: var(--tv-primary);
+}
+.ix .ix-empty {
+  padding: 28px 10px;
+  text-align: center;
+  color: var(--tv-muted);
+}
+.ix-scroll {
+  overflow: auto;
+  margin-top: 12px;
+}
+.ix table {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+}
+.ix th,
+.ix td {
+  padding: 9px 12px;
+  border-top: 1px solid var(--tv-border);
+}
+.ix th,
+.ix tr[data-selected="false"] {
+  color: var(--tv-muted);
+}
+.ix th:first-child,
+.ix td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--tv-surface);
+}
+.ix tbody tr {
+  cursor: pointer;
+}
+.ix tbody tr:hover,
+.ix tbody tr:hover td:first-child {
+  background: var(--tv-secondary);
+}
+.ix small {
+  display: block;
+  font-size: 11px;
+}
+.ix svg {
+  max-height: 255px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.ix .error {
+  color: var(--tv-error);
+}

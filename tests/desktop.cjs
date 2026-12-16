@@ -43,6 +43,7 @@ async function launch(profile, useBrokerFixtures = false) {
     require("electron"),
     [
       ".",
+      "--tradevision-desktop-test",
       // Keep the fixture rendering when another Windows app covers the test window.
       "--disable-features=CalculateNativeWinOcclusion",
       `--remote-debugging-port=${port}`,
@@ -1206,15 +1207,162 @@ async function brokerChecks(scratch) {
     "Offline broker fixture checks passed: Angel One, Groww, Dhan, Kite, Upstox, TradingView and guarded Custom Chart. No live broker endpoints were contacted.",
   );
 }
-const run =
-  process.argv.includes("--brokers-only") ||
-  process.argv.includes("--overlay-only")
-    ? async () => {
-        const directory = resolve(".tools/desktop");
-        await mkdir(directory, { recursive: true });
-        await brokerChecks(directory);
-      }
-    : main;
+async function indexChecks() {
+  const folder = resolve(".tools/desktop");
+  await mkdir(folder, { recursive: true });
+  const profile = await mkdtemp(join(folder, "indices-"));
+  const load = async () => {
+    const ui = await launch(profile);
+    await waitFor(
+      () => ui.eval(`!!document.querySelector('[aria-label="Index Scanner"]')`),
+      "index navigation",
+    );
+    await ui.eval(
+      `document.querySelector('[aria-label="Index Scanner"]').click()`,
+    );
+    await waitFor(
+      () => ui.eval("document.querySelectorAll('.ix tbody tr').length===6"),
+      "index dashboard",
+    );
+    return ui;
+  };
+  let ui = await load();
+  const click = (label) =>
+    ui.eval(
+      `[...document.querySelectorAll('.ix button')].find(b=>b.textContent===${JSON.stringify(label)}).click()`,
+    );
+  const cmd = (command) =>
+    ui.eval(`window.tradevision.command(${JSON.stringify(command)})`);
+  const read = async () =>
+    (await cmd({ type: "indexAction", action: "snapshot" })).indices;
+  const start = Date.UTC(2025, 2, 4, 3, 45) / 1000;
+  const csv = [
+    "time,open,high,low,close",
+    ...Array.from({ length: 60 }, (_, j) =>
+      [start + 60 * j, 100 + j, 101 + j, 99 + j, 100.9 + j].join(","),
+    ),
+  ].join("\n");
+  for (const index of Object.keys((await read()).config.byIndex))
+    assert.equal((await cmd({ type: "indexImport", index, csv })).ok, true);
+  await ui.eval(
+    `const mode=document.querySelector('.ix select');mode.selectedIndex=1;mode.dispatchEvent(new Event('change',{bubbles:true}))`,
+  );
+  await waitFor(
+    () =>
+      ui.eval(
+        "document.querySelector('.ix').textContent.includes('Select All')",
+      ),
+    "multi mode",
+  );
+  await click("Select All");
+  await waitFor(
+    async () => (await read()).config.multiple.length === 6,
+    "all six selected",
+  );
+  await click("Analyze Now");
+  await waitFor(
+    () =>
+      ui.eval(
+        `[...document.querySelectorAll('.ix tbody tr')].every(r=>r.textContent.includes('Historical')&&r.textContent.includes('Setup Detected'))`,
+      ),
+    "six historical setups",
+  );
+  await click("BANKEX");
+  await waitFor(
+    () =>
+      ui.eval(
+        `!!document.querySelector('.ix svg[aria-label^=BANKEX] rect[opacity]')`,
+      ),
+    "highlighted BANKEX chart",
+  );
+  assert.equal((await read()).state, "Idle");
+  await waitFor(
+    async () =>
+      JSON.parse(await readFile(join(profile, "indices.json"), "utf8"))
+        .chart === "BANKEX",
+    "saved settings",
+  );
+  await close();
+  ui = await load();
+  const s = await read();
+  assert.equal(s.config.chart, "BANKEX");
+  assert.equal(s.config.multiple.length, 6);
+  assert.equal(s.history.length, 0);
+  assert.equal(s.connected, false);
+  console.log(
+    "Index dashboard, manual analysis, highlighting and restart checks passed.",
+  );
+}
+async function premiumChecks() {
+  const folder = resolve(".tools/desktop");
+  await mkdir(folder, { recursive: true });
+  const profile = await mkdtemp(join(folder, "premium-"));
+  const ui = await launch(profile);
+  await waitFor(
+    () => ui.eval("!!document.querySelector('.broker-row button')"),
+    "toolbar",
+  );
+  await ui.eval(
+    `document.querySelector('.broker-row button[title*="CE/PE"]').click()`,
+  );
+  await waitFor(
+    () => ui.eval("!!document.querySelector('.ix fieldset')"),
+    "settings",
+  );
+  const start = Date.UTC(2025, 0, 2, 3, 45) / 1000;
+  const csv = [
+    "time,side,strike,expiry,open,high,low,close",
+    ...Array.from({ length: 15 }, (_, j) => [
+      start + j * 60 + ",INDEX,,,24000,24005,23999,24001",
+      start +
+        j * 60 +
+        ",CE,24000,2025-01-02,98," +
+        (j === 6 ? 112 : j === 5 ? 100 : 99) +
+        ",97," +
+        (j === 5 ? 100 : 98),
+    ]).flat(),
+  ].join("\n");
+  await ui.eval(`(()=>{
+ const size=document.querySelector('.ix input[placeholder="Required"]');
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(size,"75");
+ size.dispatchEvent(new Event("input",{bubbles:true}));
+ const file=document.querySelector(".ix input[type=file]");
+ const transfer=new DataTransfer();
+ transfer.items.add(new File([${JSON.stringify(csv)}],"fixture.csv"));
+ file.files=transfer.files;
+ file.dispatchEvent(new Event("change",{bubbles:true}));
+ })()`);
+  await waitFor(
+    () =>
+      ui.eval(
+        `[...document.querySelectorAll('.ix button')].some(b=>b.textContent==="Run backtest"&&!b.disabled)`,
+      ),
+    "ready",
+  );
+  await ui.eval(
+    `[...document.querySelectorAll('.ix button')].find(b=>b.textContent==="Run backtest").click()`,
+  );
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelector(".ix section tbody")?.textContent.includes("975")`,
+      ),
+    "premium result",
+  );
+  console.log("Premium toolbar, CSV worker and two-lot result passed.");
+}
+const run = process.argv.includes("--premium-only")
+  ? premiumChecks
+  : process.argv.includes("--indices-only")
+    ? indexChecks
+    : process.argv.includes("--brokers-only") ||
+        process.argv.includes("--overlay-only")
+      ? async () => {
+          const directory = resolve(".tools/desktop");
+          await mkdir(directory, { recursive: true });
+          await brokerChecks(directory);
+        }
+      : main;
 run()
   .catch((error) => {
     console.error(error);

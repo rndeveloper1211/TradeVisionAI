@@ -1,3 +1,4 @@
+import { session } from "./indstocks";
 import type { chartAccess } from "./daily-levels";
 import type { chartWindow } from "./five-minute-patterns";
 
@@ -23,10 +24,18 @@ export async function liveWindow(
         to: now,
       });
       const time = schema.findIndex((f) => f.type === "time");
-      const indices = schema
-        .map((f, i) => (f.sourceType === "series" ? i : -1))
-        .filter((i) => i >= 0)
-        .slice(0, 4);
+      const named = ["open", "high", "low", "close"].map((name) =>
+        schema.findIndex(
+          (f) =>
+            f.sourceType === "series" && f.plotTitle?.toLowerCase() === name,
+        ),
+      );
+      const indices = !named.includes(-1)
+        ? named
+        : schema
+            .map((f, i) => (f.sourceType === "series" ? i : -1))
+            .filter((i) => i >= 0)
+            .slice(0, 4);
       for (const row of data) {
         const t = row[time]!;
         if (t > last && t + step <= now) {
@@ -60,7 +69,7 @@ export function liveKeys(
     throw Error("Invalid live chart response.");
   const step = Number(resolution) * 60;
   const day = Math.floor((now + 19800) / 86400);
-  const open = day * 86400 + 13500;
+  const { open, weekend } = session(now);
   // Allow the feed a short settlement delay. Historical views do not tick.
   const elapsed = Math.max(0, Math.min(22500, now - open - 2));
   const today = to >= open && from < open + 22500;
@@ -72,11 +81,24 @@ export function liveKeys(
   ];
   const tick = (seconds: number) => (today ? Math.floor(elapsed / seconds) : 0);
   const closeKey = JSON.stringify([...viewport, tick(step), last, ...prices]);
+  const [o, h, l, c] = prices;
+  const candle =
+    last >= open &&
+    last + step <= now &&
+    last + step <= open + 22500 &&
+    prices.length === 4 &&
+    h! >= Math.max(o!, c!) &&
+    l! <= Math.min(o!, c!)
+      ? { time: last + step, open: o!, high: h!, low: l!, close: c! }
+      : undefined;
   return {
+    symbol,
+    resolution,
+    candle,
     feed:
       to < open
         ? "History"
-        : now < open || now >= open + 22500
+        : weekend || now < open || now >= open + 22500
           ? "Closed"
           : last >= open && last + step <= now && now - last - step < step
             ? "LIVE"

@@ -1,3 +1,5 @@
+import { premiumFeed, type PremiumBar } from "../premium";
+import { indexCommand, type Snapshot } from "../indices";
 import { z } from "zod";
 import type { CaptureStatus } from "../types/capture";
 import type { WindowInsets } from "../utils/geometry";
@@ -19,6 +21,8 @@ export const rectSchema = z
 export type Rect = z.infer<typeof rectSchema>;
 const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
+  ...indexCommand.options,
+  premiumFeed,
   z
     .object({
       type: z.enum([
@@ -65,6 +69,19 @@ export const commandSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({ type: z.literal("new"), url: z.string().max(4096).optional() })
+    .strict(),
+  z
+    .object({
+      type: z.literal("indCandles"),
+      code: z.string().regex(/^(NSE|BSE)_\d{1,12}$/),
+      minutes: z.union([
+        z.literal(1),
+        z.literal(3),
+        z.literal(5),
+        z.literal(15),
+      ]),
+      token: z.string().regex(/^[!-~]{1,8192}$/),
+    })
     .strict(),
   z.object({ type: z.enum(["switch", "close"]), id }).strict(),
   z.object({ type: z.literal("navigate"), url: z.string().max(4096) }).strict(),
@@ -149,6 +166,7 @@ export type FiveMinuteStatus =
   | { state: "failed"; error: string }
   | { state: "complete"; detail: string; filename: string };
 export type State = {
+  offlineBrokerTest?: boolean;
   tabs: Tab[];
   active: string | null;
   workspace: WorkspacePreferences;
@@ -178,11 +196,22 @@ export type Frame = {
   width: number;
   height: number;
 };
+export type CandleFeed = {
+  feed: string;
+  bars: (ChartOhlc & { time: number })[];
+  stop?: boolean;
+};
 export type Result =
   | {
       ok: true;
       state?: State;
+      indFeed?: CandleFeed;
+      indices?: Snapshot;
+      premium?: PremiumBar[];
       liveKeys?: {
+        candle?: CandleFeed["bars"][number];
+        symbol?: string;
+        resolution?: string;
         feed: string;
         bigbar: string;
         sweep: string;

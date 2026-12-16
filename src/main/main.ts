@@ -1,3 +1,6 @@
+import { IndexScanner } from "./indices/scanner";
+import { configSchema, defaults as indexDefaults } from "../shared/indices";
+import { indCandles } from "./browser/indstocks";
 import {
   app,
   BrowserWindow,
@@ -53,7 +56,7 @@ import {
   type State,
   type Frame,
 } from "../shared/schemas/ipc";
-import { fixture, fixtureDetail } from "../shared/constants/catalog";
+import { brokers, fixture, fixtureDetail } from "../shared/constants/catalog";
 import { safeURL } from "./security/navigation";
 
 app.disableHardwareAcceleration();
@@ -69,9 +72,10 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-const testProfile = !app.isPackaged
-  ? process.env.TV_DESKTOP_TEST_PROFILE
-  : undefined;
+const testProfile =
+  !app.isPackaged && process.argv.includes("--tradevision-desktop-test")
+    ? process.env.TV_DESKTOP_TEST_PROFILE
+    : undefined;
 if (testProfile) app.setPath("userData", resolve(testProfile));
 const renderer = "tradevision-app://desktop/index.html";
 const selector = "tradevision-app://desktop/selection.html";
@@ -301,6 +305,7 @@ async function run() {
   const state = (): State => ({
     tabs: [...browser.tabs.items.values()].map((x) => x.tab),
     active: browser.tabs.active,
+    offlineBrokerTest: fixtureBrokerSession,
     workspace: layout.workspace,
     window: {
       fullscreen: win.isFullScreen(),
@@ -314,8 +319,7 @@ async function run() {
     captureStatus: capture.status,
     dailyLevels:
       dailyLevels?.tab === browser.tabs.active &&
-      browser.current?.tab.url ===
-        "https://www.angelone.in/trade/tradeone/chart"
+      browser.current?.tab.url === brokers["Angel One"]
         ? dailyLevels?.status
         : undefined,
     orb: plots.orb?.tab === browser.tabs.active ? plots.orb?.status : undefined,
@@ -473,10 +477,52 @@ async function run() {
     ...more,
   });
   let saving = false;
+  const indexStore = new JsonStore(
+    join(app.getPath("userData"), "indices.json"),
+    configSchema,
+    indexDefaults,
+  );
+  const indexScanner = new IndexScanner(
+    await indexStore.load(),
+    (signal) => {
+      const prefs = indexScanner.config.byIndex[signal.index];
+      if (prefs.sound) send("tradevision:tone", "bright");
+      if (prefs.desktop && Notification.isSupported())
+        new Notification({
+          title: "TradeVision AI | " + signal.index,
+          body:
+            signal.strategy +
+            " | " +
+            signal.direction +
+            " | " +
+            signal.minutes +
+            "m close",
+          silent: true,
+        }).show();
+    },
+    (config) => indexStore.save(config),
+  );
+  const indexTimer = setInterval(
+    () => void indexScanner.tick().catch(report),
+    1000,
+  );
+  win.once("closed", () => {
+    clearInterval(indexTimer);
+    indexScanner.dispose();
+  });
   let plotting = false;
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "premiumFeed":
+        return { ok: true, premium: await indexScanner.premium(command) };
+      case "indexSettings":
+      case "indexConnect":
+      case "indexAction":
+      case "indexImport":
+        return { ok: true, indices: await indexScanner.command(command) };
+      case "indCandles":
+        return { ok: true, indFeed: await indCandles(command) };
       case "chartWindow": {
         if (plotting || win.isMinimized() || !win.isVisible()) return ok();
         const live = await capture.verify();
@@ -935,7 +981,26 @@ async function run() {
     win.show();
   });
   await win.loadURL(renderer);
-  browser.open(settings.browser.home || undefined, settings.browser.zoom);
+  const openAngel = !testProfile && process.argv.includes("--angel-one");
+  browser.open(
+    openAngel ? brokers["Angel One"] : settings.browser.home || undefined,
+    settings.browser.zoom,
+  );
+  if (openAngel) {
+    const page = browser.current?.adapter.view.webContents;
+    page?.on("did-finish-load", () => {
+      const url = new URL(page.getURL());
+      if (url.hostname === "www.angelone.in")
+        console.info(
+          url.pathname === "/trade/tradeone/chart"
+            ? "TradeOne chart page loaded"
+            : "Angel One page loaded",
+        );
+    });
+    page?.on("did-fail-load", (_event, code, _desc, _url, main) => {
+      if (main && code !== -3) console.error("TradeOne load error", code);
+    });
+  }
   if (settings.scanner.storage.enabled)
     void enqueue(() => history.prune()).catch(report);
 }

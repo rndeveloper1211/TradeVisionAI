@@ -15,9 +15,10 @@ export const strategies = [
   "Automatic strategy discovery",
 ] as const;
 export const brokers = {
+  INDmoney: "https://www.indmoney.com/",
   Groww: "https://groww.in/",
   Dhan: "https://dhan.co/",
-  "Angel One": "https://www.angelone.in/",
+  "Angel One": "https://www.angelone.in/trade/tradeone/chart",
   Zerodha: "https://kite.zerodha.com/",
   Upstox: "https://upstox.com/",
   TradingView: "https://www.tradingview.com/chart/",

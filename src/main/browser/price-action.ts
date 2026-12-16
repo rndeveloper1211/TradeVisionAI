@@ -1,11 +1,16 @@
-import type { Bar } from "./five-minute-patterns";
+﻿import type { Bar } from "./five-minute-patterns";
 
 export type PriceMode = "bigbar" | "sweep";
 export const priceNames = { bigbar: "Big Bar", sweep: "Liquidity Sweep" };
 
 // Both rules use the ten bars BEFORE the setup. Confirmation must be the
 // next contiguous close. The plotted time is the confirmation candle.
-function direction(mode: PriceMode, prior: Bar[], setup: Bar, next: Bar) {
+export function direction(
+  mode: PriceMode,
+  prior: Bar[],
+  setup: Bar,
+  next: Bar,
+) {
   const high = Math.max(...prior.map((b) => b.high));
   const low = Math.min(...prior.map((b) => b.low));
   const range = setup.high - setup.low;

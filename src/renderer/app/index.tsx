@@ -30,9 +30,12 @@ import { Workspace, ist, modes } from "../features/browser/Workspace";
 import { Analysis } from "../features/analysis/Analysis";
 import { Settings, Strategies } from "../features/settings/Settings";
 import "../styles/app.css";
+import { PremiumPanel } from "../features/premium/PremiumPanel";
+import { IndexDashboard } from "../features/indices/IndexDashboard";
 const nav = [
   ["Dashboard", LayoutDashboard],
   ["Trading Browser", Globe2],
+  ["Index Scanner", CandlestickChart],
   ["Chart Scanner", ScanLine],
   ["AI Analysis", BrainCircuit],
   ["Strategies", Workflow],
@@ -252,6 +255,15 @@ function App() {
             frame={frame}
             send={send}
             settings={() => go("Chart Scanner")}
+            premium={() => go("Backtesting")}
+          />
+        ) : page === "Backtesting" ? (
+          <PremiumPanel send={send} scanner={() => go("Index Scanner")} />
+        ) : page === "Index Scanner" ? (
+          <IndexDashboard
+            browser={() => go("Trading Browser")}
+            send={send}
+            now={Math.floor(clock / 1000)}
           />
         ) : page === "Settings" || page === "Chart Scanner" ? (
           <Settings

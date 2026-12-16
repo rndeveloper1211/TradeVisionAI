@@ -897,7 +897,7 @@ dd {
     padding-inline: 0;
   }
 }
-@container browser (max-width: 550px) {
+@container browser (max-width: 760px) {
   .broker-secondary {
     display: none;
   }
@@ -905,10 +905,12 @@ dd {
     display: initial;
   }
 }
-@container browser (max-width: 340px) {
+@container browser (max-width: 500px) {
   .broker-primary {
     display: none;
   }
+}
+@container browser (max-width: 340px) {
   .address {
     flex-wrap: wrap;
   }
@@ -928,4 +930,27 @@ dd {
   .brand {
     margin-bottom: 6px;
   }
+}
+.ind-watch,
+.ind-watch form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.ind-watch {
+  padding: 5px;
+  overflow-x: auto;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--tv-border);
+  flex-shrink: 0;
+}
+.ind-watch input {
+  width: 145px;
+}
+.closed-bar {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  border-left: 1px solid var(--tv-border);
 }
