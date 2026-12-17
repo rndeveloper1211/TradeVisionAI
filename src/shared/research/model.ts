@@ -1,6 +1,7 @@
 import type { Candle } from "../chart-strategies";
 import type { Point } from "./indicators";
 import type { Settings } from "./config";
+import type { BreakoutAttempt } from "../market-intelligence/types";
 export type Side = 1 | -1;
 export const sides: Side[] = [1, -1];
 export const extreme = (b: Candle, d: Side) => (d === 1 ? b.high : b.low);
@@ -18,6 +19,7 @@ export type Zone = {
   side?: Side;
 };
 export type Setup = {
+  breakout?: BreakoutAttempt;
   side: Side;
   detected: number;
   stop: number;
@@ -37,6 +39,8 @@ export type Context = {
   prior?: Level & { close: number };
   highs: number[];
   lows: number[];
+  highKnown?: ReadonlyMap<number, number>;
+  lowKnown?: ReadonlyMap<number, number>;
   lower: Candle[];
   higher?: Candle;
   zones: Zone[];

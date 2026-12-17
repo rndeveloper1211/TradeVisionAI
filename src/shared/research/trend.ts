@@ -11,12 +11,13 @@ import {
 } from "./model";
 export const momentum: Module = {
   name: "Intraday Momentum Breakout",
-  version: "1.0.0",
+  version: "1.1.0",
   create: () => (c) => {
     const { b, p, history, now } = c;
     if (!Number.isFinite(b.ms) || history.length < p.rangeLookback)
       return "EMA or range warming up";
     if (
+      range(b) <= 0 ||
       body(b) < p.momentumBody ||
       range(b) < p.momentumMin * b.atr ||
       range(b) > p.momentumMax * b.atr
@@ -36,7 +37,7 @@ export const momentum: Module = {
 };
 export const big: Module = {
   name: "Big Bar + EMA 9/15",
-  version: "1.0.0",
+  version: "1.1.0",
   create() {
     let pending: { bar: Point; d: Side; stop: number }[] = [];
     return (c) => {
@@ -45,7 +46,8 @@ export const big: Module = {
       pending = pending.filter(
         ({ bar, d }) =>
           b.time - bar.time <= p.bigWait * step &&
-          !beyond(opposite(bar, d), opposite(b, d), d),
+          !beyond(opposite(bar, d), opposite(b, d), d) &&
+          beyond(b.fast, b.slow, d),
       );
       for (const { bar, d, stop } of pending) {
         const edge = extreme(bar, d);

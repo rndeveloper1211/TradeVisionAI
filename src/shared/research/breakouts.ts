@@ -11,7 +11,7 @@ import {
 function breakout(previous: boolean): Module {
   return {
     name: previous ? "PDH/PDL Breakout + Retest" : "15 Minute ORB + Retest",
-    version: "1.0.0",
+    version: "1.1.0",
     create() {
       let wait:
         | { d: Side; level: number; at: number; retest?: number; gap: boolean }
@@ -40,7 +40,11 @@ function breakout(previous: boolean): Module {
             return {
               side: d,
               detected: at,
-              stop: buffer(c, d, retest),
+              stop: buffer(
+                c,
+                d,
+                d === 1 ? Math.min(retest, b.low) : Math.max(retest, b.high),
+              ),
               note: gap ? "Gap retest" : "Retest",
             };
           } else if (touch(b, level, b.atr * p.retestTolerance)) {
@@ -72,7 +76,7 @@ function breakout(previous: boolean): Module {
             d,
             level,
             at: now,
-            gap: !!previous && !today.length && beyond(b.open, level, d),
+            gap: !!previous && beyond(today[0]?.open ?? b.open, level, d),
           };
         }
       };
@@ -83,7 +87,7 @@ export const orb = breakout(false),
   daily = breakout(true);
 export const compression: Module = {
   name: "Volatility Compression Breakout",
-  version: "1.0.0",
+  version: "1.1.0",
   create() {
     let box:
       | { high: number; low: number; from: number; to: number; count: number }
@@ -101,6 +105,12 @@ export const compression: Module = {
           return {
             side: d,
             detected: old.from + step * p.compressionBars,
+            breakout: {
+              kind: "CONTINUATION",
+              breakoutCloseSec: now,
+              requireRetest: false,
+              level: { price: d === 1 ? old.high : old.low, knownSec: old.to },
+            },
             stop: p.compressionStopATR
               ? b.close - d * b.atr * p.compressionStopATR
               : d === 1

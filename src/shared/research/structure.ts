@@ -10,19 +10,28 @@ import {
   type Module,
   type Side,
 } from "./model";
+import { dayOpen } from "../chart-strategies";
+import type { KnownLevel } from "../market-intelligence/types";
 function structure(fake: boolean): Module {
   return {
     name: fake ? "Opening Range Fake Breakout" : "Liquidity Sweep + CHoCH",
-    version: "1.0.0",
+    version: "1.1.0",
     create() {
       let pending:
-        | { at: number; d: Side; level: number; stop: number; broken?: number }
+        | {
+            at: number;
+            d: Side;
+            level: number;
+            swept: KnownLevel;
+            stop: number;
+            broken?: number;
+          }
         | undefined;
       return (c) => {
         const { p, b, step, now, opening, prior, highs, lows, zones } = c;
         if (fake && !opening) return "Opening range incomplete";
         if (pending) {
-          const { at, d, level, stop, broken } = pending;
+          const { at, d, level, stop, broken, swept } = pending;
           const limit = (fake ? p.fakeWait : p.chochWait) * step;
           if (now - at > limit || beyond(stop, opposite(b, d), d))
             pending = undefined;
@@ -50,6 +59,12 @@ function structure(fake: boolean): Module {
             if (t1 !== undefined && !beyond(t1, b.close, d)) return;
             return {
               detected: at,
+              breakout: {
+                kind: "SWEEP_REVERSAL",
+                level: swept,
+                breakoutCloseSec: at,
+                requireRetest: false,
+              },
               side: d,
               stop: buffer(c, d, stop),
               t1,
@@ -64,6 +79,8 @@ function structure(fake: boolean): Module {
           }
         }
         if (pending) return;
+        if (fake && opening && b.high > opening.high && b.low < opening.low)
+          return "Ambiguous two-sided ORB sweep";
         if (!fake && (highs.length < 2 || lows.length < 2))
           return "Confirmed swing structure required";
         for (const d of sides) {
@@ -108,7 +125,20 @@ function structure(fake: boolean): Module {
             to: b.time,
             side: d,
           });
-          pending = { at: now, d, level, stop };
+          const open = dayOpen(b.time);
+          const knownSec =
+            opening && (d === 1 ? opening.low : opening.high) === swept
+              ? open + p.openingMinutes * 60
+              : prior && (d === 1 ? prior.low : prior.high) === swept
+                ? open
+                : ((d === 1 ? c.lowKnown : c.highKnown)?.get(swept) ?? b.time);
+          pending = {
+            at: now,
+            d,
+            level,
+            stop,
+            swept: { price: swept, knownSec },
+          };
           break;
         }
       };

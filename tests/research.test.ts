@@ -86,7 +86,7 @@ describe("Research engine", () => {
       expect(one.signals).toEqual(
         full.signals.filter((s) => s.strategy === m.name),
       );
-      expect(one.status[0]!.version).toBe("1.0.0");
+      expect(one.status[0]!.version).toBe("1.1.0");
     }
   });
   it("confirms only after a distinct retest and fills at the next open without repaint", () => {

@@ -1,5 +1,6 @@
 import { high, low, body } from "../research/indicators";
 import { parameters, type Settings } from "../research/config";
+import { evaluate } from "../research/engine";
 import { analyzeBreakout, clamp01, type BreakoutAssessment } from "./breakout";
 import { volumeRatio } from "./indicators";
 import { frameAt, type MarketData } from "./timeframes";
@@ -385,6 +386,52 @@ export function deriveResearchBreakout(
 
 /** Explicit evidence must belong to the specific strategy's detection or
  * confirmation candle. A nearby earlier breakout is not interchangeable. */
+// Reconstruct stateful levels from the originating prefix, never from the
+// refreshed entry, stop or a later compression box.
+function matchesResearchOrigin(
+  s: CandidateSignal,
+  e: BreakoutAttempt,
+  data: MarketData,
+  p: Settings,
+) {
+  if (
+    ![
+      "Volatility Compression Breakout",
+      "Liquidity Sweep + CHoCH",
+      "Opening Range Fake Breakout",
+    ].includes(s.strategy)
+  )
+    return true;
+  const bars = frameAt(data, p.primary)?.bars.filter(
+    (b) => b.time + p.primary * 60 <= s.confirmed,
+  );
+  if (!bars?.length) return false;
+  const origin = evaluate(
+    bars,
+    s.confirmed,
+    p,
+    [s.strategy],
+    p.primary,
+  ).signals.find(
+    (x) =>
+      x.confirmed === s.confirmed &&
+      x.detected === s.detected &&
+      x.side === s.side &&
+      x.version === s.version,
+  );
+  const verified = origin?.breakout;
+  return (
+    !!verified &&
+    verified.kind === e.kind &&
+    verified.breakoutCloseSec === e.breakoutCloseSec &&
+    verified.level.knownSec === e.level.knownSec &&
+    Math.abs(verified.level.price - e.level.price) <= 1e-7 &&
+    verified.requireRetest === e.requireRetest &&
+    origin!.entry === s.entry &&
+    origin!.stop === s.stop &&
+    origin!.target === s.target
+  );
+}
 function breakoutMatchesSignal(
   signal: CandidateSignal,
   originalConfirmed: number,
@@ -687,7 +734,19 @@ export function selectStrategies(
         reasons.push("VERIFIED_BREAKOUT_CONTEXT_REQUIRED");
       if (evidence) {
         if (
-          !breakoutMatchesSignal(signal, originalConfirmed, evidence, derived)
+          !breakoutMatchesSignal(
+            signal,
+            originalConfirmed,
+            evidence,
+            derived,
+          ) ||
+          (input.researchSettings &&
+            !matchesResearchOrigin(
+              origin,
+              evidence,
+              data,
+              input.researchSettings,
+            ))
         )
           reasons.push("BREAKOUT_EVIDENCE_MISMATCH");
         else {

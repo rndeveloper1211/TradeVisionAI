@@ -26,6 +26,7 @@ export const modules = [
   reversion,
 ];
 export type Signal = Setup & {
+  audit?: ReadOnlyAudit;
   strategy: string;
   version: string;
   confirmed: number;
@@ -33,6 +34,20 @@ export type Signal = Setup & {
   target: number;
   execution?: { time: number; price: number };
 };
+type ReadOnlyAudit = Readonly<{
+  primaryMinutes: number;
+  priorAtr: number;
+  rewardRisk: number;
+  eligibleOpenSec: number;
+  expirySec: number;
+  sourceInstrument?: string;
+  higherCloseSec?: number;
+  lowerCloseSec?: number;
+}>;
+export type ResearchSource = Readonly<{
+  instrumentId: string;
+  reliableVolumeInstrumentId?: string;
+}>;
 export type Status = {
   strategy: string;
   version: string;
@@ -40,6 +55,8 @@ export type Status = {
   signal?: Signal;
 };
 export type Run = {
+  settingsKey?: string;
+  instrumentId?: string;
   signals: Signal[];
   status: Status[];
   zones: Zone[];
@@ -58,6 +75,7 @@ export function evaluate(
   selected = modules.map((m) => m.name),
   base = 1,
   minuteInput?: Candle[],
+  source?: ResearchSource,
 ): Run {
   const p = parameters.parse(settings),
     step = p.primary * 60;
@@ -67,10 +85,22 @@ export function evaluate(
     p.primary % base
   )
     throw Error("Invalid source clock or timeframe.");
-  const rows = validateBars(input, asOf, base * 60);
+  // A historical caller can supply a longer tape. Do not even inspect OHLC
+  // on a developing or future candle when evaluating a closed prefix.
+  const prefix = (tape: Candle[], duration: number) =>
+    validateBars(
+      tape.filter(
+        (b) => !Number.isSafeInteger(b.time) || b.time + duration <= asOf,
+      ),
+      asOf,
+      duration,
+    );
+  const rows = prefix(input, base * 60);
+  const volumeVerified =
+    !!source?.instrumentId.trim() &&
+    source.instrumentId === source.reliableVolumeInstrumentId;
   const bars = aggregate(rows, p.primary, base);
-  const minutesFeed =
-    base === 1 ? rows : validateBars(minuteInput ?? [], asOf, 60);
+  const minutesFeed = base === 1 ? rows : prefix(minuteInput ?? [], 60);
   const lower = aggregate(minutesFeed, p.confirmation),
     higher = aggregate(bars, p.higher, p.primary);
   const minuteCheck = new Map(
@@ -89,6 +119,8 @@ export function evaluate(
     continuous = false,
     prior: Context["prior"],
     opening: Context["opening"];
+  const highKnown = new Map<number, number>(),
+    lowKnown = new Map<number, number>();
   let highs: number[] = [],
     lows: number[] = [],
     li = 0,
@@ -110,6 +142,8 @@ export function evaluate(
         calc = indicators(p);
         highs = [];
         lows = [];
+        highKnown.clear();
+        lowKnown.clear();
       }
       continuous = row.time === session;
       lowerOK = true;
@@ -119,7 +153,7 @@ export function evaluate(
       opening = undefined;
       runners = enabled.map((m) => m.create());
     } else if (prev && row.time !== prev.time + step) continuous = false;
-    const b = calc(row),
+    const b = calc(volumeVerified ? row : { ...row, volume: undefined }),
       now = b.time + step;
     if (today.length * step === p.openingMinutes * 60 && continuous)
       opening = { high: high(today), low: low(today) };
@@ -128,8 +162,15 @@ export function evaluate(
     if (window.length === 2 * p.pivot + 1) {
       const pivot = window[p.pivot]!,
         others = window.filter((v) => v !== pivot);
-      if (pivot.high > high(others)) highs.push(pivot.high);
-      if (pivot.low < low(others)) lows.push(pivot.low);
+      const known = window.at(-1)!.time + step;
+      if (pivot.high > high(others)) {
+        highs.push(pivot.high);
+        highKnown.set(pivot.high, known);
+      }
+      if (pivot.low < low(others)) {
+        lows.push(pivot.low);
+        lowKnown.set(pivot.low, known);
+      }
     }
     while (hi < higher.length && higher[hi]!.time + p.higher * 60 <= now) hi++;
     while (li < lower.length && lower[li]!.time + p.confirmation * 60 <= now)
@@ -151,6 +192,8 @@ export function evaluate(
       prior,
       highs,
       lows,
+      highKnown,
+      lowKnown,
       zones,
       higher:
         h && h.time >= open && now - h.time < 2 * p.higher * 60 ? h : undefined,
@@ -173,6 +216,7 @@ export function evaluate(
             risk = side * (b.close - stop);
           const target = setup.target ?? b.close + side * risk * p.targetR;
           if (
+            [risk, target, stop].every(Number.isFinite) &&
             risk > 0 &&
             target > 0 &&
             stop > 0 &&
@@ -185,10 +229,27 @@ export function evaluate(
               confirmed: now,
               entry: b.close,
               target,
+              audit: {
+                primaryMinutes: p.primary,
+                priorAtr: b.atr,
+                rewardRisk: (side * (target - b.close)) / risk,
+                eligibleOpenSec: now,
+                expirySec: Math.min(now + base * 60, open + 22500),
+                sourceInstrument: source?.instrumentId,
+                ...(strategy === smc.name &&
+                context.higher &&
+                context.lower.length
+                  ? {
+                      higherCloseSec: context.higher.time + p.higher * 60,
+                      lowerCloseSec:
+                        context.lower.at(-1)!.time + p.confirmation * 60,
+                    }
+                  : {}),
+              },
             };
             signals.push(result.signal);
             result.reason = "Confirmed reference";
-          }
+          } else result.reason = "Invalid stop or insufficient reward/risk";
         }
       }
       return result;
@@ -232,6 +293,14 @@ export function evaluate(
       },
     );
   }
-  return { signals, status, zones, today, bars };
+  return {
+    signals,
+    status,
+    zones,
+    today,
+    bars,
+    settingsKey: JSON.stringify(p),
+    instrumentId: source?.instrumentId,
+  };
 }
 const openForFill = (t: number) => dayOpen(t - 1);

@@ -5,7 +5,7 @@ import {
   fromResearchSignal,
   type IntelligenceState,
 } from "../market-intelligence";
-import type { Settings } from "./config";
+import { parameters, type Settings } from "./config";
 import type { Report } from "./request";
 import { aggregate } from "./indicators";
 
@@ -17,6 +17,13 @@ export class ResearchStream {
   review(report: Report, p: Settings, replay?: Candle[]) {
     const { run, index, asOf } = report;
     if (!run || report.issue) return;
+    if (run.instrumentId !== undefined && run.instrumentId !== index)
+      throw Error("Research instrument mismatch");
+    if (
+      run.settingsKey !== undefined &&
+      run.settingsKey !== JSON.stringify(parameters.parse(p))
+    )
+      throw Error("Research settings mismatch");
     const minutes = replay ?? report.minutes;
     const baseMinutes = minutes ? 1 : p.primary;
     const candles = minutes ?? run.bars;

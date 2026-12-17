@@ -64,7 +64,7 @@ export function fromResearchSignal(
   signal: Signal,
   instrumentId: string,
   timeframeMinutes: number,
-  breakout?: BreakoutAttempt,
+  breakout: BreakoutAttempt | undefined = signal.breakout,
 ): CandidateSignal {
   return {
     strategy: signal.strategy,

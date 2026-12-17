@@ -203,6 +203,7 @@ export async function research(
         selected,
         angel ? p.primary : 1,
         angel?.minutes,
+        { instrumentId: index },
       );
       report.minutes = minutes ?? angel?.minutes;
     } catch (error) {

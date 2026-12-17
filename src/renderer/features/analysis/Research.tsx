@@ -119,6 +119,8 @@ function Result({
                   " · " +
                   clock(ref.confirmed)
                 : s.reason === "No Valid Setup" ||
+                    s.reason.startsWith("Invalid stop") ||
+                    s.reason.startsWith("Ambiguous") ||
                     s.reason.startsWith("Outside")
                   ? s.reason
                   : "Insufficient Data · " + s.reason}
@@ -127,6 +129,17 @@ function Result({
               <p>
                 Reference {ref.entry} · Stop {ref.stop.toFixed(2)} · Target{" "}
                 {ref.target.toFixed(2)}
+                {ref.audit &&
+                  " · " +
+                    ref.audit.rewardRisk.toFixed(2) +
+                    "R · Prior ATR " +
+                    ref.audit.priorAtr.toFixed(2)}
+                {ref.breakout &&
+                  " · Level " +
+                    ref.breakout.level.price.toFixed(2) +
+                    " known " +
+                    clock(ref.breakout.level.knownSec) +
+                    " IST"}
               </p>
             )}
             {replay && (
@@ -309,7 +322,15 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
       if (replay) {
         const n = Math.max(1, Math.min(next, rows.length)),
           asOf = rows[n - 1]!.time + 60;
-        const run = evaluate(rows.slice(0, n), asOf, settings, selected);
+        const run = evaluate(
+          rows.slice(0, n),
+          asOf,
+          settings,
+          selected,
+          1,
+          undefined,
+          { instrumentId: wanted[0]! },
+        );
         position.current = n;
         seek(n);
         show([review({ index: wanted[0]!, run, asOf }, rows.slice(0, n))]);

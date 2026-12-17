@@ -13,7 +13,7 @@ import {
 import { body, range } from "./indicators";
 export const smc: Module = {
   name: "SMC FVG + Order Block",
-  version: "1.0.0",
+  version: "1.1.0",
   create() {
     type Active = {
       zone: Zone;
@@ -74,6 +74,8 @@ export const smc: Module = {
         const last = lower.at(-1)!;
         if (
           last.time < item.retest ||
+          last.time + p.confirmation * 60 > now ||
+          higher.time + p.higher * 60 > now ||
           !aligned(last, d) ||
           !beyond(last.close, d === 1 ? zone.high : zone.low, d)
         )
