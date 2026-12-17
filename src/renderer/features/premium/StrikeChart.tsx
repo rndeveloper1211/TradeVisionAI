@@ -1,13 +1,16 @@
 import type { Bar } from "../../../shared/indices";
 import type { Overlay } from "../../../shared/chain";
+import { sessionEma } from "../../../shared/premium";
 export const stamp = (time: number) =>
   new Date((time + 19800) * 1000).toISOString().slice(5, 16).replace("T", " ");
 export function StrikeChart({
   bars,
   overlay,
+  indexName,
 }: {
   bars: Bar[];
   overlay?: Overlay;
+  indexName?: string;
 }) {
   if (!bars.length) return null;
   const trade = overlay?.trade;
@@ -26,6 +29,13 @@ export function StrikeChart({
   const y = (v: number) => 22 + (168 * (hi - v)) / (hi - lo || 1);
   const step = 830 / Math.max(25, bars.length);
   const latest = bars.at(-1)!;
+  const averages = indexName
+    ? ([9, 15] as const).map((period) => ({
+        period,
+        color: period === 9 ? "#2563eb" : "#f97316",
+        points: sessionEma(bars, period),
+      }))
+    : [];
   const linked =
     overlay && bars.some((b) => b.time + 60 === overlay.signalTime);
   const annotations = levels
@@ -38,7 +48,11 @@ export function StrikeChart({
         viewBox="0 0 1000 220"
         width="100%"
         role="img"
-        aria-label="One-minute option premium candles and paper algo markings"
+        aria-label={
+          indexName
+            ? indexName + " five-minute candles with EMA 9 and EMA 15"
+            : "One-minute option premium candles and paper algo markings"
+        }
       >
         {[hi, (hi + lo) / 2, lo].map((v, i) => (
           <g key={i}>
@@ -60,7 +74,7 @@ export function StrikeChart({
             b.close >= b.open ? "var(--tv-bullish)" : "var(--tv-bearish)";
           const signal = overlay?.signalTime === b.time + 60;
           const entry = trade?.entryTime === b.time;
-          const exit = trade?.exitTime === b.time + 60;
+          const exit = trade?.exitTime === b.time + (trade?.exitAtOpen ? 0 : 60);
           return (
             <g key={b.time}>
               <title>
@@ -115,6 +129,29 @@ export function StrikeChart({
             </g>
           );
         })}
+        {averages.map(
+          ({ period, color, points }) =>
+            points.length > 0 && (
+              <g key={period} pointerEvents="none">
+                <polyline
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  points={points
+                    .map((v, i) =>
+                      [887 - step * (points.length - i - 0.5), y(v)].join(","),
+                    )
+                    .join(" ")}
+                />
+                <circle
+                  cx={887 - step / 2}
+                  cy={y(points.at(-1)!)}
+                  r={3}
+                  fill={color}
+                />
+              </g>
+            ),
+        )}
         {annotations.map(([name, v, token], i) => {
           const at = y(v!),
             color = "var(--tv-" + token + ")";
@@ -147,7 +184,16 @@ export function StrikeChart({
         </text>
       </svg>
       <div className="ix-line">
-        <span>1m · Last close ₹{latest.close.toFixed(2)}</span>
+        <span>
+          {indexName ? indexName + " · 5m · Last close " : "1m · Last close ₹"}
+          {latest.close.toFixed(2)}
+        </span>
+        {averages.map(({ period, color, points }) => (
+          <span key={period}>
+            <b style={{ color }}>━</b> EMA {period} ·{" "}
+            {points.at(-1)?.toFixed(2) ?? bars.length + "/" + period + " bars"}
+          </span>
+        ))}
         {overlay && (
           <b>
             {overlay.side} signal {stamp(overlay.signalTime)} IST{" "}

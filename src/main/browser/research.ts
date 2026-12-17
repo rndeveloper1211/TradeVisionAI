@@ -1,0 +1,226 @@
+import { readAngel } from "./angel-series";
+import { chartAccess } from "./daily-levels";
+import { syncLayer, type Mark } from "./five-minute-patterns";
+import type { Capture } from "../capture/capture";
+import type { IndexScanner } from "../indices/scanner";
+import {
+  compareBars,
+  dayOpen,
+  type Candle,
+} from "../../shared/chart-strategies";
+import { aggregate } from "../../shared/research/indicators";
+import { evaluate, modules, type Run } from "../../shared/research/engine";
+import type { Request, Report } from "../../shared/research/request";
+
+export function drawings(run: Run, req: Request) {
+  const marks: Mark[] = [];
+  const last = run.today.at(-1);
+  if (!last) return marks;
+  const label = (text: string, time: number, price: number) =>
+    marks.push({ shape: "text", text, points: [{ time, price }] });
+  function line(text: string, from: number, to: number, price: number) {
+    if (to > from)
+      marks.push({
+        shape: "trend_line",
+        text,
+        points: [
+          { time: from, price },
+          { time: to, price },
+        ],
+      });
+    label(text, to, price);
+  }
+  if (req.selected.includes(modules[4]!.name)) {
+    for (const key of ["fast", "slow"] as const) {
+      const points = run.today
+        .filter((v) => Number.isFinite(v[key]))
+        .map((v) => ({ time: v.time, price: v[key] }));
+      if (points.length >= 2)
+        marks.push({
+          shape: "path",
+          text: key === "fast" ? "Fast EMA" : "Slow EMA",
+          points,
+        });
+    }
+  }
+  for (const z of run.zones.slice(-25)) {
+    if (z.name === "ORB" || z.name === "PDH / PDL") {
+      line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high);
+      line(z.name === "ORB" ? "ORB L" : "PDL", z.from, z.to, z.low);
+      continue;
+    }
+    if (z.high === z.low) {
+      line(z.name, z.from, z.to, z.high);
+      continue;
+    }
+    if (z.to > z.from)
+      marks.push({
+        shape: "rectangle",
+        text: z.name,
+        points: [
+          { time: z.from, price: z.low },
+          { time: z.to, price: z.high },
+        ],
+        direction: z.side === -1 ? "bearish" : "bullish",
+      });
+    label(z.name + " " + (z.state ?? ""), z.to, z.high);
+  }
+  const step = req.settings.primary * 60;
+  for (const s of run.signals
+    .filter((v) => v.confirmed > dayOpen(last.time))
+    .slice(-5)) {
+    const t = s.confirmed - step;
+    const outcome = run.today.find(
+      (b) =>
+        b.time >= s.confirmed &&
+        (s.side === 1
+          ? b.low <= s.stop || b.high >= s.target
+          : b.high >= s.stop || b.low <= s.target),
+    );
+    const invalid =
+      outcome &&
+      (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
+    const end = outcome?.time ?? last.time;
+    line(s.strategy + " ref", t, end, s.entry);
+    line("SL", t, end, s.stop);
+    line("Target", t, end, s.target);
+    if (s.t1 !== undefined) line("T1", t, end, s.t1);
+    if (invalid) label("Invalidated", end, s.stop);
+  }
+  return marks;
+}
+// The chart owns the time/price transform. Keep these IDs separate from user drawings.
+async function overlay(
+  capture: Capture,
+  tab: string | undefined,
+  marks: Mark[],
+  symbol?: string,
+  minutes?: number,
+) {
+  const current = await capture.verify();
+  if (current.source !== "angel-one" || current.current.tab.id !== tab)
+    throw Error("Chart tab changed.");
+  const script =
+    "(async (access,sync,marks,symbol,resolution)=>{const {chart}=access();return sync('research',access,marks,symbol??chart.symbol(),resolution??chart.resolution())})";
+  await current.wc.executeJavaScript(
+    script +
+      "(" +
+      chartAccess.toString() +
+      "," +
+      syncLayer.toString() +
+      "," +
+      JSON.stringify(marks) +
+      "," +
+      JSON.stringify(symbol ?? null) +
+      "," +
+      JSON.stringify(minutes ? String(minutes) : null) +
+      ")",
+  );
+}
+export function fresh(bars: Candle[], time: number, step: number) {
+  const start = dayOpen(time),
+    end = start + 22500;
+  const expected =
+    start + Math.floor((Math.min(end, time) - start) / step) * step;
+  return (
+    expected > start &&
+    bars.at(-1)?.time === expected - step &&
+    time < end + step
+  );
+}
+export async function research(
+  req: Request,
+  capture: Capture,
+  scanner: IndexScanner,
+): Promise<Report[]> {
+  const { mode, tab, settings: p, selected } = req;
+  if (req.clear) {
+    if (mode !== "INDmoney") await overlay(capture, tab, []);
+    return [];
+  }
+  if (selected.some((n) => !modules.some((m) => m.name === n)))
+    throw Error("Unknown strategy");
+  const angel =
+    mode === "INDmoney"
+      ? undefined
+      : await readAngel(
+          capture,
+          p.primary,
+          selected.includes(modules[8]!.name),
+        );
+  if (angel && angel.tab !== tab) throw Error("Active chart changed.");
+  const wanted =
+    angel && req.follow ? [angel.index] : [...new Set(req.indices)];
+  const asOf = angel?.asOf ?? Math.floor(Date.now() / 1000) - 2;
+  const remote =
+    mode === "Angel One"
+      ? undefined
+      : await scanner.researchHistory(angel ? [angel.index] : wanted, asOf);
+  const reports: Report[] = [];
+  const step = p.primary * 60;
+  for (const index of wanted) {
+    const report: Report = { index, asOf };
+    reports.push(report);
+    try {
+      if (angel && angel.index !== index)
+        throw Error("No verified active chart for this index");
+      const minutes = remote?.get(index);
+      if (remote && !minutes?.length)
+        throw Error(
+          "No verified history. Check index master ID and connection.",
+        );
+      const bars = angel?.bars ?? aggregate(minutes ?? [], p.primary);
+      if (angel) {
+        report.legend = angel.legend;
+        report.comparison = angel.comparison;
+        report.symbol = angel.symbol;
+        report.developing = angel.developing;
+        report.visible = bars.filter(
+          (b) => b.time >= angel.view.from && b.time <= angel.view.to,
+        ).length;
+        if (!report.visible || angel.view.to < (bars.at(-1)?.time ?? 0))
+          throw Error("Latest bars outside view. Use Latest candles.");
+        if (
+          !angel.comparison?.matched ||
+          angel.comparison.different ||
+          angel.comparison.unmatched
+        )
+          throw Error("Chart export and broker history not reconciled");
+      }
+      if (!fresh(bars, asOf, step))
+        throw Error("Missing or stale session bars");
+      if (mode === "Hybrid") {
+        const other = aggregate(minutes ?? [], p.primary);
+        const match = (report.hybrid = compareBars(bars, other));
+        if (!match.matched || match.different || match.unmatched)
+          throw Error("Hybrid timestamp or OHLC mismatch");
+      }
+      if (Date.now() / 1000 - asOf > 25) throw Error("Snapshot expired");
+      report.run = evaluate(
+        angel ? bars : (minutes ?? []),
+        asOf,
+        p,
+        selected,
+        angel ? p.primary : 1,
+        angel?.minutes,
+      );
+    } catch (error) {
+      report.issue = (error as Error).message;
+    }
+  }
+  if (angel) {
+    const r = reports.find((r) => r.index === angel.index);
+    const marks = r?.run && req.draw ? drawings(r.run, req) : [];
+    try {
+      await overlay(capture, tab, marks, angel.symbol, p.primary);
+      if (r) r.overlay = marks.length + " chart objects";
+    } catch {
+      if (r) {
+        r.overlay = "Drawings unavailable or chart changed";
+        r.issue = "Could not reverify chart";
+        delete r.run;
+      }
+    }
+  }
+  return reports;
+}

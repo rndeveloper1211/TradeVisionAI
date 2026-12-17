@@ -42,6 +42,29 @@ const session = (time: number) => Math.floor((time + 19_800) / 86_400);
 const openingRangeStart = (time: number) =>
   session(time) * 86_400 - 19_800 + 9 * 3600 + 15 * 60;
 
+// Some TradeOne reports include a flat 15:35 IST row outside the session.
+// Keep other anomalies visible to the strict research validator.
+export function withoutSettlement<T extends Bar>(rows: T[]) {
+  return rows.filter(
+    (b) =>
+      !(
+        b.time - openingRangeStart(b.time) === 380 * 60 &&
+        b.open === b.high &&
+        b.high === b.low &&
+        b.low === b.close
+      ),
+  );
+}
+
+export function scalpLineEnd(time: number, step: number, now: number) {
+  const limit = Math.min(
+    time + step * 6,
+    openingRangeStart(time) + 6300 - step,
+    now,
+  );
+  return time + Math.floor((limit - time) / step) * step;
+}
+
 function clean(input: readonly Bar[], now: number, interval: number) {
   const completed = new Map<number, Bar>();
   const conflicting = new Set<number>();
@@ -436,7 +459,7 @@ async function exportCandles(
     bars: bars.filter((b) => b.time >= historyFrom && b.time < to),
   };
 }
-type Mark = {
+export type Mark = {
   shape:
     | "rectangle"
     | "text"
@@ -636,8 +659,8 @@ function emaPaths(
 }
 
 // Runs inside the chart document. Reconcile only this symbol's temporary strategy layer.
-async function syncLayer(
-  layer: "fvg" | PriceMode,
+export async function syncLayer(
+  layer: "fvg" | "research" | PriceMode,
   access: typeof chartAccess,
   marks: Mark[],
   symbol: string,
@@ -653,13 +676,37 @@ async function syncLayer(
       throw Error("Chart changed. Retry chart scan.");
   };
   check();
+  if (layer === "research") {
+    const registry = fvg as typeof fvg & { watch?: number };
+    window.clearInterval(registry.watch);
+    if (marks.length) {
+      registry.watch = window.setInterval(() => {
+        try {
+          check();
+          if (access().symbol === symbol) return;
+        } catch {
+          // A replaced chart frame may already have released its drawings.
+        }
+        window.clearInterval(registry.watch);
+        for (const [id, record] of registry) {
+          if (record.layer !== "research") continue;
+          try {
+            chart.getShapeById(id).setProperties?.({ visible: false });
+          } catch {
+            // A symbol change may detach these IDs until the symbol returns.
+          }
+          record.current = false;
+        }
+      }, 500);
+    }
+  }
   const key = (m: Mark) =>
     JSON.stringify([
       resolution,
       m.shape,
       m.direction,
       m.points,
-      m.shape === "path" ? m.text : undefined,
+      m.shape === "path" || layer === "research" ? m.text : undefined,
     ]);
   const wanted = new Set(marks.map(key));
   const existing = new Set<string>();
@@ -702,13 +749,18 @@ async function syncLayer(
     const { points, shape, direction } = mark;
     const up = direction === "bullish";
     const id =
-      shape === "path"
+      shape === "path" || (shape === "trend_line" && layer === "research")
         ? await chart.createMultipointShape?.(points, {
             shape,
             text: "",
             disableSave: true,
             overrides: {
-              linecolor: mark.text === "EMA 9" ? "#2563eb" : "#f97316",
+              linecolor:
+                mark.text === "EMA 9" || mark.text === "Fast EMA"
+                  ? "#2563eb"
+                  : shape === "trend_line"
+                    ? "#9673cb"
+                    : "#f97316",
               linewidth: 2,
               showLabel: false,
             },
@@ -747,8 +799,22 @@ async function syncLayer(
     if (!id) throw Error("Cannot draw " + layer + " on this chart.");
     fvg.set(id, { layer, resolution, key: k, current: true });
     check();
-    if (!chart.getShapeById(id).getPoints().length)
-      throw Error("Cannot verify " + layer + " drawing.");
+    const actual = chart.getShapeById(id).getPoints();
+    if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
+    if (
+      layer === "research" &&
+      (actual.length !== points.length ||
+        points.some(
+          (point, i) =>
+            point.time !== actual[i]?.time ||
+            !Number.isFinite(actual[i]?.price) ||
+            Math.abs(point.price - actual[i]!.price) > 0.005,
+        ))
+    ) {
+      chart.getShapeById(id).setProperties?.({ visible: false });
+      fvg.get(id)!.key = "misaligned";
+      throw Error("Chart drawing coordinates do not match the reference.");
+    }
   }
 }
 
@@ -853,7 +919,9 @@ export async function scanFiveMinute(
   const { symbol, resolution } = raw;
   const now = Math.floor(Date.now() / 1000);
   const step = Number(resolution) * 60;
-  const bars = clean(raw.bars, now, mode === "orb" ? 300 : step);
+  const bars = withoutSettlement(
+    clean(raw.bars, now, mode === "orb" ? 300 : step),
+  );
   if (!bars.length) throw Error("No completed candles available.");
   const openingRanges = mode === "orb" ? analyzeOpeningRanges(bars, now) : [];
   const days = new Set(bars.map((b) => session(b.time)));
@@ -933,11 +1001,7 @@ export async function scanFiveMinute(
         points: [{ time: time - step, price: entry }],
         text: "TV AI Scalp " + resolution + "m " + side,
       });
-      const end = Math.min(
-        time + step * 6,
-        openingRangeStart(time) + 6300 - step,
-        now,
-      );
+      const end = scalpLineEnd(time, step, now);
       for (const [price, name] of [
         [stop, "SL"],
         [t1, "Target 10"],

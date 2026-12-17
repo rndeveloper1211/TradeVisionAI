@@ -1,0 +1,197 @@
+import { it, expect, vi, afterEach } from "vitest";
+import { runInNewContext } from "node:vm";
+import { research } from "../src/main/browser/research";
+import {
+  scalpLineEnd,
+  withoutSettlement,
+} from "../src/main/browser/five-minute-patterns";
+import type { Capture } from "../src/main/capture/capture";
+import type { IndexScanner } from "../src/main/indices/scanner";
+import { modules } from "../src/shared/research/engine";
+import { defaults } from "../src/shared/research/config";
+import { indices } from "../src/shared/indices";
+import type { Request } from "../src/shared/research/request";
+const start = Date.parse("2025-01-02T09:15:00+05:30") / 1000;
+const time = start + 3600 + 8;
+const candles = Array.from({ length: 60 }, (_, i) => ({
+  time: start + i * 60,
+  open: 100,
+  high: 101,
+  low: 99,
+  close: 100,
+}));
+const bars = candles.filter((_, i) => i % 5 === 0);
+it("excludes only flat 15:35 rows and keeps the final regular bar", () => {
+  const row = {
+    time: start + 380 * 60,
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+  };
+  const last = { ...row, time: start + 370 * 60 },
+    bad = { ...row, low: 99 };
+  expect(withoutSettlement([last, row, bad])).toEqual([last, bad]);
+});
+it("aligns scalp lines with candle boundaries during a developing bar", () => {
+  const at1020 = start + 65 * 60;
+  expect(scalpLineEnd(at1020, 300, at1020 + 244)).toBe(at1020);
+  expect(scalpLineEnd(at1020, 300, at1020 + 301)).toBe(at1020 + 300);
+  expect(scalpLineEnd(at1020, 60, at1020 + 244)).toBe(at1020 + 240);
+});
+const req: Request = {
+  type: "research",
+  mode: "Angel One",
+  follow: false,
+  settings: { ...defaults, atr: 2 },
+  tab: "tab",
+  indices: [...indices],
+  selected: modules.map((m) => m.name),
+  draw: false,
+};
+afterEach(() => vi.restoreAllMocks());
+function fixture(difference = 0) {
+  vi.spyOn(Date, "now").mockReturnValue(time * 1000);
+  type Point = { time: number; price: number };
+  const shapes = new Map<string, Point[]>();
+  let seq = 0;
+  const put = (points: Point[]) => {
+    const id = String(++seq);
+    shapes.set(id, points);
+    return id;
+  };
+  const chart = {
+    symbol: () => "1_99926000",
+    symbolExt: () => ({ description: "NIFTY" }),
+    resolution: () => "5",
+    getVisibleRange: () => ({ from: start, to: time }),
+    chartType: () => 1,
+    createShape: (point: Point) => put([point]),
+    createMultipointShape: put,
+    removeEntity: (id: string) => shapes.delete(id),
+    getAllShapes: () => [...shapes.keys()].map((id) => ({ id })),
+    getShapeById: (id: string) => ({ getPoints: () => shapes.get(id) }),
+    exportData: () => ({
+      schema: [
+        { type: "time" },
+        ...["high", "low", "close", "open"].map((plotTitle) => ({
+          sourceType: "series",
+          plotTitle,
+        })),
+      ],
+      data: bars.map((b) => [b.time, b.high, b.low, b.close, b.open]),
+    }),
+  };
+  const feed = {
+    resolveSymbol: (id: string, ok: (info: string) => void) => ok(id),
+    getBars: (
+      _: string,
+      r: string,
+      q: unknown,
+      ok: (rows: unknown[]) => void,
+    ) =>
+      ok(
+        r === "1"
+          ? candles
+          : bars.map((b) => ({
+              ...b,
+              time: b.time * 1000,
+              high: b.high + difference,
+            })),
+      ),
+  };
+  const frame = {
+    id: "tradingview_1",
+    getBoundingClientRect: () => ({ width: 640 }),
+  };
+  const ctx = {
+    location: {
+      origin: "https://www.angelone.in",
+      pathname: "/trade/tradeone/chart",
+    },
+    document: { querySelectorAll: () => [frame] },
+    window: {
+      setInterval: () => 1,
+      clearInterval,
+      tvWidget: { activeChart: () => chart },
+      tradingview_1: { datafeed: feed },
+    },
+    Date,
+    setTimeout,
+    clearTimeout,
+  };
+  const wc = {
+    executeJavaScript: (code: string) => runInNewContext(code, ctx),
+  };
+  const capture = {
+    verify: async () => ({
+      wc,
+      source: "angel-one",
+      current: { tab: { id: "tab" } },
+      proof: {},
+    }),
+  } as unknown as Capture;
+  const scanner = {
+    researchHistory: async () => new Map(indices.map((i) => [i, candles])),
+  } as unknown as IndexScanner;
+  return { capture, scanner, chart, shapes };
+}
+it("round-trips time and price on the owned layer and removes it without touching other drawings", async () => {
+  const { capture, scanner, shapes } = fixture();
+  shapes.set("user", [{ time: start, price: 120 }]);
+  const q = { ...req, draw: true, follow: true };
+  const [result] = await research(q, capture, scanner);
+  expect(result?.issue).toBeUndefined();
+  expect(shapes.size).toBeGreaterThan(1);
+  const ids = [...shapes.keys()];
+  await research(q, capture, scanner);
+  expect([...shapes.keys()]).toEqual(ids);
+  await research({ ...q, clear: true }, capture, scanner);
+  expect([...shapes.keys()]).toEqual(["user"]);
+});
+it("reads named Angel OHLC in a nonstandard order and restricts six requests to one active chart", async () => {
+  const { capture, scanner } = fixture();
+  const result = await research(req, capture, scanner);
+  expect(result[0]?.run?.bars).toEqual(bars);
+  expect(result[0]?.comparison?.matched).toBe(12);
+  expect(result[0]?.run?.status[8]?.reason).toBe("No Valid Setup");
+  expect(result.slice(1).every((r) => r.issue && !r.run)).toBe(true);
+});
+it("withholds results when the chart and history differ or the resolution changes", async () => {
+  const { capture, scanner, chart } = fixture(0.1);
+  const [result] = await research({ ...req, follow: true }, capture, scanner);
+  expect(result?.comparison?.different).toBe(12);
+  expect(result?.run).toBeUndefined();
+  chart.resolution = () => "1";
+  await expect(research(req, capture, scanner)).rejects.toThrow(/5m/);
+});
+it("compares aggregated hybrid data on identical timestamps and keeps direct requests independent", async () => {
+  const { capture, scanner } = fixture();
+  const [r] = await research(
+    { ...req, mode: "Hybrid", follow: true },
+    capture,
+    scanner,
+  );
+  expect(r?.hybrid?.matched).toBe(12);
+  expect(r?.run?.bars).toHaveLength(12);
+  const direct = await research({ ...req, mode: "INDmoney" }, capture, scanner);
+  expect(direct.filter((r) => r.run)).toHaveLength(6);
+});
+it("blocks a hybrid snapshot when one remote minute differs", async () => {
+  const { capture, scanner } = fixture();
+  scanner.researchHistory = async () =>
+    new Map([
+      [indices[0], candles.map((b, i) => (i === 2 ? { ...b, low: 95 } : b))],
+    ]);
+  const [r] = await research(
+    { ...req, mode: "Hybrid", follow: true },
+    capture,
+    scanner,
+  );
+  expect(r?.hybrid).toMatchObject({
+    matched: 12,
+    different: 1,
+    maxDeviation: 4,
+  });
+  expect(r?.run).toBeUndefined();
+});

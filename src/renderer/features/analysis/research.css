@@ -1,0 +1,72 @@
+.analysis-body .research {
+  border: 1px solid var(--tv-border);
+  border-radius: 8px;
+  padding: 6px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.research > summary {
+  color: var(--tv-primary);
+  font-weight: 650;
+}
+.research fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.research summary {
+  cursor: pointer;
+}
+.research select,
+.research input:not([type="checkbox"], [type="radio"]),
+.research button {
+  max-width: 100%;
+  background: var(--tv-card);
+  color: var(--tv-text);
+  border: 1px solid var(--tv-border);
+  padding: 4px;
+  border-radius: 5px;
+}
+.research select,
+.research input[type="range"] {
+  width: 100%;
+  margin: 5px 0;
+}
+.research label,
+.research-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+}
+.research input[type="number"],
+.research input[type="time"] {
+  width: 88px;
+  margin-left: auto;
+}
+.research-actions {
+  flex-wrap: wrap;
+}
+.research button:enabled {
+  cursor: pointer;
+}
+.research button:disabled {
+  opacity: 0.55;
+}
+.research p,
+.research-row span {
+  display: block;
+  margin: 3px 0;
+  color: var(--tv-muted);
+}
+.research p[role="alert"] {
+  color: var(--tv-warning);
+}
+.research-row,
+.research section {
+  padding: 6px 0;
+  border-top: 1px solid var(--tv-border);
+}

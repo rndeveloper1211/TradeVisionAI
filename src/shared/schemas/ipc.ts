@@ -1,6 +1,7 @@
 import { chainRequest, autoRequest, type ChainView, type Pair } from "../chain";
 import { premiumFeed, type PremiumBar } from "../premium";
 import { indexCommand, type Snapshot } from "../indices";
+import {researchRequest,type Report} from "../research/request";
 import { z } from "zod";
 import type { CaptureStatus } from "../types/capture";
 import type { WindowInsets } from "../utils/geometry";
@@ -23,6 +24,7 @@ export type Rect = z.infer<typeof rectSchema>;
 const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
+  researchRequest,
   premiumFeed,
   chainRequest,
   autoRequest,
@@ -208,6 +210,7 @@ export type CandleFeed = {
 export type Result =
   | {
       ok: true;
+      research?:Report[];
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;

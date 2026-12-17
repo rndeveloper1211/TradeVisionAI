@@ -105,6 +105,7 @@ const dailyFields: Partial<
   "Previous Day Midpoint": "midpoint",
 };
 export function Analysis({
+  research,
   frame,
   scan,
   dailyLevels,
@@ -116,6 +117,7 @@ export function Analysis({
   standalone = false,
   onCollapse,
 }: {
+  research?: import("react").ReactNode;
   frame: Frame | null;
   scan: Scan;
   dailyLevels?: DailyLevelsStatus;
@@ -151,6 +153,7 @@ export function Analysis({
         )}
       </header>
       <div className="analysis-body">
+        {research}
         <div className="engine">
           <i />
           {scan.analysis === "Idle"

@@ -87,6 +87,8 @@ export function AlgoPanel({
   const [selection, setSelection] = useState<ChainIntent>();
   const [resolved, showPair] = useState<Pair>();
   const [chart, draw] = useState<Bar[]>([]);
+  const [indexBars, setIndexBars] = useState<Bar[]>();
+  const [preview, setPreview] = useState("");
   const [live, source] = useState(false);
   const [fileName, nameFile] = useState("");
   const [days, dates] = useState<string[]>([]);
@@ -174,6 +176,7 @@ export function AlgoPanel({
     const v = s.view;
     display({ ...v });
     draw(s.chartBars());
+    if (s.options.strategy === "Big Bar EMA 9/15") setIndexBars(s.indexChart());
     if (v.phase === "Confirm entry" || v.phase === "Data unavailable")
       play(false);
     if (v.phase === "Stopped" || v.phase === "Closed") {
@@ -282,6 +285,8 @@ export function AlgoPanel({
     warn("");
     display(undefined);
     draw([]);
+    setIndexBars(undefined);
+    setPreview("");
     showPair(undefined);
     play(false);
   }
@@ -363,6 +368,8 @@ export function AlgoPanel({
   const pending = view?.phase === "Confirm entry";
   const open = view?.phase === "Open";
   const unavailable = view?.phase === "Data unavailable";
+  const contracts = session.current?.previewContracts() ?? [];
+  const selected = contracts.includes(preview) ? preview : contracts[0];
   return !visible ? null : (
     <div className="page ix algo">
       <div className="ix-line">
@@ -597,9 +604,10 @@ export function AlgoPanel({
               {open ? (
                 <Button
                   variant="danger"
+                  disabled={view?.exitAt !== undefined}
                   onClick={() => action((s) => s.exit(now()))}
                 >
-                  Exit virtual position
+                  {view?.exitAt ? "Exit queued" : "Exit virtual position"}
                 </Button>
               ) : (
                 <Button onClick={() => action((s) => s.stop())}>
@@ -678,6 +686,28 @@ export function AlgoPanel({
             ))}
           </div>
         )}
+        {view?.phase === "Scanning" &&
+          (selected ? (
+            <>
+              <label>
+                Premium preview{" "}
+                <select
+                  aria-label="Premium preview"
+                  value={selected}
+                  onChange={(e) => setPreview(e.target.value)}
+                >
+                  {contracts.map((id) => (
+                    <option key={id} value={id}>
+                      {id.replace("/", " ")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <StrikeChart bars={session.current!.chartBars(selected)} />
+            </>
+          ) : (
+            <p>Waiting for a completed option candle.</p>
+          ))}
         {c && (
           <StrikeChart
             bars={chart}
@@ -691,6 +721,17 @@ export function AlgoPanel({
             }}
           />
         )}
+        {view &&
+          options.strategy === "Big Bar EMA 9/15" &&
+          (indexBars?.length ? (
+            <StrikeChart bars={indexBars} indexName={options.index} />
+          ) : (
+            <p>
+              {indexBars
+                ? "Waiting for the first completed 5m index candle."
+                : "EMA unavailable until continuous index data arrives from 09:15 IST."}
+            </p>
+          ))}
         {open && (
           <p>
             {t?.remainingLots} lots open · P&L includes estimated exit costs and

@@ -1,5 +1,7 @@
 # TradeVision AI
 
+Open **Trading Browser → AI Analysis → Strategy lab** for the ten configurable spot research strategies, Angel One chart comparison and offline replay. See the [rules and controls](docs/STRATEGY_LAB.md) and [verification report](docs/STRATEGY_VERIFICATION.md). Live broker verification is pending.
+
 TradeVision AI is a Windows workstation for browsing Indian-market charts, approving chart regions, and taking screenshots locally. Phase 1 provides the browser, scanner, configuration, and interfaces for future analysis. The analysis panel shows **Analysis Engine Not Connected** and unavailable market fields show **N/A**.
 
 ## Run in Windows PowerShell
@@ -139,6 +141,10 @@ For current market data, connect in Index Scanner and set the index history ID. 
 Estimated P&L uses the latest completed option close, includes partial exits and deducts estimated slippage and charges. Active monitoring continues across app pages while the desktop app is open. Closing the app ends the active simulation. The last 200 closed simulations are kept in a local journal, including repeated historical runs. The desktop test for all three modes runs with `node tests/desktop.cjs --premium-only` after building.
 
 ## Big Bar EMA 9/15
+
+During a Paper Trading scan, **Premium preview** shows the latest completed one-minute candles for the selected contract. Changing this preview does not place a trade or change signal selection. Once a signal arrives, the chart follows its contract.
+
+With Big Bar selected, the separate five-minute index chart shows EMA 9 in blue and EMA 15 in orange. Each line starts at its initial average. The legend counts completed candles until then. A gap in the index history from 09:15 IST makes the averages unavailable until the missing data arrives.
 
 Select **Backtesting → Strategy → Big Bar EMA 9/15 · Fresh crossover + ITM**. Supply the historical strike interval and units per lot. The preset selects two lots, split exits at +7 and +15, a five point stop and a 15 minute maximum hold. Review fees and slippage before saving. In **Paper Trading**, select Semi-Auto to approve signals or Fully Automatic to replay virtual fills. Paper Algo uses manual entries.
 

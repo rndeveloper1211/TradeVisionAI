@@ -1,6 +1,7 @@
 import {
   breakout,
   dateIST,
+  indexFiveMinuteBars,
   premiumSettings,
   premiumSignal,
   simulate,
@@ -40,6 +41,7 @@ export type AlgoView = {
   signal?: Candidate;
   trade?: Trade;
   at?: number;
+  exitAt?: number;
 };
 
 type Chain = { expiry: string; bars: Map<number, Bar> };
@@ -55,6 +57,7 @@ export class AlgoSession {
   private lastSignal = 0;
   private contract?: Candidate;
   private at = 0;
+  private exitAt?: number;
   private expiry?: string;
   view: AlgoView;
   constructor(
@@ -74,10 +77,20 @@ export class AlgoSession {
       choices: [],
     };
   }
-  chartBars() {
+  indexChart() {
+    return indexFiveMinuteBars(this.spot, this.open, this.view.time);
+  }
+  previewContracts() {
+    if (this.view.phase !== "Scanning") return [];
+    return [...this.chain]
+      .filter(([, chain]) => chain.bars.has(this.view.time - 60))
+      .map(([id]) => id);
+  }
+  chartBars(preview?: string) {
     const signal = this.view.signal;
-    if (!signal) return [];
-    const bars = this.chain.get(key(signal.side, signal.strike))?.bars;
+    const id = signal ? key(signal.side, signal.strike) : preview;
+    if (!id) return [];
+    const bars = this.chain.get(id)?.bars;
     return [...(bars?.values() ?? [])]
       .filter((b) => b.time + 60 <= this.view.time)
       .sort((a, b) => a.time - b.time)
@@ -103,7 +116,17 @@ export class AlgoSession {
       const id = key(b.side, b.strike);
       if (!this.chain.has(id))
         this.chain.set(id, { expiry: b.expiry, bars: new Map() });
-      this.chain.get(id)!.bars.set(b.time, b);
+      const bars = this.chain.get(id)!.bars;
+      // Preserve candles already consumed by the locked position. A late
+      // missing candle may still be supplied, but a fill cannot be rewritten.
+      if (
+        this.contract &&
+        id === key(this.contract.side, this.contract.strike) &&
+        b.time + 60 <= this.view.time &&
+        bars.has(b.time)
+      )
+        continue;
+      bars.set(b.time, { ...b });
     }
   }
   private candidate(
@@ -189,9 +212,23 @@ export class AlgoSession {
       trade?.openNet === undefined ||
       trade.mark === undefined ||
       !trade.markedAt ||
+      !Number.isFinite(now) ||
+      now < trade.markedAt ||
       now - trade.markedAt >= 60
     )
       throw Error("A fresh completed premium candle is required to exit.");
+    if (this.live) {
+      if (this.exitAt !== undefined) throw Error("Exit already requested.");
+      // The live clock is truncated to seconds. The current minute's open
+      // may already have passed even when the displayed second is zero.
+      this.exitAt = (Math.floor(now / 60) + 1) * 60;
+      this.view = {
+        ...this.view,
+        exitAt: this.exitAt,
+        note: "Exit requested. Stops, targets and timed exits remain active.",
+      };
+      return;
+    }
     this.view = {
       ...this.view,
       phase: "Closed",
@@ -233,6 +270,7 @@ export class AlgoSession {
         this.cutoff,
         this.options,
         time,
+        this.exitAt,
       );
       const phase: Phase =
         trade.net !== undefined
@@ -249,7 +287,11 @@ export class AlgoSession {
         time,
         choices: [],
         at: this.at,
-        note: trade.status,
+        exitAt: phase === "Open" ? this.exitAt : undefined,
+        note:
+          phase === "Open" && this.exitAt
+            ? "Exit requested. Waiting for the next eligible candle to close."
+            : trade.status,
       };
       return;
     }

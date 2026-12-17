@@ -36,6 +36,7 @@ import { brokers, fixture } from "../../../shared/constants/catalog";
 import type { Frame, State } from "../../../shared/schemas/ipc";
 import type { Send } from "../../services/desktop";
 import { Analysis } from "../analysis/Analysis";
+import { Research } from "../analysis/Research";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -937,6 +938,13 @@ export function Workspace({
               }}
             />
             <Analysis
+              research={
+                <Research
+                  key={active?.id + "-" + active?.url}
+                  tab={active?.id}
+                  send={send}
+                />
+              }
               frame={frame}
               scan={state.scan}
               dailyLevels={state.dailyLevels}

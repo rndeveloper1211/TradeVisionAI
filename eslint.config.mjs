@@ -7,6 +7,7 @@ export default tseslint.config(
       "dist/**",
       "release/**",
       ".tools/**",
+      ".github/modernize/.runtime/**",
     ],
   },
   ...tseslint.configs.recommended,

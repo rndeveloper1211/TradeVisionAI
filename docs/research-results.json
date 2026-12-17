@@ -1,0 +1,700 @@
+{
+  "first": 1735703100,
+  "last": 1743047100,
+  "days": 59,
+  "split": 1739245500,
+  "minutes": 22125,
+  "regimes": {
+    "bullish": 20,
+    "bearish": 26,
+    "sideways": 13,
+    "gapUp": 14,
+    "gapDown": 9,
+    "fakeBreakout": 52
+  },
+  "checkedPrefixes": 140,
+  "settings": {
+    "primary": 5,
+    "confirmation": 1,
+    "higher": 15,
+    "start": "09:15",
+    "end": "11:00",
+    "atr": 14,
+    "targetR": 2,
+    "minimumR": 1.5,
+    "openingMinutes": 15,
+    "retestTolerance": 0.15,
+    "retestWait": 5,
+    "buffer": 0.1,
+    "directOrb": false,
+    "momentumFast": 20,
+    "momentumSlow": 50,
+    "rangeLookback": 10,
+    "momentumBody": 0.65,
+    "momentumMin": 1.2,
+    "momentumMax": 3,
+    "momentumSwing": false,
+    "pivot": 3,
+    "equalTolerance": 0.15,
+    "penetration": 0.05,
+    "chochWait": 10,
+    "chochRetest": false,
+    "liquidityTarget": false,
+    "bigFast": 9,
+    "bigSlow": 15,
+    "bigMin": 1.5,
+    "bigMax": 3,
+    "bigBody": 0.7,
+    "bigWait": 3,
+    "maxExtension": 1,
+    "bigSwing": false,
+    "bandPeriod": 20,
+    "bandMultiplier": 2,
+    "bandHistory": 100,
+    "percentile": 0.2,
+    "compressionBars": 5,
+    "expansion": 1.2,
+    "compressionWait": 5,
+    "compressionStopATR": 0,
+    "fakeWait": 5,
+    "trendEma": 20,
+    "pullbackTolerance": 0.2,
+    "displacement": 1.5,
+    "displacementBody": 0.7,
+    "gapSize": 0.1,
+    "blockLookback": 5,
+    "zoneExpiry": 20,
+    "adxPeriod": 14,
+    "adxLimit": 20,
+    "deviations": 2,
+    "costPoints": 1,
+    "slippagePoints": 0.1
+  },
+  "results": [
+    {
+      "name": "15 Minute ORB + Retest",
+      "version": "1.0.0",
+      "references": 30,
+      "all": {
+        "n": 30,
+        "win": 0.3,
+        "interval": [
+          0.16664562643958933,
+          0.4787612101166018
+        ],
+        "profitFactor": 0.6536927810907466,
+        "expectancy": -7.483734250302587,
+        "drawdown": 382.5456585804146,
+        "net": -224.5120275090776
+      },
+      "outOfSample": {
+        "n": 12,
+        "win": 0.4166666666666667,
+        "interval": [
+          0.19325746190524656,
+          0.6804926643446272
+        ],
+        "profitFactor": 1.2376487851967581,
+        "expectancy": 3.375363754636115,
+        "drawdown": 116.93842412587983,
+        "net": 40.50436505563338
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 3,
+          "win": 0.6666666666666666,
+          "interval": [
+            0.2076549551264879,
+            0.9385096847238394
+          ],
+          "profitFactor": 3.2573813064961215,
+          "expectancy": 17.56501009099617,
+          "drawdown": 23.343433438270587,
+          "net": 52.69503027298851
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 5,
+          "win": 0.4,
+          "interval": [
+            0.1176182311592533,
+            0.769280067791163
+          ],
+          "profitFactor": 1.3996884035474348,
+          "expectancy": 7.481766481593512,
+          "drawdown": 93.59499068760925,
+          "net": 37.40883240796756
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 4,
+          "win": 0.25,
+          "interval": [
+            0.045586062644636216,
+            0.6993639475573634
+          ],
+          "profitFactor": 0.0728978807859689,
+          "expectancy": -12.399874406330675,
+          "drawdown": 53.4994976253227,
+          "net": -49.5994976253227
+        }
+      ]
+    },
+    {
+      "name": "Intraday Momentum Breakout",
+      "version": "1.0.0",
+      "references": 44,
+      "all": {
+        "n": 33,
+        "win": 0.45454545454545453,
+        "interval": [
+          0.298426891258915,
+          0.6201434205625044
+        ],
+        "profitFactor": 1.3231012850966235,
+        "expectancy": 8.037878787880642,
+        "drawdown": 250.29999999998537,
+        "net": 265.25000000006116
+      },
+      "outOfSample": {
+        "n": 16,
+        "win": 0.5625,
+        "interval": [
+          0.33178195606776517,
+          0.7690163666481448
+        ],
+        "profitFactor": 2.3767322497863455,
+        "expectancy": 25.146875000002083,
+        "drawdown": 106.59999999999206,
+        "net": 402.35000000003333
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 7,
+          "win": 0.5714285714285714,
+          "interval": [
+            0.2504542304090258,
+            0.8417830777373732
+          ],
+          "profitFactor": 2.6083032490977804,
+          "expectancy": 31.821428571432318,
+          "drawdown": 59.599999999996356,
+          "net": 222.75000000002623
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 2,
+          "win": 1,
+          "interval": [
+            0.34237195288961925,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 80.04999999999782,
+          "drawdown": 0,
+          "net": 160.09999999999565
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 7,
+          "win": 0.42857142857142855,
+          "interval": [
+            0.15821692226262685,
+            0.7495457695909742
+          ],
+          "profitFactor": 1.1268292682927659,
+          "expectancy": 2.7857142857159523,
+          "drawdown": 106.599999999992,
+          "net": 19.500000000011667
+        }
+      ]
+    },
+    {
+      "name": "PDH/PDL Breakout + Retest",
+      "version": "1.0.0",
+      "references": 16,
+      "all": {
+        "n": 16,
+        "win": 0.1875,
+        "interval": [
+          0.06591478773586765,
+          0.4300935986845823
+        ],
+        "profitFactor": 0.3501167134546756,
+        "expectancy": -19.722543420345893,
+        "drawdown": 418.5596831865296,
+        "net": -315.5606947255343
+      },
+      "outOfSample": {
+        "n": 8,
+        "win": 0.125,
+        "interval": [
+          0.02241690886329617,
+          0.4708948057698615
+        ],
+        "profitFactor": 0.20640775220933955,
+        "expectancy": -26.555648408188606,
+        "drawdown": 255.2275104392225,
+        "net": -212.44518726550885
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 5,
+          "win": 0.2,
+          "interval": [
+            0.03622316096978745,
+            0.6244717358814613
+          ],
+          "profitFactor": 0.3233334940410598,
+          "expectancy": -23.12754128866727,
+          "drawdown": 158.42002961705003,
+          "net": -115.63770644333636
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 2,
+          "win": 0,
+          "interval": [
+            0,
+            0.6576280471103807
+          ],
+          "profitFactor": 0,
+          "expectancy": -38.78157231717305,
+          "drawdown": 77.5631446343461,
+          "net": -77.5631446343461
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 1,
+          "win": 0,
+          "interval": [
+            0,
+            0.7934567085261071
+          ],
+          "profitFactor": 0,
+          "expectancy": -19.244336187826413,
+          "drawdown": 19.244336187826413,
+          "net": -19.244336187826413
+        }
+      ]
+    },
+    {
+      "name": "Liquidity Sweep + CHoCH",
+      "version": "1.0.0",
+      "references": 11,
+      "all": {
+        "n": 11,
+        "win": 0.8181818181818182,
+        "interval": [
+          0.5230138624217553,
+          0.9486333993289995
+        ],
+        "profitFactor": 3.2779657792452332,
+        "expectancy": 53.566506948335814,
+        "drawdown": 132.89473280364254,
+        "net": 589.231576431694
+      },
+      "outOfSample": {
+        "n": 5,
+        "win": 1,
+        "interval": [
+          0.5655085052479191,
+          1
+        ],
+        "profitFactor": null,
+        "expectancy": 90.78498970911896,
+        "drawdown": 0,
+        "net": 453.9249485455948
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 2,
+          "win": 1,
+          "interval": [
+            0.34237195288961925,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 86.16844890379653,
+          "drawdown": 0,
+          "net": 172.33689780759306
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 0
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 3,
+          "win": 1,
+          "interval": [
+            0.43849391955098227,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 93.86268357933392,
+          "drawdown": 0,
+          "net": 281.58805073800175
+        }
+      ]
+    },
+    {
+      "name": "Big Bar + EMA 9/15",
+      "version": "1.0.0",
+      "references": 38,
+      "all": {
+        "n": 34,
+        "win": 0.29411764705882354,
+        "interval": [
+          0.16834452609931952,
+          0.4616922588146376
+        ],
+        "profitFactor": 0.4251984326334026,
+        "expectancy": -25.239705882351117,
+        "drawdown": 1167.9999999999652,
+        "net": -858.149999999938
+      },
+      "outOfSample": {
+        "n": 18,
+        "win": 0.4444444444444444,
+        "interval": [
+          0.24559231101389126,
+          0.6628393057174837
+        ],
+        "profitFactor": 0.9698251321676172,
+        "expectancy": -1.030555555553129,
+        "drawdown": 307.84999999998183,
+        "net": -18.54999999995632
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 8,
+          "win": 0.375,
+          "interval": [
+            0.13684175946152105,
+            0.6942621454161981
+          ],
+          "profitFactor": 0.44269426942700235,
+          "expectancy": -23.218749999996454,
+          "drawdown": 307.84999999998183,
+          "net": -185.74999999997164
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 4,
+          "win": 0.25,
+          "interval": [
+            0.045586062644636216,
+            0.6993639475573634
+          ],
+          "profitFactor": 0.8756957328386035,
+          "expectancy": -5.02499999999927,
+          "drawdown": 106.19999999999636,
+          "net": -20.09999999999708
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 6,
+          "win": 0.6666666666666666,
+          "interval": [
+            0.29998832134152864,
+            0.9032306674407831
+          ],
+          "profitFactor": 2.564091858037739,
+          "expectancy": 31.216666666668733,
+          "drawdown": 67.39999999999563,
+          "net": 187.3000000000124
+        }
+      ]
+    },
+    {
+      "name": "Volatility Compression Breakout",
+      "version": "1.0.0",
+      "references": 2,
+      "all": {
+        "n": 2,
+        "win": 0.5,
+        "interval": [
+          0.09452865480086614,
+          0.9054713451991339
+        ],
+        "profitFactor": 4.0115107913671055,
+        "expectancy": 104.65000000000363,
+        "drawdown": 69.49999999999781,
+        "net": 209.30000000000726
+      },
+      "outOfSample": {
+        "n": 1,
+        "win": 0,
+        "interval": [
+          0,
+          0.7934567085261071
+        ],
+        "profitFactor": 0,
+        "expectancy": -69.49999999999781,
+        "drawdown": 69.49999999999781,
+        "net": -69.49999999999781
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 0
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 0
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 1,
+          "win": 0,
+          "interval": [
+            0,
+            0.7934567085261071
+          ],
+          "profitFactor": 0,
+          "expectancy": -69.49999999999781,
+          "drawdown": 69.49999999999781,
+          "net": -69.49999999999781
+        }
+      ]
+    },
+    {
+      "name": "Opening Range Fake Breakout",
+      "version": "1.0.0",
+      "references": 1,
+      "all": {
+        "n": 1,
+        "win": 1,
+        "interval": [
+          0.20654329147389294,
+          1
+        ],
+        "profitFactor": null,
+        "expectancy": 72.24999999999855,
+        "drawdown": 0,
+        "net": 72.24999999999855
+      },
+      "outOfSample": {
+        "n": 1,
+        "win": 1,
+        "interval": [
+          0.20654329147389294,
+          1
+        ],
+        "profitFactor": null,
+        "expectancy": 72.24999999999855,
+        "drawdown": 0,
+        "net": 72.24999999999855
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 0
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 0
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 1,
+          "win": 1,
+          "interval": [
+            0.20654329147389294,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 72.24999999999855,
+          "drawdown": 0,
+          "net": 72.24999999999855
+        }
+      ]
+    },
+    {
+      "name": "VWAP Trend Pullback",
+      "version": "1.0.0",
+      "references": 0,
+      "all": {
+        "n": 0
+      },
+      "outOfSample": {
+        "n": 0
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 0
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 0
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 0
+        }
+      ]
+    },
+    {
+      "name": "SMC FVG + Order Block",
+      "version": "1.0.0",
+      "references": 11,
+      "all": {
+        "n": 11,
+        "win": 0.6363636363636364,
+        "interval": [
+          0.35379677689163724,
+          0.8483377638586862
+        ],
+        "profitFactor": 1.8215706256558164,
+        "expectancy": 23.268317612346973,
+        "drawdown": 183.5818867466223,
+        "net": 255.95149373581668
+      },
+      "outOfSample": {
+        "n": 6,
+        "win": 0.8333333333333334,
+        "interval": [
+          0.43649056343635395,
+          0.9699474141282697
+        ],
+        "profitFactor": 2.6586367013978194,
+        "expectancy": 27.945780574694922,
+        "drawdown": 101.09186858512257,
+        "net": 167.67468344816953
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 1,
+          "win": 1,
+          "interval": [
+            0.20654329147389294,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 37.600000000004364,
+          "drawdown": 0,
+          "net": 37.600000000004364
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 1,
+          "win": 0,
+          "interval": [
+            0,
+            0.7934567085261071
+          ],
+          "profitFactor": 0,
+          "expectancy": -101.09186858512257,
+          "drawdown": 101.09186858512257,
+          "net": -101.09186858512257
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 4,
+          "win": 1,
+          "interval": [
+            0.5100999795960008,
+            1
+          ],
+          "profitFactor": null,
+          "expectancy": 57.79163800832194,
+          "drawdown": 0,
+          "net": 231.16655203328776
+        }
+      ]
+    },
+    {
+      "name": "VWAP Mean Reversion",
+      "version": "1.0.0",
+      "references": 0,
+      "all": {
+        "n": 0
+      },
+      "outOfSample": {
+        "n": 0
+      },
+      "folds": [
+        {
+          "trainingDays": 29,
+          "from": 1739245500,
+          "to": 1740455100,
+          "n": 0
+        },
+        {
+          "trainingDays": 39,
+          "from": 1740455100,
+          "to": 1741837500,
+          "n": 0
+        },
+        {
+          "trainingDays": 49,
+          "from": 1741837500,
+          "to": 1743133500,
+          "n": 0
+        }
+      ]
+    }
+  ]
+}

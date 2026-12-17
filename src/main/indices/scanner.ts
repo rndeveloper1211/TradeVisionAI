@@ -57,6 +57,32 @@ export class IndexScanner {
     private socket = new Stream(),
   ) {}
   private options = new OptionService();
+  async researchHistory(wanted: Index[], now: number) {
+    const token = this.token,
+      service = this.options;
+    if (!token) throw Error("Connect INDstocks in Index Scanner first.");
+    const codes = new Map<Index, string>();
+    for (const index of wanted) {
+      const code = mapping(this.config, index, "rest");
+      if (!code) continue;
+      let id: string;
+      try {
+        id = await service.indexHistoryId(token, index, now);
+      } catch (error) {
+        if ((error as Error).message.startsWith("No unique INDstocks index"))
+          continue;
+        throw error;
+      }
+      if (code === prefix(index) + "_" + id) codes.set(index, code);
+    }
+    if (service !== this.options) throw Error("Connection changed.");
+    const series = await this.feed.read(token, [...codes.values()], now);
+    if (service !== this.options || token !== this.token)
+      throw Error("Connection changed.");
+    return new Map(
+      wanted.map((i) => [i, series.get(codes.get(i) ?? "") ?? []]),
+    );
+  }
   async optionChain(q: typeof chainRequest._output, now = seconds()) {
     const service = this.options;
     const result = await service.view(this.token, q, now, this.feed);

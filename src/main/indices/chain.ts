@@ -173,6 +173,12 @@ export class OptionService {
       );
     return r;
   }
+  async indexHistoryId(token: string, index: Index, now: number) {
+    const csv = await cached(this.master, dateIST(now), now, 3600, async () =>
+      (await this.get(token, "instruments", { source: "index" })).text(),
+    );
+    return underlying(csv, index);
+  }
   async chain(
     token: string,
     index: Index,

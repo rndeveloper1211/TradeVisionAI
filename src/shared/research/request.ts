@@ -1,0 +1,32 @@
+import { z } from "zod";
+import { indices, type Index } from "../indices";
+import { parameters } from "./config";
+import type { Run } from "./engine";
+import type { compareBars, Candle } from "../chart-strategies";
+export const researchRequest = z
+  .object({
+    type: z.literal("research"),
+    mode: z.enum(["Angel One", "INDmoney", "Hybrid"]),
+    follow: z.boolean(),
+    indices: z.array(z.enum(indices)).min(1).max(6),
+    selected: z.array(z.string().max(60)).min(1).max(10),
+    settings: parameters,
+    draw: z.boolean(),
+    tab: z.string().uuid().optional(),
+    clear: z.boolean().optional(),
+  })
+  .strict();
+export type Request = z.infer<typeof researchRequest>;
+export type Report = {
+  legend?: Omit<Candle, "time" | "volume">;
+  index: Index;
+  asOf: number;
+  run?: Run;
+  issue?: string;
+  comparison?: ReturnType<typeof compareBars>;
+  hybrid?: ReturnType<typeof compareBars>;
+  developing?: Candle;
+  overlay?: string;
+  symbol?: string;
+  visible?: number;
+};

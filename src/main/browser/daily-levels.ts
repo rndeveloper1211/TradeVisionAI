@@ -2,6 +2,7 @@ import type { Capture } from "../capture/capture";
 import type { DailyLevels } from "../../shared/schemas/ipc";
 
 type DailyBar = {
+  volume?: number;
   open?: number;
   time: number;
   high: number;
@@ -84,6 +85,7 @@ type Chart = {
 };
 
 export type DrawingGroup =
+  | "research"
   | "levels"
   | "orb"
   | "fvg"

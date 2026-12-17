@@ -84,6 +84,7 @@ export type Trade = {
   t1?: number;
   t2?: number;
   exitTime?: number;
+  exitAtOpen?: boolean;
   exit?: number;
   firstHit?: boolean;
   ambiguous?: boolean;
@@ -170,6 +171,7 @@ export function simulate(
   cutoff: number,
   o: PremiumSettings,
   now: number,
+  manualExitAt?: number,
 ): Trade {
   const deadline = Math.min(at + o.hold * 60, cutoff);
   const start = at + 60 <= now ? series.get(at) : undefined;
@@ -216,6 +218,23 @@ export function simulate(
         openNet,
         remainingLots: remaining,
         status: open ? "Paper position open" : "Incomplete trade",
+      };
+    }
+    if (t === manualExitAt) {
+      const exit = money(Math.max(0, bar.open - o.slip));
+      const gross = money(
+        (proceeds + remaining * exit - o.lots * entry) * o.lotSize,
+      );
+      return {
+        ...trade,
+        status: "Manual exit",
+        exit,
+        exitTime: t,
+        exitAtOpen: true,
+        gross,
+        fees: o.fees,
+        net: money(gross - o.fees),
+        remainingLots: 0,
       };
     }
     const target = trade.firstHit ? t2 : t1;
@@ -304,6 +323,33 @@ export function bigBarEmaSignal(
   o: PremiumSettings,
 ) {
   if (t - open < 16 * 300) return null;
+  const bars = indexFiveMinuteBars(spot, open, t);
+  if (!bars) return;
+  const sign = direction(
+    "bigbar",
+    bars.slice(-12, -2),
+    bars.at(-2)!,
+    bars.at(-1)!,
+  );
+  if (!sign) return null;
+  const fast = sessionEma(bars, 9);
+  const slow = sessionEma(bars, 15);
+  const previous = fast.at(-2)! - slow.at(-2)!;
+  if (sign * previous > 0 || sign * (fast.at(-1)! - slow.at(-1)!) <= 0)
+    return null;
+  const strike = money(
+    (Math.round(bars.at(-1)!.close / o.step) +
+      (o.itm ? (sign > 0 ? -1 : 1) : 0)) *
+      o.step,
+  );
+  return { side: sign > 0 ? ("CE" as const) : ("PE" as const), strike };
+}
+
+export function indexFiveMinuteBars(
+  spot: Map<number, Bar>,
+  open: number,
+  t: number,
+) {
   const bars: Bar[] = [];
   for (let end = open + 300; end <= t; end += 300) {
     const minutes = Array.from({ length: 5 }, (_, i) =>
@@ -318,35 +364,20 @@ export function bigBarEmaSignal(
       close: minutes[4]!.close,
     });
   }
-  const sign = direction(
-    "bigbar",
-    bars.slice(-12, -2),
-    bars.at(-2)!,
-    bars.at(-1)!,
-  );
-  if (!sign) return null;
-  let fast = 0,
-    slow = 0,
-    previous = 0;
-  for (let i = 0; i < bars.length; i++) {
-    const close = bars[i]!.close;
-    previous = fast - slow;
-    const ema = (period: number, old: number) =>
-      i + 1 < period
-        ? 0
-        : i + 1 === period
-          ? bars.slice(0, period).reduce((sum, b) => sum + b.close, 0) / period
-          : old + (2 / (period + 1)) * (close - old);
-    fast = ema(9, fast);
-    slow = ema(15, slow);
+  return bars;
+}
+
+// The first point belongs to the bar closing the initial SMA window.
+export function sessionEma(bars: Bar[], period: 9 | 15) {
+  if (bars.length < period) return [];
+  let value =
+    bars.slice(0, period).reduce((sum, b) => sum + b.close, 0) / period;
+  const points = [value];
+  for (const b of bars.slice(period)) {
+    value += (2 / (period + 1)) * (b.close - value);
+    points.push(value);
   }
-  if (sign * previous > 0 || sign * (fast - slow) <= 0) return null;
-  const strike = money(
-    (Math.round(bars.at(-1)!.close / o.step) +
-      (o.itm ? (sign > 0 ? -1 : 1) : 0)) *
-      o.step,
-  );
-  return { side: sign > 0 ? ("CE" as const) : ("PE" as const), strike };
+  return points;
 }
 export function breakout(previous: Bar, bar: Bar) {
   return bar.close > bar.open && bar.close > previous.high;

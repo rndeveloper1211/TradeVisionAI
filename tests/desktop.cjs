@@ -1373,6 +1373,13 @@ async function premiumChecks() {
     file.dispatchEvent(new Event("change",{bubbles:true}));
   })()`);
   await press("Start session");
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelector('[aria-label="Premium preview"]')?.value==="CE/24000" && document.querySelector(".algo .strike-chart")?.textContent.includes("98.00")`,
+      ),
+    "closed premium preview before manual entry",
+  );
   await press("Buy 24000 CE");
   await press("Next minute");
   await press("Exit virtual position");
@@ -1416,6 +1423,69 @@ async function premiumChecks() {
   console.log(
     "All three virtual algo modes, annotated strike chart, disconnected option chain and trade journal passed.",
   );
+  await ui.eval(
+    `document.querySelector('[aria-label="Paper Trading"]').click()`,
+  );
+  await press("Paper Algo");
+  await press("Strategy settings");
+  await waitFor(
+    () =>
+      ui.eval(
+        `[...document.querySelectorAll('.ix button')].some(b=>b.textContent.startsWith("Use Big Bar"))`,
+      ),
+    "Big Bar preset",
+  );
+  await ui.eval(
+    `[...document.querySelectorAll('.ix button')].find(b=>b.textContent.startsWith("Use Big Bar")).click()`,
+  );
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.body.textContent.includes("Big Bar EMA 9/15 selected")`,
+      ),
+    "saved strategy",
+  );
+  await ui.eval(
+    `document.querySelector('[aria-label="Paper Trading"]').click()`,
+  );
+  await waitFor(
+    () => ui.eval(`!!document.querySelector('.algo input[type=file]')`),
+    "replay source",
+  );
+  const extended =
+    csv +
+    "\n" +
+    Array.from(
+      { length: 65 },
+      (_, i) => start + (15 + i) * 60 + ",INDEX,,,24000,24005,23999,24001",
+    ).join("\n");
+  await ui.eval(`(()=>{
+    const file=document.querySelector('.algo input[type=file]');
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([${JSON.stringify(extended)}],"index.csv"));
+    file.files=transfer.files;
+    file.dispatchEvent(new Event("change",{bubbles:true}));
+  })()`);
+  await press("Start session");
+  await waitFor(
+    () =>
+      ui.eval(
+        `[...document.querySelectorAll('.algo button')].some(b=>b.textContent==="Next minute")`,
+      ),
+    "manual replay",
+  );
+  await ui.eval(`(()=>{
+    const step=[...document.querySelectorAll('.algo button')].find(b=>b.textContent==="Next minute");
+    for(let i=1;i<80;i++) step.click();
+  })()`);
+  await waitFor(
+    () =>
+      ui.eval(
+        `[...document.querySelectorAll('.algo .strike-chart polyline')].map(p=>p.points.length).join(",")==="8,2"`,
+      ),
+    "EMA points on 16 closed index candles",
+  );
+  console.log("Big Bar EMA 9 and 15 plotted on five-minute replay.");
 }
 const run = process.argv.includes("--premium-only")
   ? premiumChecks
