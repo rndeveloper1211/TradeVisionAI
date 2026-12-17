@@ -18,6 +18,7 @@ export const researchRequest = z
   .strict();
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
+  minutes?: Candle[];
   legend?: Omit<Candle, "time" | "volume">;
   index: Index;
   asOf: number;

@@ -204,6 +204,7 @@ export async function research(
         angel ? p.primary : 1,
         angel?.minutes,
       );
+      report.minutes = minutes ?? angel?.minutes;
     } catch (error) {
       report.issue = (error as Error).message;
     }

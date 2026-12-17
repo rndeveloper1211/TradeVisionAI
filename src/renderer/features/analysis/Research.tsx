@@ -15,6 +15,12 @@ import type { Request, Report } from "../../../shared/research/request";
 import type { Send } from "../../services/desktop";
 import type { Candle } from "../../../shared/chart-strategies";
 import "./research.css";
+import {
+  ResearchStream,
+  type Review,
+} from "../../../shared/research/intelligence";
+import { Validation } from "./Validation";
+type Reviewed = Report & { review?: Review; reviewError?: string };
 const names = modules.map((m) => m.name);
 const clock = (t: number) =>
   new Date((t + 19800) * 1000).toISOString().slice(5, 16).replace("T", " ");
@@ -36,7 +42,7 @@ function Result({
   settings: p,
   replay,
 }: {
-  report: Report;
+  report: Reviewed;
   settings: Settings;
   replay?: Candle[];
 }) {
@@ -91,6 +97,14 @@ function Result({
         </p>
       )}
       {r.overlay && <p>{r.overlay}</p>}
+      {r.reviewError && <p role="alert">NO TRADE · {r.reviewError}</p>}
+      {r.review && run && (
+        <MarketReview
+          result={r.review}
+          selected={run.status.map((s) => s.strategy)}
+        />
+      )}
+      {run && <b>Raw strategy references · Before market filters</b>}
       {run?.status.map((s) => {
         const stats = statistics(
           trades.filter((t) => t.strategy === s.strategy),
@@ -165,6 +179,69 @@ function Result({
     </section>
   );
 }
+function MarketReview({
+  result: m,
+  selected,
+}: {
+  result: Review;
+  selected: string[];
+}) {
+  const choice = m.selection.selected;
+  return (
+    <div className="research-row">
+      <b>Market intelligence · {clock(m.decisionSec)} IST</b>
+      <p>
+        {m.marketRegime} · {m.bias} · {m.volatility} · ADX{" "}
+        {m.trendStrength?.toFixed(1) ?? "—"}
+      </p>
+      <strong>
+        {choice
+          ? choice.strategy +
+            " · " +
+            (choice.side === 1 ? "Bullish" : "Bearish") +
+            " · Quality " +
+            choice.score +
+            "/100"
+          : "NO TRADE"}
+      </strong>
+      <p>
+        {[
+          ...new Set([
+            m.dataQuality.status,
+            ...m.dataQuality.reasons,
+            ...m.noTradeReasons,
+          ]),
+        ].join(" · ")}
+      </p>
+      <p>
+        Regime eligible ·{" "}
+        {m.eligibleStrategies.filter((x) => selected.includes(x)).join(", ") ||
+          "None"}
+      </p>
+      <details>
+        <summary>Ranking, timeframes and rejection reasons</summary>
+        <p>Research score only · No win probability or order</p>
+        {m.dataQuality.timeframes.map((f) => (
+          <p key={f.minutes}>
+            {f.minutes}m · {f.status} · {f.bias}
+          </p>
+        ))}
+        {m.selection.ranking.map((x) => (
+          <p key={x.signalKey}>
+            {x.strategy} · {x.score}/100
+          </p>
+        ))}
+        {m.rejectedStrategies
+          .filter((x) => selected.includes(x.strategy))
+          .map((x) => (
+            <p key={x.strategy}>
+              {x.strategy} · {x.reasons.join(", ")}
+            </p>
+          ))}
+      </details>
+    </div>
+  );
+}
 export function Research({ send, tab }: { send: Send; tab?: string }) {
   const [settings, set] = useState(load);
   const [mode, source] = useState<Request["mode"] | "Replay">("Angel One");
@@ -174,7 +251,17 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
   const [draw, mark] = useState(true),
     [closeOnly, atClose] = useState(true);
   const [phase, change] = useState<"Idle" | "Running" | "Paused">("Idle");
-  const [reports, show] = useState<Report[]>([]),
+  const streams = useRef(new Map<Index, ResearchStream>());
+  function review(r: Report, history?: Candle[]): Reviewed {
+    const stream = streams.current.get(r.index) ?? new ResearchStream();
+    streams.current.set(r.index, stream);
+    try {
+      return { ...r, review: stream.review(r, settings, history) };
+    } catch (e) {
+      return { ...r, reviewError: (e as Error).message };
+    }
+  }
+  const [reports, show] = useState<Reviewed[]>([]),
     [issue, warn] = useState("");
   const [rows, store] = useState<Candle[]>([]),
     [cursor, seek] = useState(0);
@@ -220,13 +307,13 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
         const run = evaluate(rows.slice(0, n), asOf, settings, selected);
         position.current = n;
         seek(n);
-        show([{ index: wanted[0]!, run, asOf }]);
+        show([review({ index: wanted[0]!, run, asOf }, rows.slice(0, n))]);
         if (n === rows.length) change("Idle");
       } else {
         const result = await send(request());
         if (generation.current !== id) return;
         if (!result.ok) throw Error(result.error);
-        show(result.research ?? []);
+        show((result.research ?? []).map((r) => review(r)));
       }
     } catch (e) {
       show([]);
@@ -269,6 +356,7 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
     [],
   );
   function stop() {
+    streams.current.clear();
     generation.current++;
     change("Idle");
     show([]);
@@ -289,6 +377,7 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
           if ((e.target as HTMLElement).tagName === "BUTTON") show([]);
         }}
         onChange={() => {
+          streams.current.clear();
           show([]);
           warn("");
         }}
@@ -492,6 +581,7 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
         {settings.slippagePoints} pts slippage/fill
       </p>
       {issue && <p role="alert">{issue}</p>}
+      <Validation settings={settings} selected={selected} />
       {reports.map((r) => (
         <Result
           key={r.index}

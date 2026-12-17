@@ -26,6 +26,7 @@ export type ResearchOpportunity = Readonly<{
   candles: readonly PremiumCandle[];
 }>;
 export type ResearchVariant = Readonly<{
+  distanceBasis?: "QUOTE" | "FILL";
   id: string;
   initialStop: StopConfig;
   management: Omit<TradeConfig, "unitsPerLot">;
@@ -141,10 +142,14 @@ function replay(
       entry.kind !== "OPTION_PREMIUM"
     )
       throw new RangeError("entry contract");
+    const offset =
+      variant.distanceBasis === "FILL"
+        ? variant.management.slipPerUnitPerFillPaise
+        : 0;
     const stop = initialStop({
       contractId: opportunity.contractId,
       asOfSec: opportunity.signalCloseSec,
-      entryPaise: entry.openPaise,
+      entryPaise: entry.openPaise + offset,
       config: variant.initialStop,
       history,
     });
@@ -157,7 +162,12 @@ function replay(
       entryPaise: entry.openPaise,
       initialStopPaise: stop.stopPaise,
       exitBySec: opportunity.exitBySec,
-      config: { ...variant.management, unitsPerLot: opportunity.unitsPerLot },
+      config: {
+        ...variant.management,
+        unitsPerLot: opportunity.unitsPerLot,
+        target1DistancePaise: variant.management.target1DistancePaise + offset,
+        target2DistancePaise: variant.management.target2DistancePaise + offset,
+      },
       history,
     });
     for (const candle of opportunity.candles.slice(i)) {

@@ -61,15 +61,18 @@ export function simulateReferences(
   }
   return trades;
 }
-export function statistics(trades: Trade[]) {
-  const n = trades.length;
-  if (!n) return { n };
-  const win = trades.filter((t) => t.net > 0).length / n;
+export function wilson95(win: number, n: number) {
   const z = 1.96,
     denom = 1 + (z * z) / n,
     mid = (win + (z * z) / (2 * n)) / denom,
     delta =
       (z * Math.sqrt((win * (1 - win)) / n + (z * z) / (4 * n * n))) / denom;
+  return [Math.max(0, mid - delta), Math.min(1, mid + delta)];
+}
+export function statistics(trades: Trade[]) {
+  const n = trades.length;
+  if (!n) return { n };
+  const win = trades.filter((t) => t.net > 0).length / n;
   let equity = 0,
     peak = 0,
     drawdown = 0,
@@ -85,7 +88,7 @@ export function statistics(trades: Trade[]) {
   return {
     n,
     win,
-    interval: [Math.max(0, mid - delta), Math.min(1, mid + delta)],
+    interval: wilson95(win, n),
     profitFactor: loss ? gain / loss : null,
     expectancy: equity / n,
     drawdown,
