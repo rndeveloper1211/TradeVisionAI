@@ -330,6 +330,10 @@ export function AlgoPanel({
           q = r.autoPair;
           showPair(q);
         }
+        if (s.risk) {
+          if (!q) throw Error("Missing contract feed");
+          s.bindFeed(q);
+        }
         s.ingest(r.premium, !!r.autoPair);
         s.advance(Math.floor((now - 2) / 60) * 60, now);
         warn("");

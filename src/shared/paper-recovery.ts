@@ -52,6 +52,7 @@ export function livePaperRecord(
 ): LivePaperRecord {
   if (!session.live || !session.risk)
     throw Error("Not a managed live paper session.");
+  if (pair && session.risk.hasOpenPosition) session.bindFeed(pair);
   const checkpoint = session.checkpoint();
   if (session.risk.ledger.positions.length && !checkpoint)
     throw Error("Unresolved position has no replay checkpoint.");
@@ -59,7 +60,10 @@ export function livePaperRecord(
     version: 2,
     ledger: structuredClone(session.risk.ledger),
     ...(checkpoint
-      ? { checkpoint, pair: pair ? premiumFeed.parse(pair) : undefined }
+      ? {
+          checkpoint,
+          pair: checkpoint.feed && structuredClone(checkpoint.feed),
+        }
       : {}),
   };
 }
@@ -77,15 +81,12 @@ export function resumeLivePaper(
     throw Error(
       "Unresolved prior-day position. Historical reconciliation required; new entries blocked.",
     );
+  if (!record.checkpoint.feed)
+    throw Error("Legacy position lacks a bound feed. Reconciliation required.");
+  if ((record.checkpoint.pendingExit?.requestedAt ?? 0) > now)
+    throw Error("Queued exit is in the future. Reconciliation required.");
   const session = AlgoSession.restore(record.checkpoint),
     pair = premiumFeed.parse(record.pair);
-  const c = record.checkpoint.candidate;
-  if (
-    pair.index !== session.options.index ||
-    pair.expiry !== c.expiry ||
-    pair[c.side].strike !== c.strike ||
-    pair.CE.id === pair.PE.id
-  )
-    throw Error("Saved feed does not identify the open contract.");
+  session.bindFeed(pair);
   return { session, pair };
 }

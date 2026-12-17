@@ -3,6 +3,7 @@ import {
   dateIST,
   indexFiveMinuteBars,
   premiumSettings,
+  premiumFeed,
   premiumSignal,
   simulate,
   uniquePremiumBars,
@@ -12,6 +13,7 @@ import {
   type Trade,
 } from "./premium";
 import type { Bar } from "./indices";
+import type { Pair } from "./chain";
 import { ManagedPaper, type ManagedPaperCheckpoint } from "./managed-paper";
 
 export const algoModes = [
@@ -36,6 +38,8 @@ export type Phase =
   | "Stopped"
   | "Data unavailable";
 export type AlgoCheckpoint = Readonly<{
+  feed?: Pair;
+  pendingExit?: { requestedAt: number; eligibleAt: number };
   mode: AlgoMode;
   options: PremiumSettings;
   day: string;
@@ -68,6 +72,8 @@ export class AlgoSession {
   private contract?: Candidate;
   private at = 0;
   private exitAt?: number;
+  private requestedAt?: number;
+  private feed?: Pair;
   private expiry?: string;
   view: AlgoView;
   constructor(
@@ -90,6 +96,27 @@ export class AlgoSession {
       choices: [],
     };
   }
+  bindFeed(input: Pair) {
+    const pair = premiumFeed.parse(input);
+    const c = this.contract;
+    if (
+      pair.index !== this.options.index ||
+      pair.CE.id === pair.PE.id ||
+      (c &&
+        (pair.expiry !== c.expiry ||
+          pair[c.side].strike !== c.strike ||
+          (this.feed &&
+            (["CE", "PE"] as const).some(
+              (side) =>
+                this.feed![side].id !== pair[side].id ||
+                this.feed![side].strike !== pair[side].strike,
+            ))))
+    )
+      throw Error(
+        "Paper feed does not match the locked contract. Reconciliation required.",
+      );
+    this.feed = pair;
+  }
   checkpoint(): AlgoCheckpoint | undefined {
     const risk = this.risk?.checkpoint();
     if (!this.live || !risk || !this.contract) return undefined;
@@ -98,6 +125,11 @@ export class AlgoSession {
       options: this.options,
       day: this.day,
       candidate: this.contract,
+      feed: this.feed,
+      pendingExit:
+        this.exitAt === undefined
+          ? undefined
+          : { requestedAt: this.requestedAt!, eligibleAt: this.exitAt },
       at: this.at,
       risk,
     });
@@ -141,10 +173,25 @@ export class AlgoSession {
         "Saved session contract or entry does not match risk position.",
       );
     s.contract = structuredClone(c);
+    if (saved.feed) s.bindFeed(saved.feed);
+    if (saved.pendingExit !== undefined) {
+      const { requestedAt, eligibleAt } = saved.pendingExit;
+      if (
+        !Number.isSafeInteger(requestedAt) ||
+        requestedAt < saved.at + 60 ||
+        eligibleAt !== (Math.floor(requestedAt / 60) + 1) * 60 ||
+        eligibleAt < p.nextOpenSec ||
+        eligibleAt > s.cutoff
+      )
+        throw Error("Invalid queued exit. Reconciliation required.");
+      s.requestedAt = requestedAt;
+      s.exitAt = eligibleAt;
+    }
     s.at = saved.at;
     s.expiry = c.expiry;
     s.view = {
       phase: "Data unavailable",
+      exitAt: s.exitAt,
       time: p.nextOpenSec,
       signal: s.contract,
       at: saved.at,
@@ -374,6 +421,7 @@ export class AlgoSession {
       if (this.exitAt !== undefined) throw Error("Exit already requested.");
       // The live clock is truncated to seconds. The current minute's open
       // may already have passed even when the displayed second is zero.
+      this.requestedAt = now;
       this.exitAt = (Math.floor(now / 60) + 1) * 60;
       this.view = {
         ...this.view,
@@ -430,7 +478,10 @@ export class AlgoSession {
       }
       const expiredExit =
         this.risk && this.exitAt !== undefined && now - this.exitAt > 90;
-      if (expiredExit) this.exitAt = undefined;
+      if (expiredExit) {
+        this.exitAt = undefined;
+        this.requestedAt = undefined;
+      }
       let trade: Trade | string;
       try {
         trade = this.risk
@@ -506,9 +557,9 @@ export class AlgoSession {
         time,
         choices: [],
         at: this.at,
-        exitAt: phase === "Open" ? this.exitAt : undefined,
+        exitAt: phase === "Closed" ? undefined : this.exitAt,
         note:
-          expiredExit && phase === "Open"
+          expiredExit && phase !== "Closed"
             ? "Stale exit quote. Request a fresh exit."
             : phase === "Open" && this.exitAt
               ? "Exit requested. Waiting for the next eligible candle to close."
