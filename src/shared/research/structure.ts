@@ -1,3 +1,5 @@
+import { dayOpen } from "../chart-strategies";
+import type { KnownLevel } from "../market-intelligence/types";
 import {
   aligned,
   beyond,
@@ -16,13 +18,20 @@ function structure(fake: boolean): Module {
     version: "1.0.0",
     create() {
       let pending:
-        | { at: number; d: Side; level: number; stop: number; broken?: number }
+        | {
+            at: number;
+            d: Side;
+            level: number;
+            stop: number;
+            swept: { price: number; knownSec?: number };
+            broken?: number;
+          }
         | undefined;
       return (c) => {
         const { p, b, step, now, opening, prior, highs, lows, zones } = c;
         if (fake && !opening) return "Opening range incomplete";
         if (pending) {
-          const { at, d, level, stop, broken } = pending;
+          const { at, d, level, stop, broken, swept } = pending;
           const limit = (fake ? p.fakeWait : p.chochWait) * step;
           if (now - at > limit || beyond(stop, opposite(b, d), d))
             pending = undefined;
@@ -51,6 +60,20 @@ function structure(fake: boolean): Module {
             return {
               detected: at,
               side: d,
+              // A CHoCH retest is of the structure level, not the swept level.
+              // The research transition has already enforced it when configured.
+              breakout:
+                swept.knownSec === undefined
+                  ? undefined
+                  : {
+                      kind: "SWEEP_REVERSAL",
+                      level: {
+                        price: swept.price,
+                        knownSec: swept.knownSec,
+                      } satisfies KnownLevel,
+                      breakoutCloseSec: at,
+                      requireRetest: false,
+                    },
               stop: buffer(c, d, stop),
               t1,
               target: fake
@@ -76,16 +99,30 @@ function structure(fake: boolean): Module {
           )
             continue;
           const swings = d === 1 ? lows : highs;
-          const refs = (fake ? [opening] : [opening, prior]).flatMap((v) =>
-            v ? [d === 1 ? v.low : v.high] : [],
-          );
-          if (!fake) refs.push(...swings);
+          const open = dayOpen(b.time);
+          const refs: { price: number; knownSec?: number }[] = [];
+          if (opening)
+            refs.push({
+              price: d === 1 ? opening.low : opening.high,
+              knownSec: open + p.openingMinutes * 60,
+            });
+          if (!fake && prior)
+            refs.push({
+              price: d === 1 ? prior.low : prior.high,
+              knownSec: open,
+            });
+          if (!fake) {
+            const times = d === 1 ? c.lowKnownSecs : c.highKnownSecs;
+            refs.push(
+              ...swings.map((price, i) => ({ price, knownSec: times?.[i] })),
+            );
+          }
           const stop = opposite(b, d);
           const swept = refs.find(
-            (v) =>
-              beyond(b.close, v, d) &&
-              beyond(v, stop, d) &&
-              Math.abs(v - stop) >= p.penetration * b.atr,
+            ({ price }) =>
+              beyond(b.close, price, d) &&
+              beyond(price, stop, d) &&
+              Math.abs(price - stop) >= p.penetration * b.atr,
           );
           if (
             swept === undefined ||
@@ -94,7 +131,7 @@ function structure(fake: boolean): Module {
             continue;
           const equal =
             swings.filter(
-              (v) => Math.abs(v - swept) <= p.equalTolerance * b.atr,
+              (v) => Math.abs(v - swept.price) <= p.equalTolerance * b.atr,
             ).length >= 2;
           zones.push({
             name: fake
@@ -102,13 +139,13 @@ function structure(fake: boolean): Module {
               : equal
                 ? "Equal level sweep"
                 : "Liquidity sweep",
-            high: swept,
-            low: swept,
+            high: swept.price,
+            low: swept.price,
             from: b.time,
             to: b.time,
             side: d,
           });
-          pending = { at: now, d, level, stop };
+          pending = { at: now, d, level, stop, swept };
           break;
         }
       };

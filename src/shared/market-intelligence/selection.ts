@@ -1,4 +1,5 @@
 import { high, low, body } from "../research/indicators";
+import { evaluate } from "../research/engine";
 import { parameters, type Settings } from "../research/config";
 import { analyzeBreakout, clamp01, type BreakoutAssessment } from "./breakout";
 import { volumeRatio } from "./indicators";
@@ -427,6 +428,52 @@ function breakoutMatchesSignal(
     return false;
   return true;
 }
+// Reproduce these stateful research origins against the available primary
+// history, as of the original confirmation (also for deferred candidates).
+// Never infer a swept level or compression edge from a final stop/target.
+function requiresOriginEvidence(strategy: string): boolean {
+  return [
+    "Volatility Compression Breakout",
+    "Opening Range Fake Breakout",
+    "Liquidity Sweep + CHoCH",
+  ].includes(strategy);
+}
+function matchesResearchOrigin(
+  origin: CandidateSignal,
+  evidence: BreakoutAttempt,
+  bars: readonly import("../chart-strategies").Candle[],
+  p: Settings,
+): boolean {
+  const prefix = bars.filter(
+    (b) => b.time + p.primary * 60 <= origin.confirmed,
+  );
+  const source = evaluate(
+    prefix,
+    origin.confirmed,
+    p,
+    [origin.strategy],
+    p.primary,
+  ).signals.find(
+    (s) =>
+      s.detected === origin.detected &&
+      s.confirmed === origin.confirmed &&
+      s.side === origin.side &&
+      s.version === origin.version &&
+      Math.abs(s.entry - origin.entry) <= 1e-7 &&
+      Math.abs(s.stop - origin.stop) <= 1e-7 &&
+      Math.abs(s.target - origin.target) <= 1e-7,
+  );
+  const expected = source?.breakout;
+  return (
+    !!expected &&
+    evidence.kind === expected.kind &&
+    evidence.breakoutCloseSec === expected.breakoutCloseSec &&
+    evidence.level.knownSec === expected.level.knownSec &&
+    Math.abs(evidence.level.price - expected.level.price) <= 1e-7 &&
+    evidence.requireRetest === expected.requireRetest &&
+    !evidence.opposingLevels?.length
+  );
+}
 function correlate(
   a: Pick<SelectedReference, "side" | "entry" | "confirmed" | "family">,
   b: Pick<SelectedReference, "side" | "entry" | "confirmed" | "family">,
@@ -687,7 +734,20 @@ export function selectStrategies(
         reasons.push("VERIFIED_BREAKOUT_CONTEXT_REQUIRED");
       if (evidence) {
         if (
-          !breakoutMatchesSignal(signal, originalConfirmed, evidence, derived)
+          !breakoutMatchesSignal(
+            signal,
+            originalConfirmed,
+            evidence,
+            derived,
+          ) ||
+          (input.researchSettings &&
+            requiresOriginEvidence(origin.strategy) &&
+            !matchesResearchOrigin(
+              origin,
+              evidence,
+              primary.bars,
+              input.researchSettings,
+            ))
         )
           reasons.push("BREAKOUT_EVIDENCE_MISMATCH");
         else {

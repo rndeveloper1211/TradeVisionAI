@@ -87,7 +87,7 @@ function Result({
             : last.close > last.open
               ? "Bullish"
               : "Bearish"}{" "}
-          · Volume {last.volume ?? "N/A"}
+          · Reported volume (unverified) {last.volume ?? "N/A"}
         </p>
       )}
       {r.developing && (

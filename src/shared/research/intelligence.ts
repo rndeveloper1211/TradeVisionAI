@@ -58,7 +58,7 @@ export class ResearchStream {
         previous: this.previous,
         signals: run.signals
           .filter((s) => s.confirmed === t)
-          .map((s) => fromResearchSignal(s, index, p.primary)),
+          .map((s) => fromResearchSignal(s, index, p.primary, s.breakout)),
       });
     if (
       asOf - decision > config.maxDecisionLagSec ||

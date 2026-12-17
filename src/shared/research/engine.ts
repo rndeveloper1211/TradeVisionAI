@@ -12,6 +12,7 @@ import { big, momentum } from "./trend";
 import { fake, sweep } from "./structure";
 import { pullback, reversion } from "./vwap";
 import { smc } from "./smc";
+import type { SpotInput } from "../market-intelligence/types";
 
 export const modules = [
   orb,
@@ -58,6 +59,7 @@ export function evaluate(
   selected = modules.map((m) => m.name),
   base = 1,
   minuteInput?: Candle[],
+  volumeReliability: SpotInput["volumeReliability"] = "UNAVAILABLE",
 ): Run {
   const p = parameters.parse(settings),
     step = p.primary * 60;
@@ -91,6 +93,8 @@ export function evaluate(
     opening: Context["opening"];
   let highs: number[] = [],
     lows: number[] = [],
+    highKnownSecs: number[] = [],
+    lowKnownSecs: number[] = [],
     li = 0,
     hi = 0,
     lowerOK = true;
@@ -110,6 +114,8 @@ export function evaluate(
         calc = indicators(p);
         highs = [];
         lows = [];
+        highKnownSecs = [];
+        lowKnownSecs = [];
       }
       continuous = row.time === session;
       lowerOK = true;
@@ -119,7 +125,12 @@ export function evaluate(
       opening = undefined;
       runners = enabled.map((m) => m.create());
     } else if (prev && row.time !== prev.time + step) continuous = false;
-    const b = calc(row),
+    // A numeric CSV or spot-volume field is not evidence of traded volume.
+    const b = calc(
+        volumeReliability === "RELIABLE_SAME_INSTRUMENT"
+          ? row
+          : { ...row, volume: undefined },
+      ),
       now = b.time + step;
     if (today.length * step === p.openingMinutes * 60 && continuous)
       opening = { high: high(today), low: low(today) };
@@ -128,8 +139,14 @@ export function evaluate(
     if (window.length === 2 * p.pivot + 1) {
       const pivot = window[p.pivot]!,
         others = window.filter((v) => v !== pivot);
-      if (pivot.high > high(others)) highs.push(pivot.high);
-      if (pivot.low < low(others)) lows.push(pivot.low);
+      if (pivot.high > high(others)) {
+        highs.push(pivot.high);
+        highKnownSecs.push(window.at(-1)!.time + step);
+      }
+      if (pivot.low < low(others)) {
+        lows.push(pivot.low);
+        lowKnownSecs.push(window.at(-1)!.time + step);
+      }
     }
     while (hi < higher.length && higher[hi]!.time + p.higher * 60 <= now) hi++;
     while (li < lower.length && lower[li]!.time + p.confirmation * 60 <= now)
@@ -151,6 +168,8 @@ export function evaluate(
       prior,
       highs,
       lows,
+      highKnownSecs,
+      lowKnownSecs,
       zones,
       higher:
         h && h.time >= open && now - h.time < 2 * p.higher * 60 ? h : undefined,

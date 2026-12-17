@@ -141,6 +141,11 @@ it("runs a synthetic chronological holdout, charging costs before reporting resu
     [candidate.strategy],
     options,
   );
+  expect(r.scope).toEqual({
+    mode: "INDEPENDENT_STRATEGY_PREMIUM_RESEARCH",
+    marketSelectionApplied: false,
+    managedPortfolioLimitsApplied: false,
+  });
   expect(r.tested).toBe(1);
   expect(r.holdout?.trades).toBe(1);
   expect(r.holdout?.netPaise).toBe(8900);

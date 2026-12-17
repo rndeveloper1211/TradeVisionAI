@@ -192,7 +192,15 @@ export function evaluatePremiumSession(
   )
     return fail("UNRELIABLE_SPOT_VOLUME");
   const sessionEnd = current.openSec + SESSION_SEC;
-  const references = evaluate(spot, sessionEnd, settings, [candidate.strategy])
+  const references = evaluate(
+    spot,
+    sessionEnd,
+    settings,
+    [candidate.strategy],
+    1,
+    undefined,
+    dataset.reliableSpotVolume ? "RELIABLE_SAME_INSTRUMENT" : "UNAVAILABLE",
+  )
     .signals.filter(
       (s) => s.confirmed > current.openSec && s.confirmed < sessionEnd,
     )

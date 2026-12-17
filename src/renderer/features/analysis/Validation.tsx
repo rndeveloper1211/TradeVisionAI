@@ -110,11 +110,12 @@ export function Validation({
   }
   return (
     <details>
-      <summary>Option validation · Walk-forward</summary>
+      <summary>Independent option strategy validation · Walk-forward</summary>
       <p>
-        Selected rules · Independent of the regime filter · One lot · Fixed, ATR
-        and swing stops · Full exit at T2 or 15 min. Spot CSV alone is
-        insufficient.
+        Selected rules · No market regime/strategy selection filter or managed
+        portfolio risk limits · One lot · Fixed, ATR and swing stops · Full exit
+        at T2 or 15 min. Results do not validate the combined pipeline. Spot CSV
+        alone is insufficient.
       </p>
       <label>
         Spot + mapped premiums JSON
@@ -151,6 +152,8 @@ export function Validation({
       {result && (
         <>
           <p>
+            {result.scope.mode === "INDEPENDENT_STRATEGY_PREMIUM_RESEARCH" &&
+              "Independent rule results · Not combined-system performance · "}
             {result.instrument} · {result.source.classification} ·{" "}
             {result.source.datasetId} · {result.source.source}
           </p>

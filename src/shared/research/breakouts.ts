@@ -101,6 +101,12 @@ export const compression: Module = {
           return {
             side: d,
             detected: old.from + step * p.compressionBars,
+            breakout: {
+              kind: "CONTINUATION",
+              level: { price: d === 1 ? old.high : old.low, knownSec: old.to },
+              breakoutCloseSec: now,
+              requireRetest: false,
+            },
             stop: p.compressionStopATR
               ? b.close - d * b.atr * p.compressionStopATR
               : d === 1

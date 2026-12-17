@@ -1,6 +1,7 @@
 import type { Candle } from "../chart-strategies";
 import type { Point } from "./indicators";
 import type { Settings } from "./config";
+import type { BreakoutAttempt } from "../market-intelligence/types";
 export type Side = 1 | -1;
 export const sides: Side[] = [1, -1];
 export const extreme = (b: Candle, d: Side) => (d === 1 ? b.high : b.low);
@@ -24,6 +25,8 @@ export type Setup = {
   target?: number;
   t1?: number;
   note?: string;
+  /** Originating price-action evidence, not execution authority. */
+  breakout?: BreakoutAttempt;
 };
 export type Context = {
   p: Settings;
@@ -37,6 +40,9 @@ export type Context = {
   prior?: Level & { close: number };
   highs: number[];
   lows: number[];
+  /** Knowledge times aligned with the confirmed swing arrays. */
+  highKnownSecs?: number[];
+  lowKnownSecs?: number[];
   lower: Candle[];
   higher?: Candle;
   zones: Zone[];
