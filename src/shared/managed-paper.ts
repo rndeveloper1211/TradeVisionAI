@@ -1,9 +1,11 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 import type { Bar } from "./indices";
 import type { Candidate } from "./algo";
 import type { Trade, PremiumSettings } from "./premium";
 import {
   advancePaperTrade,
+  candleCloseSec,
+  validateDailyRiskState,
   closePaperTradeAtQuote,
   defaultTradeConfig,
   initialStop,
@@ -70,6 +72,12 @@ function candle(contractId: string, b: Bar): PremiumCandle {
   };
 }
 
+export type ManagedPaperCheckpoint = Readonly<{
+  settings: RiskSettings;
+  ledger: DailyRiskState;
+  position: PaperTradeState;
+  identity: Trade;
+}>;
 export class ManagedPaper {
   private position?: PaperTradeState;
   private readonly limits;
@@ -77,9 +85,11 @@ export class ManagedPaper {
   constructor(
     readonly settings: RiskSettings,
     public ledger: DailyRiskState,
+    recovery?: Readonly<{ position: PaperTradeState; identity: Trade }>,
   ) {
     const r = riskSettings.parse(settings);
-    if (ledger.positions.length)
+    validateDailyRiskState(ledger);
+    if (ledger.positions.length && !recovery)
       throw Error("Unresolved paper position. New managed entries blocked.");
     this.limits = {
       riskBps: paise(r.percent),
@@ -89,7 +99,127 @@ export class ManagedPaper {
       cooldownSec: r.cooldown * 60,
       maxQuoteAgeSec: 90,
     };
+    if (recovery) this.restorePosition(recovery.position, recovery.identity);
   }
+  get hasOpenPosition(): boolean {
+    return (this.position?.remainingLots ?? 0) > 0;
+  }
+  checkpoint(): ManagedPaperCheckpoint | undefined {
+    if (!this.hasOpenPosition) return undefined;
+    return structuredClone({
+      settings: this.settings,
+      ledger: this.ledger,
+      position: this.position!,
+      identity: this.identity,
+    });
+  }
+  static restore(checkpoint: ManagedPaperCheckpoint): ManagedPaper {
+    if (!checkpoint || !checkpoint.position || !checkpoint.identity)
+      throw Error("Invalid managed position checkpoint.");
+    return new ManagedPaper(
+      structuredClone(checkpoint.settings),
+      structuredClone(checkpoint.ledger),
+      structuredClone(checkpoint),
+    );
+  }
+  private restorePosition(p: PaperTradeState, identity: Trade) {
+    const reserved = this.ledger.positions[0];
+    if (
+      this.ledger.positions.length !== 1 ||
+      !reserved ||
+      reserved.tradeId !== p.tradeId ||
+      reserved.contractId !== p.contractId ||
+      p.remainingLots <= 0 ||
+      !Number.isSafeInteger(p.lastObservedSec) ||
+      p.lastObservedSec > this.ledger.nowSec ||
+      p.lastObservedSec < p.nextOpenSec ||
+      identity.day !== reserved.openedDay ||
+      (identity.side !== "CE" && identity.side !== "PE") ||
+      !identity.expiry ||
+      !Number.isFinite(identity.strike) ||
+      (identity.strike ?? 0) <= 0 ||
+      !Array.isArray(p.history) ||
+      !Array.isArray(p.exits)
+    )
+      throw Error("Saved position identity or times are inconsistent.");
+    const history = p.history.filter((b) => b.openSec < p.entrySec);
+    let rebuilt = openPaperTrade({
+      tradeId: p.tradeId,
+      contractId: p.contractId,
+      entrySec: p.entrySec,
+      durationSec: p.durationSec,
+      entryPaise: p.entryPaise,
+      initialStopPaise: p.initialStopPaise,
+      exitBySec: p.deadlineSec,
+      history,
+      config: p.config,
+    });
+    for (const bar of p.history.filter((b) => b.openSec >= p.entrySec)) {
+      if (!rebuilt.remainingLots)
+        throw Error("Checkpoint has candles after final exit.");
+      rebuilt = advancePaperTrade(rebuilt, bar, candleCloseSec(bar));
+    }
+    const exposure = tradeExposure(rebuilt);
+    if (
+      !rebuilt.remainingLots ||
+      (
+        [
+          "entryFillPaise",
+          "stopPaise",
+          "target1Paise",
+          "target2Paise",
+          "remainingLots",
+          "target1Hit",
+          "highWaterPaise",
+          "realizedNetPaise",
+          "lastMarkPaise",
+          "nextOpenSec",
+          "ambiguousBars",
+        ] as const
+      ).some((k) => rebuilt[k] !== p[k]) ||
+      (
+        [
+          "remainingLots",
+          "realizedNetPaise",
+          "unrealizedNetPaise",
+          "reservedRiskPaise",
+          "reservedCashPaise",
+        ] as const
+      ).some((k) => exposure[k] !== reserved[k]) ||
+      rebuilt.exits.length !== p.exits.length ||
+      rebuilt.exits.some((x, i) => {
+        const y = p.exits[i]!;
+        return (
+          (
+            [
+              "reason",
+              "lots",
+              "referencePaise",
+              "fillPaise",
+              "eventSec",
+              "atOpen",
+              "netBeforeFeesPaise",
+            ] as const
+          ).some((k) => x[k] !== y[k]) ||
+          !Number.isSafeInteger(y.observedSec) ||
+          y.observedSec < x.observedSec ||
+          y.observedSec > p.lastObservedSec
+        );
+      })
+    )
+      throw Error("Saved position failed replay/accounting reconciliation.");
+    this.position = {
+      ...rebuilt,
+      lastObservedSec: p.lastObservedSec,
+      exits: structuredClone(p.exits),
+    };
+    this.identity = structuredClone(identity);
+  }
+  currentTrade(): Trade {
+    if (!this.position) throw Error("No managed paper position.");
+    return this.snapshot();
+  }
+
   private record(p: PaperTradeState, now: number, state = this.ledger) {
     const revision =
       state.positions.find((x) => x.tradeId === p.tradeId)!.revision + 1;
@@ -219,12 +349,23 @@ export class ManagedPaper {
     this.record(p, now, approval.state);
   }
   close(now: number, price: number) {
-    const p = this.position!;
+    const p = this.position;
+    if (!p || !p.remainingLots) throw Error("No open managed position.");
+    return this.closeAtQuote(now, p.contractId, p.nextOpenSec, price);
+  }
+  closeAtQuote(
+    now: number,
+    contractId: string,
+    quoteSec: number,
+    price: number,
+  ) {
+    const p = this.position;
+    if (!p || !p.remainingLots) throw Error("No open managed position.");
     this.record(
       closePaperTradeAtQuote(p, {
         kind: "OPTION_PREMIUM",
-        contractId: p.contractId,
-        quoteSec: p.nextOpenSec,
+        contractId,
+        quoteSec,
         nowSec: now,
         premiumPaise: paise(price),
         maxQuoteAgeSec: this.limits.maxQuoteAgeSec,
@@ -244,6 +385,12 @@ export class ManagedPaper {
     liveNow: number | undefined,
     exitAt?: number,
   ): Trade | string {
+    if (
+      this.hasOpenPosition &&
+      this.position!.contractId !==
+        [o.index, c.expiry, c.strike, c.side].join("/")
+    )
+      throw Error("Open managed contract identity mismatch.");
     this.identity = {
       day,
       side: c.side,

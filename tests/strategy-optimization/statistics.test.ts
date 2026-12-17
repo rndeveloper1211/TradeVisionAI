@@ -70,7 +70,12 @@ describe("diagnostics", () => {
     expect(regimePerformance([row(days[0]!, null)], 1000)).toBeNull();
   });
   it("compares only one-coordinate training trials", () => {
-    const b = { ...candidate, id: "b", coordinates: { atr: 3 } };
+    const b = {
+      ...candidate,
+      id: "b",
+      coordinates: { atr: 3 },
+      settings: { ...candidate.settings, atr: 3 },
+    };
     const c = { ...candidate, id: "c", coordinates: { atr: 3, other: 4 } };
     expect(
       parameterSensitivity(

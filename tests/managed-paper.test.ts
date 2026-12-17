@@ -86,7 +86,7 @@ it("rejects insufficient budget, stale quotes and incomplete ATR history", () =>
     fixture({}, true),
     fixture({ stop: "ATR" }),
   ]) {
-    s.advance(at(2), s.live ? at(2) + 31 : at(2));
+    s.advance(s.live ? at(3) : at(2), s.live ? at(3) + 31 : at(2));
     expect(s.view.phase).toBe("Stopped");
     expect(risk.ledger.tradesToday).toBe(0);
     expect(s.view.trade).toBeUndefined();
@@ -110,13 +110,13 @@ it("takes a partial and applies the fixed trail only on a later candle", () => {
 });
 it("waits for the queued live exit open and a completed bar", () => {
   const { s, risk } = fixture({}, true);
-  s.advance(at(2), at(2) + 2);
-  s.exit(at(2) + 3);
   s.advance(at(3), at(3) + 2);
-  expect(s.view.phase).toBe("Open");
+  s.exit(at(3) + 3);
   s.advance(at(4), at(4) + 2);
+  expect(s.view.phase).toBe("Open");
+  s.advance(at(5), at(5) + 2);
   expect(s.view.trade).toMatchObject({
-    exitTime: at(3),
+    exitTime: at(4),
     exit: 99.9,
     status: "Manual exit",
     net: -90,

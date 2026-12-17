@@ -176,7 +176,7 @@ same completed candle do not advance counts, and a return to the stable
 regime clears pending. New session or skipped decision resets classification
 to current raw state, not invented intermediate confirmations. Unavailable
 data or UNCERTAIN regime overrides immediately on a new decision. Repeated
-polls preserve the sealed regime state even if the decision-lag window expires;
+polls preserve the sealed ready regime state even if the decision-lag window expires. A close first observed with unavailable data is not sealed; it may recover within the freshness window using the last ready hysteresis anchor;
 current observation quality separately vetoes selection. This avoids clearing
 hysteresis every time an intrabar poll is too late for the previous close. On
 recovery at a new close, reconfirm as required; never use a stale stable label
@@ -301,10 +301,10 @@ Stable keys are (instrument, timeframe, strategy, version, side, detected,
 confirmed), plus setup key omitting confirmed. Duplicate keys within a batch
 are ambiguous/rejected (including collisions with differing geometry); previously
 selected signal/setup keys are retained to prevent repeated entries. One
-decision per completed close is finalized, including NO_TRADE (repeated polls
+ready decision per completed close is finalized, including NO_TRADE (repeated polls
 return DECISION_ALREADY_PROCESSED and preserve state). Only finalize once
 the entire reference batch is available; do not separately select each
-strategy, and do not reuse returned state across streams or research settings.
+strategy, and do not reuse returned state across streams or research settings. Evidence must correspond to the signal’s original detection/confirmation, not an unrelated earlier breakout. An otherwise qualified signal awaiting breakout follow-through may be retained in pendingBreakouts. On a later completed close it is re-evaluated with fresh entry geometry, frozen original stop/target, expiry and intervening level-touch checks. Risk/reward, eligibility, quality and conflict checks still apply. A stale input signal alone cannot authorize entry. The selected reference includes originalConfirmed when deferred.
 Keep the ledger in the host's serialized persistent journal; the pure
 module does not guarantee concurrent process safety, and seen keys grow
 until explicitly archived by the host with durable deduplication.

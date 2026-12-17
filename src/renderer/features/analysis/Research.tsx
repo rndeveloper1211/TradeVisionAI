@@ -7,8 +7,8 @@ import {
 } from "../../../shared/research/config";
 import { modules, evaluate } from "../../../shared/research/engine";
 import {
-  simulateReferences,
-  statistics,
+  simulateReferenceReport,
+  referenceStatistics,
 } from "../../../shared/research/performance";
 import { readReplay } from "../../../shared/research/replay";
 import type { Request, Report } from "../../../shared/research/request";
@@ -49,7 +49,7 @@ function Result({
   const run = r.run,
     last = run?.bars.at(-1);
   const trades =
-    run && replay ? simulateReferences(run.signals, replay, p) : [];
+    run && replay ? simulateReferenceReport(run.signals, replay, p) : [];
   return (
     <section>
       <strong>
@@ -106,7 +106,7 @@ function Result({
       )}
       {run && <b>Raw strategy references · Before market filters</b>}
       {run?.status.map((s) => {
-        const stats = statistics(
+        const stats = referenceStatistics(
           trades.filter((t) => t.strategy === s.strategy),
         );
         const ref = s.signal;
@@ -131,7 +131,12 @@ function Result({
             )}
             {replay && (
               <span>
-                {stats.n} closed simulations{" "}
+                {stats.n} closed simulations · {stats.coverage.references}{" "}
+                references{" "}
+                {!stats.coverage.complete &&
+                  `· Performance withheld: ${stats.coverage.missingEntry} missing entries, ${stats.coverage.incompleteExit} incomplete exits`}
+                {stats.coverage.skippedOverlap > 0 &&
+                  ` · ${stats.coverage.skippedOverlap} overlapping references skipped`}
                 {stats.win !== undefined &&
                   " · " +
                     (stats.win * 100).toFixed(1) +

@@ -23,6 +23,11 @@ import "../indices/indices.css";
 import "./algo.css";
 import { RiskControls } from "./RiskControls";
 import {
+  readLivePaperRecord,
+  livePaperRecord,
+  resumeLivePaper,
+} from "../../../shared/paper-recovery";
+import {
   ManagedPaper,
   riskDefaults,
   riskSettings,
@@ -44,15 +49,8 @@ function savedRisk() {
   }
 }
 const haltKey = "tradevision.paper.halted";
-function liveLedger(now: number) {
-  const saved = localStorage.getItem(ledgerKey);
-  if (!saved) return createDailyRiskState(now);
-  const state: DailyRiskState = JSON.parse(saved);
-  if (state.sessionDay !== dateIST(now) && state.sessionDay < dateIST(now))
-    return createDailyRiskState(now);
-  if (state.sessionDay !== dateIST(now) || state.nowSec > now)
-    throw Error("Check the saved paper session date.");
-  return state;
+function savedLiveRecord(now: number) {
+  return readLivePaperRecord(localStorage.getItem(ledgerKey), now);
 }
 
 const seconds = () => Math.floor(Date.now() / 1000);
@@ -122,6 +120,14 @@ export function AlgoPanel({
   const [halted, halt] = useState(() => localStorage.getItem(haltKey) === "1");
   const [ledger, showLedger] = useState<DailyRiskState>();
   const storageFailed = useRef(false);
+  const activePair = useRef<Pair | undefined>(undefined);
+  const [savedOpen, setSavedOpen] = useState(() => {
+    try {
+      return savedLiveRecord(seconds()).ledger.positions.length > 0;
+    } catch {
+      return true;
+    }
+  });
   const [mode, select] = useState<AlgoMode>(algoModes[0]);
   const [automatic, setAutomatic] = useState(true);
   const [selection, setSelection] = useState<ChainIntent>();
@@ -211,14 +217,19 @@ export function AlgoPanel({
   useEffect(() => {
     report(running ? view!.phase : "");
   }, [running, view, report]);
-  function sync(s: AlgoSession) {
+  function sync(s: AlgoSession, dataPair?: Pair) {
     if (session.current !== s) return;
     const v = s.view;
+    if (dataPair) activePair.current = dataPair;
     if (s.risk) {
       showLedger(s.risk.ledger);
       if (s.live)
         try {
-          localStorage.setItem(ledgerKey, JSON.stringify(s.risk.ledger));
+          localStorage.setItem(
+            ledgerKey,
+            JSON.stringify(livePaperRecord(s, activePair.current)),
+          );
+          setSavedOpen(s.risk.hasOpenPosition);
         } catch {
           storageFailed.current = true;
           warn(
@@ -322,7 +333,7 @@ export function AlgoPanel({
         s.ingest(r.premium, !!r.autoPair);
         s.advance(Math.floor((now - 2) / 60) * 60, now);
         warn("");
-        sync(s);
+        sync(s, q);
       } catch (e) {
         if (!cancelled && session.current === s)
           warn((e as Error).message + " · Data unavailable, retrying");
@@ -345,9 +356,46 @@ export function AlgoPanel({
     showPair(undefined);
     play(false);
   }
+  function resumeSaved() {
+    try {
+      const { session: s, pair: p } = resumeLivePaper(
+        savedLiveRecord(seconds()),
+        seconds(),
+      );
+      source(true);
+      enable(true);
+      setAutomatic(false);
+      setOptions(s.options);
+      select(s.mode);
+      configure(s.risk!.settings);
+      assign({
+        expiry: p.expiry,
+        ce: p.CE.id,
+        pe: p.PE.id,
+        ceStrike: String(p.CE.strike),
+        peStrike: String(p.PE.strike),
+      });
+      showPair(p);
+      session.current = s;
+      sync(s, p);
+      warn("");
+    } catch (e) {
+      warn((e as Error).message);
+    }
+  }
   function start() {
     try {
+      // A missing checkpoint or an interrupted position blocks BOTH managed
+      // and unmanaged new live sessions; restart/rollover cannot clear it.
+      const stored = live ? savedLiveRecord(seconds()) : undefined;
+      if (stored?.ledger.positions.length)
+        throw Error(
+          "Unresolved managed position. Resume or reconcile before any new live paper entry.",
+        );
+      if (live && storageFailed.current)
+        throw Error("Paper ledger unavailable.");
       reset();
+      activePair.current = undefined;
       const today = live ? dateIST(seconds()) : day;
       if (halted || localStorage.getItem(haltKey) === "1")
         throw Error("Entries paused.");
@@ -357,7 +405,7 @@ export function AlgoPanel({
         throw Error("Paper ledger unavailable.");
       const state = managed
         ? live
-          ? liveLedger(seconds())
+          ? stored!.ledger
           : createDailyRiskState(Date.parse(today + "T09:15:00+05:30") / 1000)
         : undefined;
       const s = new AlgoSession(
@@ -526,7 +574,12 @@ export function AlgoPanel({
         ledger={ledger}
         toggle={() => {
           halt(!halted);
-          if (!halted && session.current && !session.current.view.trade?.entry)
+          if (
+            !halted &&
+            session.current &&
+            !session.current.risk?.hasOpenPosition &&
+            !session.current.view.trade?.entry
+          )
             action((s) => s.stop());
           try {
             localStorage.setItem(haltKey, halted ? "0" : "1");
@@ -675,6 +728,7 @@ export function AlgoPanel({
             <Button
               variant="primary"
               disabled={
+                (live && savedOpen) ||
                 halted ||
                 busy ||
                 !valid ||
@@ -710,7 +764,7 @@ export function AlgoPanel({
                 >
                   {view?.exitAt ? "Exit queued" : "Exit virtual position"}
                 </Button>
-              ) : (
+              ) : session.current?.risk?.hasOpenPosition ? null : (
                 <Button onClick={() => action((s) => s.stop())}>
                   {unavailable ? "End incomplete session" : "Stop session"}
                 </Button>
@@ -718,7 +772,25 @@ export function AlgoPanel({
             </>
           )}
         </div>
-        {error && live && open && (
+        {!running && savedOpen && (
+          <p role="alert">
+            A saved managed position requires reconciliation.{" "}
+            <Button onClick={resumeSaved}>Resume saved position</Button>
+          </p>
+        )}
+        {unavailable && session.current?.risk?.hasOpenPosition && (
+          <p role="alert">
+            Managed position retained. Wait for missing candles or explicitly
+            reconcile at a fresh identified premium close.
+            <Button
+              onClick={() => action((s) => s.reconcileAtFreshQuote(now()))}
+            >
+              Protective quote exit
+            </Button>
+            {!live && <Button onClick={step}>Retry next minute</Button>}
+          </p>
+        )}
+        {error && live && open && !session.current?.risk?.hasOpenPosition && (
           <Button onClick={() => action((s) => s.abandon())}>
             End without a fill
           </Button>

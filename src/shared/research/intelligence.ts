@@ -83,7 +83,10 @@ export class ResearchStream {
           throw Error("Primary and minute OHLC disagree");
       }
     }
-    if (this.last?.decisionSec === decision) {
+    if (
+      this.last?.decisionSec === decision &&
+      (replay || !this.last.regimeState.unavailable)
+    ) {
       if (
         !replay &&
         !candles.some((b) => b.time === decision - baseMinutes * 60)

@@ -37,6 +37,17 @@ it("replays skipped boundaries exactly as sequential decisions without future ca
     "STALE_CANDLES",
   );
 });
+it("rechecks unavailable minute history during the fresh decision window", () => {
+  const stream = new ResearchStream(),
+    r = snapshot(15);
+  const missing = stream.review({ ...r, minutes: rows.slice(0, 14) }, defaults);
+  expect(missing?.dataQuality.status).toBe("STALE_CANDLES");
+  const retried = stream.review(
+    { ...r, asOf: r.asOf + 10, minutes: rows.slice(0, 15) },
+    defaults,
+  );
+  expect(retried?.dataQuality.status).toBe("INSUFFICIENT_WARMUP");
+});
 it("withholds failed sources and conflicting minute data", () => {
   const stream = new ResearchStream();
   const r = snapshot(15);
