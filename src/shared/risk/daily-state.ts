@@ -133,6 +133,46 @@ function inSession(nowSec: number, limits: DailyLimits): boolean {
   );
 }
 
+/** Validate persisted risk state before considering it usable. No silent reset
+ * of an unresolved position or invalid ledger on a date rollover. */
+export function validateDailyRiskState(state: DailyRiskState): void {
+  if (
+    !state ||
+    typeof state !== "object" ||
+    state.sessionDay !== istSessionDay(state.nowSec) ||
+    typeof state.halted !== "boolean" ||
+    !Array.isArray(state.positions) ||
+    !Array.isArray(state.seenTradeIds)
+  )
+    throw new RangeError("invalid saved risk ledger");
+  integer(state.realizedNetPaise, "realized P&L");
+  nonnegative(state.tradesToday, "trade count");
+  nonnegative(state.consecutiveLosses, "loss streak");
+  nonnegative(state.cooldownUntilSec, "cooldown");
+  if (new Set(state.seenTradeIds).size !== state.seenTradeIds.length)
+    throw new RangeError("duplicate seen trades");
+  for (const id of state.seenTradeIds) nonblank(id, "seen trade ID");
+  const ids = new Set<string>();
+  for (const p of state.positions) {
+    nonblank(p.tradeId, "trade ID");
+    nonblank(p.contractId, "contract ID");
+    if (
+      ids.has(p.tradeId) ||
+      !state.seenTradeIds.includes(p.tradeId) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(p.openedDay) ||
+      p.openedDay > state.sessionDay
+    )
+      throw new RangeError("invalid saved position identity");
+    ids.add(p.tradeId);
+    nonnegative(p.revision, "revision");
+    positive(p.remainingLots, "remaining");
+    integer(p.realizedNetPaise, "realized");
+    integer(p.unrealizedNetPaise, "unrealized");
+    nonnegative(p.reservedRiskPaise, "risk");
+    positive(p.reservedCashPaise, "cash");
+  }
+  dailyExposure(state);
+}
 export function createDailyRiskState(nowSec: number): DailyRiskState {
   return {
     nowSec,
@@ -221,6 +261,20 @@ export function reservePaperEntry(
   ) {
     return reject("DAILY_LOSS");
   }
+  // Reserve the worse of the stop-model loss and the current marked loss
+  // per position. A gap/late reconciliation may put a mark beyond its stop.
+  // Taking max avoids counting the same open loss twice.
+  const effectiveOpenRisk = state.positions.reduce(
+    (total, p) =>
+      total + BigInt(Math.max(p.reservedRiskPaise, -p.unrealizedNetPaise, 0)),
+    0n,
+  );
+  if (
+    effectiveOpenRisk >= BigInt(limits.dailyLossLimitPaise) ||
+    BigInt(Math.max(0, -state.realizedNetPaise)) + effectiveOpenRisk >=
+      BigInt(limits.dailyLossLimitPaise)
+  )
+    return reject("RISK_BUDGET");
   const decision = evaluatePaperRisk({
     halted: state.halted,
     nowSec: request.nowSec,
@@ -234,7 +288,7 @@ export function reservePaperEntry(
     riskBps: limits.riskBps,
     dailyLossLimitPaise: limits.dailyLossLimitPaise,
     realizedNetPaise: state.realizedNetPaise,
-    openRiskPaise: exposure.reservedRiskPaise,
+    openRiskPaise: safe(effectiveOpenRisk),
     tradesToday: state.tradesToday,
     maxTrades: limits.maxTrades,
     consecutiveLosses: state.consecutiveLosses,

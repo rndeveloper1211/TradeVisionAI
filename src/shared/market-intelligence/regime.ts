@@ -313,6 +313,12 @@ export type RegimeState = Readonly<{
   stable: Classification;
   pending: Classification | null;
   pendingCount: number;
+  /** A failed observation does not seal the completed decision. Retain at
+   * most one previous READY transition for an in-window retry. */
+  unavailable?: true;
+  recoveryAnchor?: Readonly<
+    Omit<RegimeState, "unavailable" | "recoveryAnchor">
+  >;
 }>;
 const key = (v: Classification) =>
   [v.regime, v.trend, v.volatility, v.bias, v.breakoutDirection].join("|");
@@ -337,10 +343,41 @@ export function advanceRegime(
     throw new RangeError("out-of-order regime decision");
   // A completed decision is immutable. Intrabar polls may become too old to
   // authorize an entry, but must not reset or advance hysteresis on that close.
-  if (previous && base.lastDecisionSec === previous.lastDecisionSec)
-    return previous;
+  const sameDecision = previous?.lastDecisionSec === base.lastDecisionSec;
+  if (sameDecision && !previous?.unavailable) return previous!;
+  if (observation.status !== "READY") {
+    if (sameDecision && previous?.unavailable) return previous;
+    const anchor =
+      previous &&
+      !previous.unavailable &&
+      previous.sessionOpenSec === base.sessionOpenSec &&
+      base.lastDecisionSec - previous.lastDecisionSec ===
+        base.primaryMinutes * 60
+        ? {
+            instrumentId: previous.instrumentId,
+            primaryMinutes: previous.primaryMinutes,
+            sessionOpenSec: previous.sessionOpenSec,
+            lastDecisionSec: previous.lastDecisionSec,
+            stable: previous.stable,
+            pending: previous.pending,
+            pendingCount: previous.pendingCount,
+          }
+        : undefined;
+    return {
+      ...base,
+      stable: unknown,
+      pending: null,
+      pendingCount: 0,
+      unavailable: true,
+      recoveryAnchor: anchor,
+    };
+  }
+  // A timely, now-complete retry uses the exact pre-failure state. A later
+  // distinct close after a missing decision starts a new regime sequence.
+  if (previous?.unavailable)
+    previous = sameDecision ? previous.recoveryAnchor : undefined;
   const raw = observation.raw;
-  if (observation.status !== "READY" || raw.regime === "UNCERTAIN")
+  if (raw.regime === "UNCERTAIN")
     return { ...base, stable: unknown, pending: null, pendingCount: 0 };
   if (
     !previous ||

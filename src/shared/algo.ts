@@ -5,12 +5,14 @@ import {
   premiumSettings,
   premiumSignal,
   simulate,
+  uniquePremiumBars,
   type PremiumSettings,
   type PremiumBar,
   type Side,
   type Trade,
 } from "./premium";
 import type { Bar } from "./indices";
+import { ManagedPaper, type ManagedPaperCheckpoint } from "./managed-paper";
 
 export const algoModes = [
   "Paper Algo",
@@ -33,6 +35,14 @@ export type Phase =
   | "Closed"
   | "Stopped"
   | "Data unavailable";
+export type AlgoCheckpoint = Readonly<{
+  mode: AlgoMode;
+  options: PremiumSettings;
+  day: string;
+  candidate: Candidate;
+  at: number;
+  risk: ManagedPaperCheckpoint;
+}>;
 export type AlgoView = {
   phase: Phase;
   time: number;
@@ -65,8 +75,11 @@ export class AlgoSession {
     readonly options: PremiumSettings,
     readonly day: string,
     readonly live = false,
+    readonly risk?: ManagedPaper,
   ) {
     premiumSettings.parse(options);
+    if (risk && options.goalMode)
+      throw Error("Managed risk requires point targets. Turn off goal mode.");
     this.open = Date.parse(day + "T09:15:00+05:30") / 1000;
     this.cutoff =
       this.open + (options.opening || options.goalMode ? 900 : 22500);
@@ -74,6 +87,110 @@ export class AlgoSession {
       phase: "Scanning",
       note: "Waiting for a completed candle",
       time: this.open,
+      choices: [],
+    };
+  }
+  checkpoint(): AlgoCheckpoint | undefined {
+    const risk = this.risk?.checkpoint();
+    if (!this.live || !risk || !this.contract) return undefined;
+    return structuredClone({
+      mode: this.mode,
+      options: this.options,
+      day: this.day,
+      candidate: this.contract,
+      at: this.at,
+      risk,
+    });
+  }
+  static restore(saved: AlgoCheckpoint): AlgoSession {
+    if (
+      !saved ||
+      !algoModes.includes(saved.mode) ||
+      !saved.candidate ||
+      !saved.risk
+    )
+      throw Error("Invalid saved session.");
+    const manager = ManagedPaper.restore(saved.risk);
+    const s = new AlgoSession(
+      saved.mode,
+      premiumSettings.parse(saved.options),
+      saved.day,
+      true,
+      manager,
+    );
+    const p = saved.risk.position,
+      c = saved.candidate;
+    if (
+      saved.at !== p.entrySec ||
+      !Number.isSafeInteger(c.time) ||
+      c.time > saved.at ||
+      !Number.isFinite(c.price) ||
+      c.price <= 0 ||
+      c.strike !== saved.risk.identity.strike ||
+      c.side !== saved.risk.identity.side ||
+      c.expiry !== saved.risk.identity.expiry ||
+      c.time !== saved.risk.identity.signalTime ||
+      saved.day !== saved.risk.identity.day ||
+      p.contractId !==
+        [s.options.index, c.expiry, c.strike, c.side].join("/") ||
+      saved.at < s.open ||
+      saved.at >= s.cutoff ||
+      p.deadlineSec > s.cutoff
+    )
+      throw Error(
+        "Saved session contract or entry does not match risk position.",
+      );
+    s.contract = structuredClone(c);
+    s.at = saved.at;
+    s.expiry = c.expiry;
+    s.view = {
+      phase: "Data unavailable",
+      time: p.nextOpenSec,
+      signal: s.contract,
+      at: saved.at,
+      choices: [],
+      trade: {
+        ...manager.currentTrade(),
+        status: "Awaiting recovered premium candles",
+        openNet: undefined,
+      },
+      note: "Managed position recovered. Waiting for identified fresh premium candles.",
+    };
+    return s;
+  }
+  /** A missing historical bar does not authorize reconstruction. Let the user
+   * explicitly liquidate the known open position at an identified fresh quote. */
+  reconcileAtFreshQuote(now: number) {
+    if (
+      !this.risk?.hasOpenPosition ||
+      !this.contract ||
+      this.view.phase !== "Data unavailable"
+    )
+      throw Error("No unresolved managed position to reconcile.");
+    const c = this.contract,
+      chain = this.chain.get(key(c.side, c.strike));
+    const bar = [...(chain?.bars.values() ?? [])]
+      .filter((b) => b.time + 60 <= now && now - b.time - 60 <= 90)
+      .sort((a, b) => b.time - a.time)[0];
+    if (!bar || chain?.expiry !== c.expiry)
+      throw Error(
+        "Fresh identified premium close required. Position retained.",
+      );
+    const contractId = [this.options.index, c.expiry, c.strike, c.side].join(
+      "/",
+    );
+    const trade = this.risk.closeAtQuote(
+      now,
+      contractId,
+      bar.time + 60,
+      bar.close,
+    );
+    this.view = {
+      ...this.view,
+      phase: "Closed",
+      time: bar.time + 60,
+      trade: { ...trade, status: "Protective quote exit · missing history" },
+      note: "Reconciled at fresh observed quote; missing candle path not reconstructed.",
       choices: [],
     };
   }
@@ -97,15 +214,43 @@ export class AlgoSession {
       .slice(-90);
   }
   ingest(rows: PremiumBar[], replacePair = false) {
+    // Reject conflicting duplicates before changing any in-memory state.
+    rows = uniquePremiumBars(rows).filter(
+      (b) =>
+        dateIST(b.time) === this.day &&
+        b.time >= this.open &&
+        (b.time < this.cutoff ||
+          (this.risk?.hasOpenPosition &&
+            this.contract &&
+            b.side === this.contract.side &&
+            b.strike === this.contract.strike &&
+            b.expiry === this.contract.expiry &&
+            b.time < this.open + 22500)),
+    );
+    const expiries = new Set(
+      rows.flatMap((b) => (b.side === "INDEX" ? [] : [b.expiry])),
+    );
+    if (this.expiry) expiries.add(this.expiry);
+    if (expiries.size > 1) throw Error("Use only one expiry per session.");
+    if (!this.live)
+      for (const b of rows) {
+        const old =
+          b.side === "INDEX"
+            ? this.spot.get(b.time)
+            : this.chain.get(key(b.side, b.strike))?.bars.get(b.time);
+        if (
+          old &&
+          (["open", "high", "low", "close"] as const).some(
+            (k) => old[k] !== b[k],
+          )
+        )
+          throw Error(
+            "Conflicting duplicate candle across historical batches.",
+          );
+      }
     if (replacePair && !this.contract && this.view.phase === "Scanning")
       this.chain.clear();
     for (const b of rows) {
-      if (
-        dateIST(b.time) !== this.day ||
-        b.time < this.open ||
-        b.time >= this.cutoff
-      )
-        continue;
       if (b.side === "INDEX") {
         this.spot.set(b.time, b);
         continue;
@@ -148,7 +293,7 @@ export class AlgoSession {
   private schedule(c: Candidate, now: number) {
     if (now < c.time || now - c.time >= 60 || this.lastSignal > c.time)
       throw Error("Signal expired. Wait for the next close.");
-    const at = this.live ? Math.ceil(now / 60) * 60 : c.time;
+    const at = this.live ? (Math.floor(now / 60) + 1) * 60 : c.time;
     if (at >= this.cutoff) throw Error("No entry window left.");
     this.contract = c;
     this.at = at;
@@ -184,6 +329,10 @@ export class AlgoSession {
       };
   }
   stop() {
+    if (this.risk?.hasOpenPosition)
+      throw Error(
+        "Unresolved managed position. Recover data or use a fresh protective quote before stopping.",
+      );
     if (
       this.contract &&
       this.view.trade?.entry !== undefined &&
@@ -193,6 +342,10 @@ export class AlgoSession {
     this.abandon();
   }
   abandon() {
+    if (this.risk?.hasOpenPosition)
+      throw Error(
+        "Unresolved managed position cannot be abandoned. Reconcile it first.",
+      );
     if (this.view.phase === "Closed") return;
     this.contract = undefined;
     this.view = {
@@ -229,6 +382,15 @@ export class AlgoSession {
       };
       return;
     }
+    if (this.risk) {
+      this.view = {
+        ...this.view,
+        phase: "Closed",
+        note: "Manual virtual exit",
+        trade: this.risk.close(now, trade.mark),
+      };
+      return;
+    }
     this.view = {
       ...this.view,
       phase: "Closed",
@@ -256,22 +418,79 @@ export class AlgoSession {
     time = Math.min(time, this.cutoff);
     if (this.contract) {
       const c = this.contract;
-      const chain = this.chain.get(key(c.side, c.strike))!;
-      const trade = simulate(
-        {
-          day: this.day,
-          side: c.side,
-          strike: c.strike,
-          expiry: c.expiry,
-          status: "Confirmed",
-        },
-        chain.bars,
-        this.at,
-        this.cutoff,
-        this.options,
-        time,
-        this.exitAt,
-      );
+      const chain = this.chain.get(key(c.side, c.strike));
+      if (!chain) {
+        this.view = {
+          ...this.view,
+          time,
+          phase: "Data unavailable",
+          note: "Waiting for the locked contract history",
+        };
+        return;
+      }
+      const expiredExit =
+        this.risk && this.exitAt !== undefined && now - this.exitAt > 90;
+      if (expiredExit) this.exitAt = undefined;
+      let trade: Trade | string;
+      try {
+        trade = this.risk
+          ? this.risk.advance(
+              this.day,
+              this.options,
+              c,
+              chain.bars,
+              this.at,
+              this.cutoff,
+              time,
+              this.live ? now : undefined,
+              this.exitAt,
+            )
+          : simulate(
+              {
+                day: this.day,
+                side: c.side,
+                strike: c.strike,
+                expiry: c.expiry,
+                status: "Confirmed",
+              },
+              chain.bars,
+              this.at,
+              this.cutoff,
+              this.options,
+              time,
+              this.exitAt,
+            );
+      } catch (error) {
+        if (!this.risk?.hasOpenPosition) throw error;
+        // Retain and persist an already-open position even when a bad
+        // subsequent candle interrupts processing.
+        const note =
+          error instanceof Error ? error.message : "Invalid premium data";
+        this.view = {
+          ...this.view,
+          phase: "Data unavailable",
+          time,
+          signal: c,
+          at: this.at,
+          choices: [],
+          trade: {
+            ...this.risk.currentTrade(),
+            status: "Invalid premium history",
+            openNet: undefined,
+          },
+          note: note + " · Open managed position retained.",
+        };
+        return;
+      }
+      if (typeof trade === "string") {
+        this.view = {
+          phase: "Stopped",
+          time,
+          note: "Entry blocked · " + trade,
+          choices: [],
+        };
+        return;
+      }
       const phase: Phase =
         trade.net !== undefined
           ? "Closed"
@@ -289,9 +508,11 @@ export class AlgoSession {
         at: this.at,
         exitAt: phase === "Open" ? this.exitAt : undefined,
         note:
-          phase === "Open" && this.exitAt
-            ? "Exit requested. Waiting for the next eligible candle to close."
-            : trade.status,
+          expiredExit && phase === "Open"
+            ? "Stale exit quote. Request a fresh exit."
+            : phase === "Open" && this.exitAt
+              ? "Exit requested. Waiting for the next eligible candle to close."
+              : trade.status,
       };
       return;
     }
@@ -353,7 +574,7 @@ export class AlgoSession {
       return;
     }
     if (!breakout(prev, bar)) return;
-    if (this.live && Math.ceil(now / 60) * 60 >= this.cutoff) {
+    if (this.live && (Math.floor(now / 60) + 1) * 60 >= this.cutoff) {
       this.view.note = "No entry window left";
       return;
     }

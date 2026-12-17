@@ -1,4 +1,5 @@
 import { riskAnalytics, monteCarloRisk } from "../risk";
+import { parameters, type Settings } from "../research/config";
 import { integer, nonnegative, positive, safe, sum } from "../risk/money";
 import type { Candidate, SessionResult } from "./types";
 import type { Evaluation } from "./walk-forward";
@@ -35,6 +36,34 @@ export function parameterSensitivity(
     .scorePaise;
   if (!center || score == null) return [];
   const keys = Object.keys(center.coordinates).sort();
+  const centerSettings = parameters.parse(center.settings);
+  const settingsKeys = Object.keys(centerSettings) as (keyof Settings)[];
+  const canonical = (value: unknown): string => {
+    if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+    if (value !== null && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      return (
+        "{" +
+        Object.keys(record)
+          .filter((k) => record[k] !== undefined)
+          .sort()
+          .map((k) => JSON.stringify(k) + ":" + canonical(record[k]))
+          .join(",") +
+        "}"
+      );
+    }
+    return JSON.stringify(value) ?? "undefined";
+  };
+  const riskSignature = canonical(center.risk);
+  // Coordinates are descriptive, not proof of comparable settings.
+  if (
+    keys.some(
+      (k) =>
+        !Object.hasOwn(centerSettings, k) ||
+        center.coordinates[k] !== centerSettings[k as keyof Settings],
+    )
+  )
+    return [];
   return candidates
     .flatMap((c) => {
       if (
@@ -48,7 +77,21 @@ export function parameterSensitivity(
       const changed = keys.filter(
         (k) => c.coordinates[k] !== center.coordinates[k],
       );
-      if (changed.length !== 1) return [];
+      if (changed.length !== 1 || canonical(c.risk) !== riskSignature)
+        return [];
+      const parsed = parameters.parse(c.settings);
+      if (
+        keys.some(
+          (k) =>
+            !Object.hasOwn(parsed, k) ||
+            c.coordinates[k] !== parsed[k as keyof Settings],
+        )
+      )
+        return [];
+      const actual = settingsKeys.filter(
+        (k) => parsed[k] !== centerSettings[k],
+      );
+      if (actual.length !== 1 || actual[0] !== changed[0]) return [];
       const other = results.find((r) => r.candidateId === c.id)?.metrics
         .scorePaise;
       return [

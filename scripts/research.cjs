@@ -22,9 +22,9 @@ const {
   defaults,
   parameters,
   evaluate,
-  statistics,
-  walkForward,
-  simulateReferences,
+  referenceStatistics,
+  walkForwardReferences,
+  simulateReferenceReport,
   modules,
 } = require(file);
 const [input, config] = process.argv
@@ -40,7 +40,7 @@ const p = parameters.parse({
 });
 const rows = readReplay(fs.readFileSync(input, "utf8"));
 const run = evaluate(rows, rows.at(-1).time + 60, p);
-const trades = simulateReferences(run.signals, rows, p);
+const trades = simulateReferenceReport(run.signals, rows, p);
 const days = [
   ...new Set(
     rows.map((r) => Math.floor((r.time + 19800) / 86400) * 86400 + 13500),
@@ -114,9 +114,9 @@ const results = modules.map(({ name, version }) => {
     name,
     version,
     references: run.signals.filter((s) => s.strategy === name).length,
-    all: statistics(all),
-    outOfSample: statistics(all.filter((t) => t.time >= days[split])),
-    folds: walkForward(all, days, split),
+    all: referenceStatistics(all),
+    outOfSample: referenceStatistics(all.filter((t) => t.time >= days[split])),
+    folds: walkForwardReferences(all, days, split),
   };
 });
 console.log(

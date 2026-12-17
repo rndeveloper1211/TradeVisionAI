@@ -71,6 +71,7 @@ export type Side = "CE" | "PE";
 export type PremiumBar = Bar &
   ({ side: "INDEX" } | { side: Side; strike: number; expiry: string });
 export type Trade = {
+  approvedLots?: number;
   day: string;
   signalTime?: number;
   fees?: number;
@@ -99,6 +100,33 @@ export type Trade = {
 export const dateIST = (time: number) =>
   new Date((time + 19800) * 1000).toISOString().slice(0, 10);
 export const csvHeader = "time,side,strike,expiry,open,high,low,close";
+export function premiumBarKey(b: PremiumBar): string {
+  return b.side === "INDEX"
+    ? `INDEX/${b.time}`
+    : `${b.side}/${b.strike}/${b.expiry}/${b.time}`;
+}
+export function samePremiumBar(a: PremiumBar, b: PremiumBar): boolean {
+  return (
+    premiumBarKey(a) === premiumBarKey(b) &&
+    a.open === b.open &&
+    a.high === b.high &&
+    a.low === b.low &&
+    a.close === b.close
+  );
+}
+/** A snapshot may repeat identical rows. Conflicting rows are not an
+ * ordering preference: the entire batch is invalid. */
+export function uniquePremiumBars(rows: readonly PremiumBar[]): PremiumBar[] {
+  const seen = new Map<string, PremiumBar>();
+  for (const b of rows) {
+    const key = premiumBarKey(b),
+      old = seen.get(key);
+    if (old && !samePremiumBar(old, b))
+      throw Error("Conflicting duplicate candle: " + key);
+    if (!old) seen.set(key, b);
+  }
+  return [...seen.values()];
+}
 export function parsePremium(csv: string, now: number) {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
   if (
@@ -149,7 +177,7 @@ export function parsePremium(csv: string, now: number) {
       rows.push({ ...b, side, strike: Number(strike), expiry });
     else throw invalid();
   }
-  return rows;
+  return uniquePremiumBars(rows);
 }
 type Series = Map<number, Bar>;
 type Session = { spot: Series; options: Map<string, Series>; expiry?: string };

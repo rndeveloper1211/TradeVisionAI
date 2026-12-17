@@ -223,3 +223,7 @@ npm run build
 ```
 
 No desktop application, live API, real orders or new dependencies.
+
+### Phase 4.1 sensitivity integrity
+
+Sensitivity comparisons verify the actual validated strategy settings and the full canonical risk configuration, not just declared search coordinates or a risk variant ID. A reported one-parameter neighbor must change exactly that setting, with matching coordinate labels and unchanged risk settings. Mixed changes are excluded.

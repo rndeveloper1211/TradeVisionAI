@@ -147,6 +147,8 @@ export type CandidateEvaluation = Readonly<{
   reasons: readonly string[];
   family: StrategyRule["family"] | null;
   signal: CandidateSignal;
+  /** Original strategy confirmation when the intelligence engine deferred entry. */
+  originalConfirmed?: number;
 }>;
 export type SelectedReference = Readonly<{
   signalKey: string;
@@ -156,6 +158,10 @@ export type SelectedReference = Readonly<{
   entry: number;
   confirmed: number;
 }>;
+export type PendingReference = Readonly<{
+  signal: CandidateSignal;
+  evidence: BreakoutAttempt;
+}>;
 export type SelectionState = Readonly<{
   instrumentId: string;
   primaryMinutes: number;
@@ -163,6 +169,7 @@ export type SelectionState = Readonly<{
   seenSignalKeys: readonly string[];
   seenSetupKeys: readonly string[];
   recentSelected: readonly SelectedReference[];
+  pendingBreakouts?: readonly PendingReference[];
 }>;
 export type SelectionResult = Readonly<{
   decision: "SELECT" | "NO_TRADE";
@@ -376,6 +383,50 @@ export function deriveResearchBreakout(
       };
 }
 
+/** Explicit evidence must belong to the specific strategy's detection or
+ * confirmation candle. A nearby earlier breakout is not interchangeable. */
+function breakoutMatchesSignal(
+  signal: CandidateSignal,
+  originalConfirmed: number,
+  evidence: BreakoutAttempt,
+  derived?: BreakoutAttempt,
+): boolean {
+  if (
+    signal.strategy === "Intraday Momentum Breakout" &&
+    signal.detected !== originalConfirmed
+  )
+    return false;
+  let expected: number | undefined;
+  switch (signal.strategy) {
+    case "Intraday Momentum Breakout":
+    case "15 Minute ORB + Retest":
+    case "PDH/PDL Breakout + Retest":
+    case "Liquidity Sweep + CHoCH":
+    case "Opening Range Fake Breakout":
+      expected = signal.detected;
+      break;
+    case "Big Bar + EMA 9/15":
+    case "Volatility Compression Breakout":
+      expected = originalConfirmed;
+      break;
+  }
+  if (expected !== undefined && evidence.breakoutCloseSec !== expected)
+    return false;
+  if (
+    evidence.breakoutCloseSec < signal.detected ||
+    evidence.breakoutCloseSec > originalConfirmed
+  )
+    return false;
+  if (
+    derived &&
+    (evidence.kind !== derived.kind ||
+      evidence.breakoutCloseSec !== derived.breakoutCloseSec ||
+      Math.abs(evidence.level.price - derived.level.price) > 1e-7 ||
+      (derived.requireRetest && !evidence.requireRetest))
+  )
+    return false;
+  return true;
+}
 function correlate(
   a: Pick<SelectedReference, "side" | "entry" | "confirmed" | "family">,
   b: Pick<SelectedReference, "side" | "entry" | "confirmed" | "family">,
@@ -468,8 +519,48 @@ export function selectStrategies(
   const priorAtr = observation.indicators?.priorAtr ?? null;
   const seenInBatch = new Set<string>();
   const raw: CandidateEvaluation[] = [];
+  const pending: PendingReference[] = [];
+  const deferred = new Map<string, PendingReference>();
+  // Only a setup previously held PENDING by this engine can be re-confirmed.
+  // A stale incoming signal on its own remains invalid.
+  const currentSignals = [...input.signals];
+  if (!already && observation.status === "READY" && latest && primary) {
+    for (const item of previous?.pendingBreakouts ?? []) {
+      const original = item.signal;
+      if (
+        original.instrumentId !== data.instrumentId ||
+        original.timeframeMinutes !== c.primaryMinutes ||
+        original.confirmed >= data.decisionSec ||
+        original.confirmed < data.sessionOpenSec ||
+        data.decisionSec - original.confirmed >
+          c.breakout.maxAttemptBars * c.primaryMinutes * 60
+      )
+        continue;
+      const refreshed: CandidateSignal = {
+        ...original,
+        confirmed: data.decisionSec,
+        entry: latest.close,
+        breakout: item.evidence,
+      };
+      deferred.set(ids(refreshed).signalKey, item);
+      // Ignore re-sent identical stale originals, not conflicts with current payloads.
+      for (let i = currentSignals.length - 1; i >= 0; i--) {
+        const incoming = currentSignals[i]!;
+        if (
+          ids(incoming).signalKey === ids(original).signalKey &&
+          incoming.entry === original.entry &&
+          incoming.stop === original.stop &&
+          incoming.target === original.target &&
+          JSON.stringify(incoming.breakout ?? item.evidence) ===
+            JSON.stringify(item.evidence)
+        )
+          currentSignals.splice(i, 1);
+      }
+      currentSignals.push(refreshed);
+    }
+  }
   // Canonical ordering avoids input order deciding which duplicated record wins.
-  const signals = [...input.signals].sort((a, b) => {
+  const signals = currentSignals.sort((a, b) => {
     const ka = ids(a).signalKey,
       kb = ids(b).signalKey;
     if (ka !== kb) return ka < kb ? -1 : 1;
@@ -484,6 +575,9 @@ export function selectStrategies(
   }
   for (const signal of signals) {
     const identity = ids(signal);
+    const priorPending = deferred.get(identity.signalKey);
+    const originalConfirmed =
+      priorPending?.signal.confirmed ?? signal.confirmed;
     // A duplicate key with conflicting payloads is ambiguous; reject the key, don't select either.
     if (seenInBatch.has(identity.signalKey)) continue;
     seenInBatch.add(identity.signalKey);
@@ -570,19 +664,36 @@ export function selectStrategies(
           !matchesDirection(higher.bias, d))
       )
         reasons.push("MULTI_TIMEFRAME_NOT_ALIGNED");
-      const evidence =
-        signal.breakout ??
-        (input.researchSettings
-          ? deriveResearchBreakout(signal, data, c, input.researchSettings)
-          : undefined);
+      const origin = priorPending?.signal ?? signal;
+      const derived = input.researchSettings
+        ? deriveResearchBreakout(origin, data, c, input.researchSettings)
+        : undefined;
+      const evidence = priorPending?.evidence ?? signal.breakout ?? derived;
+      if (
+        priorPending &&
+        primary.bars.some(
+          (b) =>
+            b.time >= originalConfirmed &&
+            (d === 1
+              ? b.low <= origin.stop || b.high >= origin.target
+              : b.high >= origin.stop || b.low <= origin.target),
+        )
+      )
+        reasons.push("DEFERRED_SETUP_LEVEL_BREACHED");
       if (
         rule.evidence !== "OPTIONAL" &&
         (!evidence || evidence.kind !== rule.evidence)
       )
         reasons.push("VERIFIED_BREAKOUT_CONTEXT_REQUIRED");
       if (evidence) {
-        assessment = analyzeBreakout(data, c, evidence, d, signal.entry);
-        if (assessment.status !== "PASS") reasons.push(...assessment.reasons);
+        if (
+          !breakoutMatchesSignal(signal, originalConfirmed, evidence, derived)
+        )
+          reasons.push("BREAKOUT_EVIDENCE_MISMATCH");
+        else {
+          assessment = analyzeBreakout(data, c, evidence, d, signal.entry);
+          if (assessment.status !== "PASS") reasons.push(...assessment.reasons);
+        }
       }
       const baseFit =
         bias === "NEUTRAL" ? 0.85 : matchesDirection(bias, d) ? 1 : 0.5;
@@ -649,6 +760,21 @@ export function selectStrategies(
         )
       )
         reasons.push("CORRELATED_WITH_RECENT_SELECTION");
+      if (
+        evidence &&
+        assessment?.status === "PENDING" &&
+        reasons.every(
+          (r) =>
+            assessment!.reasons.includes(r) ||
+            r === "SETUP_SCORE_BELOW_MINIMUM" ||
+            r === "REGIME_TRANSITION_PENDING",
+        )
+      ) {
+        pending.push({
+          signal: structuredClone(origin),
+          evidence: structuredClone(evidence),
+        });
+      }
     }
     raw.push({
       ...identity,
@@ -662,6 +788,7 @@ export function selectStrategies(
       reasons: [...new Set(reasons)],
       family: rule?.family ?? null,
       signal: { ...signal },
+      ...(priorPending ? { originalConfirmed } : {}),
     });
   }
   const ranked = raw.filter((x) => x.eligible).sort(rank);
@@ -725,7 +852,7 @@ export function selectStrategies(
   });
   if (!selected && !reasons.length) {
     if (observation.status !== "READY") reasons.push(...observation.reasons);
-    else if (!input.signals.length) {
+    else if (!signals.length) {
       reasons.push("NO_CONFIRMED_SIGNALS");
       if (!eligibility.some((e) => e.eligible))
         reasons.push(...new Set(eligibility.flatMap((e) => e.reasons)));
@@ -768,6 +895,9 @@ export function selectStrategies(
         ...(selected ? [selected.setupKey] : []),
       ],
       recentSelected: [...recent, ...(selected ? [toRef(selected)] : [])],
+      pendingBreakouts: pending.filter(
+        (p) => ids(p.signal).setupKey !== selected?.setupKey,
+      ),
     };
   }
   return {
