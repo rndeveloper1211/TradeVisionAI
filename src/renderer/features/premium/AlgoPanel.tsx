@@ -21,6 +21,39 @@ import { Button } from "../../components/ui/button";
 import { loadPremiumSettings } from "./PremiumPanel";
 import "../indices/indices.css";
 import "./algo.css";
+import { RiskControls } from "./RiskControls";
+import {
+  ManagedPaper,
+  riskDefaults,
+  riskSettings,
+} from "../../../shared/managed-paper";
+import {
+  createDailyRiskState,
+  type DailyRiskState,
+} from "../../../shared/risk";
+
+const ledgerKey = "tradevision.live.paper.risk.v1";
+const configKey = "tradevision.paper.risk.settings.v1";
+function savedRisk() {
+  try {
+    return riskSettings.parse(
+      JSON.parse(localStorage.getItem(configKey) ?? "null"),
+    );
+  } catch {
+    return riskDefaults;
+  }
+}
+const haltKey = "tradevision.paper.halted";
+function liveLedger(now: number) {
+  const saved = localStorage.getItem(ledgerKey);
+  if (!saved) return createDailyRiskState(now);
+  const state: DailyRiskState = JSON.parse(saved);
+  if (state.sessionDay !== dateIST(now) && state.sessionDay < dateIST(now))
+    return createDailyRiskState(now);
+  if (state.sessionDay !== dateIST(now) || state.nowSec > now)
+    throw Error("Check the saved paper session date.");
+  return state;
+}
 
 const seconds = () => Math.floor(Date.now() / 1000);
 const clock = (v?: number) =>
@@ -82,6 +115,13 @@ export function AlgoPanel({
   report: (state: string) => void;
 }) {
   const [options, setOptions] = useState(loadPremiumSettings);
+  const [managed, enable] = useState(
+    () => localStorage.getItem(configKey) !== null,
+  );
+  const [risk, configure] = useState(savedRisk);
+  const [halted, halt] = useState(() => localStorage.getItem(haltKey) === "1");
+  const [ledger, showLedger] = useState<DailyRiskState>();
+  const storageFailed = useRef(false);
   const [mode, select] = useState<AlgoMode>(algoModes[0]);
   const [automatic, setAutomatic] = useState(true);
   const [selection, setSelection] = useState<ChainIntent>();
@@ -174,6 +214,18 @@ export function AlgoPanel({
   function sync(s: AlgoSession) {
     if (session.current !== s) return;
     const v = s.view;
+    if (s.risk) {
+      showLedger(s.risk.ledger);
+      if (s.live)
+        try {
+          localStorage.setItem(ledgerKey, JSON.stringify(s.risk.ledger));
+        } catch {
+          storageFailed.current = true;
+          warn(
+            "Paper ledger storage failed. Further managed live sessions blocked.",
+          );
+        }
+    }
     display({ ...v });
     draw(s.chartBars());
     if (s.options.strategy === "Big Bar EMA 9/15") setIndexBars(s.indexChart());
@@ -197,7 +249,9 @@ export function AlgoPanel({
           entry: t.entry!,
           exit: t.exit!,
           net: t.net,
-          reason: t.status,
+          reason: t.approvedLots
+            ? t.status + " · Managed · " + t.approvedLots + " lots"
+            : t.status,
           time: t.exitTime!,
         };
         const updated = [entry, ...journal()].slice(0, 200);
@@ -282,6 +336,7 @@ export function AlgoPanel({
     };
   }, [running, live, options, pair, automatic, selection]);
   function reset() {
+    showLedger(undefined);
     warn("");
     display(undefined);
     draw([]);
@@ -294,7 +349,24 @@ export function AlgoPanel({
     try {
       reset();
       const today = live ? dateIST(seconds()) : day;
-      const s = new AlgoSession(mode, options, today, live);
+      if (halted || localStorage.getItem(haltKey) === "1")
+        throw Error("Entries paused.");
+      if (managed && !riskSettings.safeParse(risk).success)
+        throw Error("Check risk limits, amounts and periods.");
+      if (managed && live && storageFailed.current)
+        throw Error("Paper ledger unavailable.");
+      const state = managed
+        ? live
+          ? liveLedger(seconds())
+          : createDailyRiskState(Date.parse(today + "T09:15:00+05:30") / 1000)
+        : undefined;
+      const s = new AlgoSession(
+        mode,
+        options,
+        today,
+        live,
+        state ? new ManagedPaper(risk, state) : undefined,
+      );
       if (live) {
         if (
           !automatic &&
@@ -307,6 +379,8 @@ export function AlgoPanel({
         s.ingest(rows.current);
         s.advance(s.view.time + 60);
       }
+      if (managed) localStorage.setItem(configKey, JSON.stringify(risk));
+      else localStorage.removeItem(configKey);
       session.current = s;
       sync(s);
       if (!live && mode !== algoModes[0]) play(true);
@@ -409,6 +483,7 @@ export function AlgoPanel({
               : "Intraday · 15:30 cutoff"}
           </b>
           <span>
+            {managed ? "Max " : ""}
             {options.lots} lots × {options.lotSize || "?"} units ·{" "}
             {options.itm ? "ITM" : "ATM"} · {options.hold}m max hold
           </span>
@@ -418,9 +493,9 @@ export function AlgoPanel({
         </div>
         <p>
           {valid && levels
-            ? "Stop −" +
-              options.stop +
-              " pts · " +
+            ? (managed && risk.stop !== "FIXED"
+                ? risk.stop + " stop · "
+                : "Stop −" + options.stop + " pts · ") +
               (options.goalMode
                 ? "Goal +" +
                   (options.stretchMode ? levels.second : levels.first)
@@ -437,6 +512,29 @@ export function AlgoPanel({
             : "Enter the verified lot size and strike interval in Strategy settings first."}
         </p>
       </section>
+      <RiskControls
+        value={risk}
+        change={configure}
+        enabled={managed}
+        enable={(b) => {
+          reset();
+          enable(b);
+        }}
+        disabled={frozen}
+        halted={halted}
+        live={live}
+        ledger={ledger}
+        toggle={() => {
+          halt(!halted);
+          if (!halted && session.current && !session.current.view.trade?.entry)
+            action((s) => s.stop());
+          try {
+            localStorage.setItem(haltKey, halted ? "0" : "1");
+          } catch {
+            warn("Could not persist the entry pause.");
+          }
+        }}
+      />
       <section className="ix-panel">
         <div className="ix-line">
           <label>
@@ -577,7 +675,10 @@ export function AlgoPanel({
             <Button
               variant="primary"
               disabled={
-                busy || !valid || (live ? !automatic && !request.success : !day)
+                halted ||
+                busy ||
+                !valid ||
+                (live ? !automatic && !request.success : !day)
               }
               onClick={start}
             >
@@ -631,6 +732,11 @@ export function AlgoPanel({
           {view?.note ??
             "One trade per run. Entry uses the next eligible candle open. Fills appear after its close."}
         </p>
+        {t?.approvedLots && (
+          <p>
+            Approved lots {t.approvedLots} · Current stop {money(t.stop)}
+          </p>
+        )}
         {!!view?.choices.length && (
           <div className="ix-line">
             {view.choices.map((v) => (

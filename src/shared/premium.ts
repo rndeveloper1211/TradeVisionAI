@@ -71,6 +71,7 @@ export type Side = "CE" | "PE";
 export type PremiumBar = Bar &
   ({ side: "INDEX" } | { side: Side; strike: number; expiry: string });
 export type Trade = {
+  approvedLots?: number;
   day: string;
   signalTime?: number;
   fees?: number;

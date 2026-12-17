@@ -11,6 +11,7 @@ import {
   type Trade,
 } from "./premium";
 import type { Bar } from "./indices";
+import type { ManagedPaper } from "./managed-paper";
 
 export const algoModes = [
   "Paper Algo",
@@ -65,8 +66,11 @@ export class AlgoSession {
     readonly options: PremiumSettings,
     readonly day: string,
     readonly live = false,
+    readonly risk?: ManagedPaper,
   ) {
     premiumSettings.parse(options);
+    if (risk && options.goalMode)
+      throw Error("Managed risk requires point targets. Turn off goal mode.");
     this.open = Date.parse(day + "T09:15:00+05:30") / 1000;
     this.cutoff =
       this.open + (options.opening || options.goalMode ? 900 : 22500);
@@ -229,6 +233,15 @@ export class AlgoSession {
       };
       return;
     }
+    if (this.risk) {
+      this.view = {
+        ...this.view,
+        phase: "Closed",
+        note: "Manual virtual exit",
+        trade: this.risk.close(now, trade.mark),
+      };
+      return;
+    }
     this.view = {
       ...this.view,
       phase: "Closed",
@@ -257,21 +270,45 @@ export class AlgoSession {
     if (this.contract) {
       const c = this.contract;
       const chain = this.chain.get(key(c.side, c.strike))!;
-      const trade = simulate(
-        {
-          day: this.day,
-          side: c.side,
-          strike: c.strike,
-          expiry: c.expiry,
-          status: "Confirmed",
-        },
-        chain.bars,
-        this.at,
-        this.cutoff,
-        this.options,
-        time,
-        this.exitAt,
-      );
+      const expiredExit =
+        this.risk && this.exitAt !== undefined && now - this.exitAt > 90;
+      if (expiredExit) this.exitAt = undefined;
+      const trade = this.risk
+        ? this.risk.advance(
+            this.day,
+            this.options,
+            c,
+            chain.bars,
+            this.at,
+            this.cutoff,
+            time,
+            this.live ? now : undefined,
+            this.exitAt,
+          )
+        : simulate(
+            {
+              day: this.day,
+              side: c.side,
+              strike: c.strike,
+              expiry: c.expiry,
+              status: "Confirmed",
+            },
+            chain.bars,
+            this.at,
+            this.cutoff,
+            this.options,
+            time,
+            this.exitAt,
+          );
+      if (typeof trade === "string") {
+        this.view = {
+          phase: "Stopped",
+          time,
+          note: "Entry blocked · " + trade,
+          choices: [],
+        };
+        return;
+      }
       const phase: Phase =
         trade.net !== undefined
           ? "Closed"
@@ -289,9 +326,11 @@ export class AlgoSession {
         at: this.at,
         exitAt: phase === "Open" ? this.exitAt : undefined,
         note:
-          phase === "Open" && this.exitAt
-            ? "Exit requested. Waiting for the next eligible candle to close."
-            : trade.status,
+          expiredExit && phase === "Open"
+            ? "Stale exit quote. Request a fresh exit."
+            : phase === "Open" && this.exitAt
+              ? "Exit requested. Waiting for the next eligible candle to close."
+              : trade.status,
       };
       return;
     }
