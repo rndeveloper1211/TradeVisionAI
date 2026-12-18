@@ -1,5 +1,47 @@
-import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { brokers } from "../shared/constants/catalog";
+import { captureRoute } from "./capture/adapters";
+
+// Resolve existing aliases (including Windows junctions), also when the
+// final directory has not been created yet. Other filesystem errors fail closed.
+function canonical(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const parent = dirname(absolute);
+    if (parent === absolute) throw error;
+    return join(canonical(parent), basename(absolute));
+  }
+}
+
+function profilesOverlap(a: string, b: string) {
+  const first = canonical(a).toLowerCase();
+  const second = canonical(b).toLowerCase();
+  const contains = (root: string, candidate: string) => {
+    const path = relative(root, candidate);
+    return (
+      path === "" ||
+      (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep))
+    );
+  };
+  return contains(first, second) || contains(second, first);
+}
+
+export function isAngelChart(address: string) {
+  const route = captureRoute(address);
+  return "adapter" in route && route.adapter.id === "angel-one";
+}
 
 export function launchMode(
   packaged: boolean,
@@ -17,7 +59,7 @@ export function launchMode(
   const profile = env.TV_DESKTOP_TEST_PROFILE;
   if (
     !profile ||
-    resolve(profile).toLowerCase() === resolve(userData).toLowerCase() ||
+    profilesOverlap(profile, userData) ||
     parent <= 1 ||
     env.TV_DESKTOP_RUNNER_PID !== String(parent) ||
     args.includes("--angel-one")

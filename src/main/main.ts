@@ -1,5 +1,5 @@
 import { IndexScanner } from "./indices/scanner";
-import { launchMode, startPage, watchRunner } from "./launch";
+import { isAngelChart, launchMode, startPage, watchRunner } from "./launch";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { research } from "./browser/research";
@@ -1059,7 +1059,13 @@ async function run() {
     requestAngel = () => {
       try {
         const existing = [...browser.tabs.items.values()].find(
-          ({ tab }) => tab.url === brokers["Angel One"],
+          ({ tab, adapter }) =>
+            !adapter.fixture &&
+            isAngelChart(
+              tab.loading || tab.error
+                ? tab.url
+                : adapter.view.webContents.getURL() || tab.url,
+            ),
         );
         if (existing) {
           browser.switch(existing.tab.id);
@@ -1075,7 +1081,7 @@ async function run() {
       const url = new URL(page.getURL());
       if (url.hostname === "www.angelone.in")
         console.info(
-          url.pathname === "/trade/tradeone/chart"
+          isAngelChart(url.href)
             ? "TradeOne chart page loaded"
             : "Angel One page loaded",
         );

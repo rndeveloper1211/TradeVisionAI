@@ -1,7 +1,20 @@
 import { expect, it, vi } from "vitest";
-import { launchMode, startPage, watchRunner } from "../src/main/launch";
+import {
+  isAngelChart,
+  launchMode,
+  startPage,
+  watchRunner,
+} from "../src/main/launch";
 import { brokers } from "../src/shared/constants/catalog";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { runInNewContext } from "node:vm";
 
 const env = {
@@ -67,4 +80,64 @@ it("exits a stranded test window when the runner disappears", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   }
+});
+
+it("keeps test profiles outside the real user-data tree, including junction and symlink aliases", () => {
+  const root = mkdtempSync(join(tmpdir(), "tv-launch-"));
+  try {
+    const live = join(root, "normal");
+    const alias = join(root, "alias");
+    const isolated = join(root, "isolated");
+    mkdirSync(live);
+    mkdirSync(isolated);
+    symlinkSync(live, alias, "junction");
+    const launch = (profile: string) =>
+      launchMode(
+        false,
+        [flag],
+        { ...env, TV_DESKTOP_TEST_PROFILE: profile },
+        42,
+        live,
+      );
+    for (const path of [live, alias, join(alias, "nested"), root])
+      expect(() => launch(path)).toThrow(/own profile/);
+    expect(launch(isolated)).toMatchObject({
+      profile: isolated,
+      fixtures: true,
+    });
+    // A normal launch must not touch or resolve the stale test path.
+    expect(
+      launchMode(
+        false,
+        [],
+        {
+          ...env,
+          TV_DESKTOP_TEST_PROFILE: alias,
+        },
+        42,
+        live,
+      ),
+    ).toMatchObject({ fixtures: false, profile: undefined });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("reuses supported Angel One chart route variants without treating login or synthetic pages as charts", () => {
+  const angel = brokers["Angel One"];
+  for (const url of [
+    angel,
+    angel + "/",
+    angel + "/NIFTY",
+    angel + "?symbol=NIFTY",
+  ])
+    expect(isAngelChart(url)).toBe(true);
+  for (const url of [
+    angel + "?action=login",
+    "https://www.angelone.in/login",
+    "https://www.angelone.in.example.test/trade/tradeone/chart",
+    "tradevision-chart://local/chart",
+    brokers.INDmoney,
+  ])
+    expect(isAngelChart(url)).toBe(false);
 });
