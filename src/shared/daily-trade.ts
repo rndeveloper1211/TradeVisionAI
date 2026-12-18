@@ -63,10 +63,10 @@ export function evidence(
   return {
     trend: !!h && h.time >= dayOpen(bar.time) && d * (h.close - h.open) > 0,
     ema: d * diff > 0,
-    volume:
-      prior.length === 10 &&
-      prior.every((b) => (b.volume ?? 0) > 0) &&
-      (bar.volume ?? 0) > prior.reduce((s, b) => s + b.volume!, 0) / 10,
+    // Both callers evaluate spot indices. Reported index volume does not
+    // establish executions at that price. Verified ATM option liquidity may
+    // earn the existing confirmation bonus separately via confirms().
+    volume: false,
     clean:
       prior.length === 10 &&
       risk > 0 &&

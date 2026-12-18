@@ -22,7 +22,7 @@ function structure(fake: boolean): Module {
             at: number;
             d: Side;
             level: number;
-            swept: KnownLevel;
+            swept?: KnownLevel;
             stop: number;
             broken?: number;
           }
@@ -59,12 +59,16 @@ function structure(fake: boolean): Module {
             if (t1 !== undefined && !beyond(t1, b.close, d)) return;
             return {
               detected: at,
-              breakout: {
-                kind: "SWEEP_REVERSAL",
-                level: swept,
-                breakoutCloseSec: at,
-                requireRetest: false,
-              },
+              // Do not manufacture a level's knowledge time. A CHoCH retest
+              // concerns the structure trigger, not the swept price.
+              breakout: swept
+                ? {
+                    kind: "SWEEP_REVERSAL",
+                    level: swept,
+                    breakoutCloseSec: at,
+                    requireRetest: false,
+                  }
+                : undefined,
               side: d,
               stop: buffer(c, d, stop),
               t1,
@@ -131,13 +135,14 @@ function structure(fake: boolean): Module {
               ? open + p.openingMinutes * 60
               : prior && (d === 1 ? prior.low : prior.high) === swept
                 ? open
-                : ((d === 1 ? c.lowKnown : c.highKnown)?.get(swept) ?? b.time);
+                : (d === 1 ? c.lowKnown : c.highKnown)?.get(swept);
           pending = {
             at: now,
             d,
             level,
             stop,
-            swept: { price: swept, knownSec },
+            swept:
+              knownSec === undefined ? undefined : { price: swept, knownSec },
           };
           break;
         }

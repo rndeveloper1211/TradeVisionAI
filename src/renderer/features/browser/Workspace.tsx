@@ -173,7 +173,7 @@ function LiveControls({
             return;
           }
           setBar({ ...last, time: last.time + primary * 60 });
-          if (report.historical) {
+          if (report.historical || report.chartOnly) {
             const closedAt = new Intl.DateTimeFormat("en-IN", {
               timeZone: "Asia/Kolkata",
               day: "2-digit",
@@ -181,14 +181,25 @@ function LiveControls({
               hour: "2-digit",
               minute: "2-digit",
               hourCycle: "h23",
-            }).format(new Date(report.asOf * 1000));
+            }).format(
+              new Date(
+                (report.historical ? report.asOf : last.time + primary * 60) *
+                  1000,
+              ),
+            );
             setFeed(
               report.index +
-                " · Hybrid matched · Historical · " +
+                (report.chartOnly
+                  ? " · Chart-only preview (Angel One) · "
+                  : " · Hybrid matched · ") +
+                (report.historical ? "Historical · " : "Closed bar · ") +
                 closedAt +
                 " IST · " +
                 report.overlay +
-                " · No live signals or daily selection",
+                (report.chartOnly
+                  ? " · Hybrid signals withheld · No daily selection · " +
+                    report.chartOnly
+                  : " · No live signals or daily selection"),
             );
             return;
           }

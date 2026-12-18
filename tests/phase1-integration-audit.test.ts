@@ -217,7 +217,30 @@ it("recovers an interior gap outside the tail and keeps REST analysis running wi
     if (url.pathname.endsWith("/instruments"))
       return new Response("NSE,NIFTY 50,13");
     if (url.pathname.endsWith("/expiries"))
-      return Response.json({ status: "success", data: [] });
+      return Response.json({ status: "success", data: ["2026-12-31"] });
+    // The original test requires one real paper selection after repair.
+    // Supply an independently matched, liquid ATM option fixture rather
+    // than letting numeric spot volume falsely earn confirmation points.
+    if (url.pathname.endsWith("/option-chain")) {
+      const leg = (id: number, delta: number) => ({
+        security_id: String(id),
+        trading_symbol: "TEST" + id,
+        last_price: 100,
+        oi: 500,
+        volume: 1000,
+        top_bid_price: 100,
+        top_ask_price: 101,
+        greeks: { delta },
+      });
+      return Response.json({
+        status: "success",
+        data: {
+          underlying_ltp: 159.9,
+          expiry: "2026-12-31",
+          strikes: { "160": { ce: leg(51, 0.5), pe: leg(52, -0.5) } },
+        },
+      });
+    }
     calls.push(url);
     return Response.json({
       success: true,
@@ -262,6 +285,8 @@ it("recovers an interior gap outside the tail and keeps REST analysis running wi
     expect(scanner.snapshot().rows[0]?.signals).toHaveLength(1);
     expect(scanner.snapshot().socket).toMatch(/^Disconnected/);
     expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]?.[0]?.evidence).toContain("ATM liquidity +15");
+    expect(notify.mock.calls[0]?.[0]?.evidence).not.toContain("Volume +15");
     // A previously published row must not look live while the new minute is missing.
     vi.setSystemTime((now + 60) * 1000);
     expect(scanner.snapshot().rows[0]?.signals).toEqual([]);

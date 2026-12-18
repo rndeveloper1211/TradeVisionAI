@@ -16,12 +16,14 @@ import type { Request, Report } from "../../shared/research/request";
 import { marketStructure } from "../../shared/research/chart-structure";
 import { session } from "./indstocks";
 
-export function drawings(run: Run, req: Request) {
+export function drawings(run: Run, req: Request, chartOnly = false) {
   const marks: Mark[] = [];
   const last = run.today.at(-1);
   if (!last) return marks;
   const label = (text: string, time: number, price: number) =>
     marks.push({ shape: "text", text, points: [{ time, price }] });
+  if (chartOnly)
+    label("Angel One chart-only · Hybrid unverified", last.time, last.high);
   function line(text: string, from: number, to: number, price: number) {
     if (to > from)
       marks.push({
@@ -106,15 +108,16 @@ export function drawings(run: Run, req: Request) {
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
     const end = Math.max(t, Math.min(last.time, outcome?.time ?? last.time));
+    const name = (chartOnly ? "Chart-only ref · " : "") + s.strategy;
     marks.push({
       shape: s.side === 1 ? "arrow_up" : "arrow_down",
-      text: s.strategy + (s.side === 1 ? " Long" : " Short"),
+      text: name + (s.side === 1 ? " Long" : " Short"),
       points: [{ time: t, price: s.entry }],
     });
-    line(s.strategy + " entry ref", t, end, s.entry);
-    line("SL", t, end, s.stop);
-    line("Target", t, end, s.target);
-    if (s.t1 !== undefined) line("T1", t, end, s.t1);
+    line(name + " entry ref", t, end, s.entry);
+    line(chartOnly ? "Ref SL" : "SL", t, end, s.stop);
+    line(chartOnly ? "Ref target" : "Target", t, end, s.target);
+    if (s.t1 !== undefined) line(chartOnly ? "Ref T1" : "T1", t, end, s.t1);
     if (invalid) label("Invalidated", end, s.stop);
   }
   return marks;
@@ -339,10 +342,25 @@ async function compute(
           )
         )
           throw Error("Hybrid missing chart candle");
-        if (!match.matched || match.different || match.unmatched)
-          throw Error(
-            `Hybrid timestamp or OHLC mismatch (${match.different} OHLC differences, ${match.unmatched} missing INDmoney timestamps, max price difference ${match.maxDeviation.toFixed(4)})`,
-          );
+        if (!match.matched || match.different || match.unmatched) {
+          const issue = `Hybrid timestamp or OHLC mismatch (${match.different} OHLC differences, ${match.unmatched} missing INDmoney timestamps, max price difference ${match.maxDeviation.toFixed(4)})`;
+          // A price discrepancy is not evidence of missing/invalid candles.
+          // Allow the toolbar to draw from its independently reconciled
+          // Angel One chart; never treat that preview as Hybrid verification.
+          // Missing timestamps, stale sessions and Research Lab stay strict.
+          if (
+            !req.toolbar ||
+            !req.draw ||
+            !match.matched ||
+            !match.different ||
+            match.unmatched
+          )
+            throw Error(issue);
+          report.chartOnly = issue;
+          report.source = "Angel One";
+          delete report.socket;
+          delete report.liveBar;
+        }
       }
       if (historical) {
         if (
@@ -358,58 +376,62 @@ async function compute(
         throw Error("Stale or incomplete session candles");
       if (Date.now() / 1000 - snapshotAt > 25) throw Error("Snapshot expired");
       report.run = evaluate(
-        minutes ?? bars,
+        report.chartOnly ? bars : (minutes ?? bars),
         asOf,
         p,
         selected,
-        minutes ? 1 : p.primary,
+        minutes && !report.chartOnly ? 1 : p.primary,
         angel?.minutes,
-        {
-          instrumentId: index,
-          reliableVolumeInstrumentId: minutes
-            ?.filter((b) => b.time >= dayOpen(asOf))
-            .every((b) => (b.volume ?? 0) > 0)
-            ? index
-            : undefined,
-        },
+        // The verified history ID establishes the spot instrument, not the
+        // provenance of a numeric volume field. Keep reported volume for
+        // display; do not authorize traded-volume indicators from spot data.
+        { instrumentId: index },
       );
       chartSetups(report.run, req);
-      report.candidates = historical ? [] : candidates(report.run, index, req);
-      report.minutes = minutes ?? angel?.minutes;
+      report.candidates =
+        historical || report.chartOnly
+          ? []
+          : candidates(report.run, index, req);
+      report.minutes = report.chartOnly
+        ? undefined
+        : (minutes ?? angel?.minutes);
     } catch (error) {
       delete report.run;
       delete report.candidates;
       report.issue = (error as Error).message;
     }
   }
+  const liveReports = reports.filter((r) => !r.chartOnly);
   if (
     !historical &&
     req.paper &&
     remote &&
+    liveReports.length &&
     scanner.canSelectPaper("research")
   ) {
     await scanner.enrich(
-      reports.flatMap((r) => r.candidates ?? []),
+      liveReports.flatMap((r) => r.candidates ?? []),
       "research",
     );
     if (scanner.generation !== generation)
       throw Error("Scanner connection or settings changed");
   }
   function current(r: Report, now: number) {
+    const minutes = remote?.get(r.index);
     if (historical)
       return (
         !!r.run &&
         now - snapshotAt <= 25 &&
         !marketOpen(now - 2) &&
         completeClosedSession(r.run.bars, asOf, step) &&
-        (!remote || (!!r.minutes && completeClosedSession(r.minutes, asOf, 60)))
+        (!remote || (!!minutes && completeClosedSession(minutes, asOf, 60)))
       );
     return (
       !!r.run &&
       now - r.asOf <= 25 &&
       fresh(r.run.bars, now - 2, step) &&
       continuousSession(r.run.bars, now - 2, step) &&
-      (!remote || (!!r.minutes && continuousSession(r.minutes, now - 2, 60)))
+      (!remote || (!!minutes && continuousSession(minutes, now - 2, 60)))
     );
   }
   for (const r of reports)
@@ -420,7 +442,7 @@ async function compute(
     }
   if (angel) {
     const r = reports.find((r) => r.index === angel.index);
-    const marks = r?.run && req.draw ? drawings(r.run, req) : [];
+    const marks = r?.run && req.draw ? drawings(r.run, req, !!r.chartOnly) : [];
     try {
       await overlay(capture, tab, marks, angel.symbol, p.primary);
       if (r) {
@@ -447,15 +469,17 @@ async function compute(
   }
   if (generation !== scanner.generation)
     throw Error("Scanner connection or settings changed");
-  if (!historical && req.paper) {
+  // Chart-only strategy marks are display references, not signal records.
+  for (const r of reports) if (r.chartOnly && r.run) r.run.signals = [];
+  if (!historical && req.paper && liveReports.length) {
     const now = Math.floor(Date.now() / 1000);
     scanner.selectPaper(
-      reports.flatMap((r) => (current(r, now) ? (r.candidates ?? []) : [])),
+      liveReports.flatMap((r) => (current(r, now) ? (r.candidates ?? []) : [])),
       now,
       "research",
     );
     const state = scanner.snapshot();
-    for (const r of reports) {
+    for (const r of liveReports) {
       r.pick = state.dailyTrade;
       r.dailyIssue = state.dailyIssue;
     }

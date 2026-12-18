@@ -170,3 +170,12 @@ it("keeps the actual confirmed swing timestamp when no opening level was swept",
   const signal = evaluate(rows, at(152), p, [modules[3]!.name]).signals.at(-1);
   expect(signal?.breakout?.level).toEqual({ price: 97, knownSec: at(144) });
 });
+it("preserves the first confirmed knowledge time of a repeated swing price", () => {
+  const rows = data(3, 1);
+  rows[0]!.low = 90;
+  rows[130]!.low = 97;
+  rows[150]!.low = 96.5;
+  rows[150]!.close = 97.5;
+  const signal = evaluate(rows, at(152), p, [modules[3]!.name]).signals.at(-1);
+  expect(signal?.breakout?.level).toEqual({ price: 97, knownSec: at(132) });
+});

@@ -130,7 +130,29 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
           .join("\n"),
       );
     if (url.pathname.endsWith("/expiries"))
-      return Response.json({ status: "success", data: [] });
+      return Response.json({ status: "success", data: ["2026-12-31"] });
+    if (url.pathname.endsWith("/option-chain")) {
+      expect(url.searchParams.get("exchange")).toBe("BSE");
+      expect(url.searchParams.get("underlying-scrip")).toBe("6");
+      const leg = (id: number, delta: number) => ({
+        security_id: String(id),
+        trading_symbol: "BANKEXTEST" + id,
+        last_price: 100,
+        oi: 500,
+        volume: 1000,
+        top_bid_price: 100,
+        top_ask_price: 101,
+        greeks: { delta },
+      });
+      return Response.json({
+        status: "success",
+        data: {
+          underlying_ltp: 159.9,
+          expiry: "2026-12-31",
+          strikes: { "160": { ce: leg(61, 0.5), pe: leg(62, -0.5) } },
+        },
+      });
+    }
     const ids = url.searchParams.get("scrip-codes")!.split(",");
     return Response.json({
       success: true,
@@ -164,6 +186,8 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
   expect(scanner.snapshot().history).toHaveLength(6);
   expect(notify).toHaveBeenCalledTimes(1);
   expect(notify.mock.calls[0]![0].index).toBe("BANKEX");
+  expect(notify.mock.calls[0]![0].evidence).toContain("ATM liquidity +15");
+  expect(notify.mock.calls[0]![0].evidence).not.toContain("Volume +15");
   expect(scanner.snapshot().config.chart).toBe(indices[0]);
   await scanner.command({
     type: "indexSettings",

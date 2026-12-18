@@ -172,6 +172,11 @@ export function validateHistory(
   };
   const tested = run.folds.filter((f) => f.test.candidateId !== null).length;
   return {
+    scope: {
+      mode: "INDEPENDENT_STRATEGY_PREMIUM_RESEARCH" as const,
+      marketSelectionApplied: false as const,
+      managedPortfolioLimitsApplied: false as const,
+    },
     source: dataset.provenance,
     instrument: run.instrumentId,
     folds: run.folds.length,

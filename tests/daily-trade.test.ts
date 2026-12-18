@@ -2,6 +2,7 @@ import { it, expect, vi } from "vitest";
 import {
   chooseDailyTrade,
   continuousSession,
+  evidence,
   type Candidate,
   type DailyTrade,
 } from "../src/shared/daily-trade";
@@ -48,6 +49,50 @@ const candidate: Candidate = {
   volume: false,
   clean: true,
 };
+it("does not score reported spot volume even when it spikes; verified option liquidity remains distinct", () => {
+  const rows = Array.from({ length: 18 }, (_, i) => ({
+    time: open + i * 300,
+    open: 100 + i,
+    high: 102 + i,
+    low: 99 + i,
+    close: 101 + i,
+    volume: i === 17 ? 1000 : 10,
+  }));
+  const result = evidence(rows, 5, 15, 1, 2);
+  expect(result).toMatchObject({
+    trend: true,
+    ema: true,
+    clean: true,
+    volume: false,
+  });
+  const close = open + rows.length * 300;
+  const indexCandidate = { ...candidate, ...result, time: close };
+  const selected = chooseDailyTrade(undefined, [indexCandidate], close);
+  expect(selected?.score).toBe(85);
+  expect(selected?.evidence).not.toContain("Volume +15");
+  const confirmed = chooseDailyTrade(
+    undefined,
+    [{ ...indexCandidate, option: true }],
+    close,
+  );
+  expect(confirmed?.score).toBe(100);
+  expect(confirmed?.evidence).toContain("ATM liquidity +15");
+  const shortTape = rows.slice(0, 12).map((b, i) => ({
+    ...b,
+    volume: i === 11 ? 1000 : 10,
+  }));
+  const early = {
+    ...candidate,
+    strategy: "Range breakout",
+    time: open + shortTape.length * 300,
+    ...evidence(shortTape, 5, 15, 1, 2),
+  };
+  expect(chooseDailyTrade(undefined, [early], early.time)).toBeUndefined();
+  expect(
+    chooseDailyTrade(undefined, [{ ...early, option: true }], early.time)
+      ?.score,
+  ).toBe(75);
+});
 it("scores simultaneous confirmations once and rejects weak, stale and conflicting references", () => {
   const second = { ...candidate, strategy: "15m ORB", option: true };
   expect(

@@ -36,6 +36,8 @@ export const researchRequest = z
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
   historical?: boolean;
+  /** Price mismatch; independent Angel One chart references only, never actionable. */
+  chartOnly?: string;
   socket?: string;
   liveBar?: Candle;
   source?: Request["mode"];

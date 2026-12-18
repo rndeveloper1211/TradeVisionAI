@@ -165,11 +165,13 @@ export function evaluate(
       const known = window.at(-1)!.time + step;
       if (pivot.high > high(others)) {
         highs.push(pivot.high);
-        highKnown.set(pivot.high, known);
+        // The sweep rule selects the first matching price in history. Its
+        // original knowledge time must survive a later equal-price pivot.
+        if (!highKnown.has(pivot.high)) highKnown.set(pivot.high, known);
       }
       if (pivot.low < low(others)) {
         lows.push(pivot.low);
-        lowKnown.set(pivot.low, known);
+        if (!lowKnown.has(pivot.low)) lowKnown.set(pivot.low, known);
       }
     }
     while (hi < higher.length && higher[hi]!.time + p.higher * 60 <= now) hi++;

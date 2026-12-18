@@ -10,7 +10,7 @@ Only completed inputs may contribute. The default maximum lag is 30 seconds afte
 
 ## Option validation
 
-Use **Option validation · Walk-forward** in the same panel. Choose an authorized local JSON file, review costs and chronological splits, then select **Run validation**. Work runs in a cancellable worker. Changing settings or selected strategies invalidates the report. A spot CSV alone cannot establish option returns.
+Use **Independent option strategy validation · Walk-forward** in the same panel. Choose an authorized local JSON file, review costs and chronological splits, then select **Run validation**. Work runs in a cancellable worker. Changing settings or selected strategies invalidates the report. A spot CSV alone cannot establish option returns.
 
 Supply a UTF-8 [OptimizationDataset](../src/shared/strategy-optimization/types.ts) of at most 64 MiB and 500 completed sessions. The [import schema](../src/shared/research/validation.ts) specifies all required fields.
 
@@ -24,3 +24,42 @@ The default split requires at least 22 sessions including warm-up, training, two
 The simulation uses one lot, 15 minutes maximum hold and a full exit at T2. T1 is a marker. Stop distance bounds are 1–20 premium points. The app sets distanceBasis to FILL for stop and target distances, matching managed paper pricing. Existing standalone comparison callers default to QUOTE for reproducibility. Stress costs add the configured fees and slippage again, with a one-paisa minimum increase each. The Wilson interval describes observed wins and ignores serial dependence.
 
 This comparison evaluates the underlying rules separately from the Phase 3 selection filter and daily sizing ledger. It does not establish the performance of an automated portfolio. No historical tape is bundled and no real-data return is assumed.
+
+## Phase 3 review corrections
+
+The compression, opening-range trap and liquidity-sweep rules now emit their
+actual breakout level and knowledge time as reference-only metadata. Compression
+records the final qualifying box close and actual expansion close; reversals
+record the swept level and sweep close, separately from the later structural
+confirmation. Opening range knowledge is its completion; prior-session levels
+are available at the current session open; swing levels are known only after
+the right-side pivot bars close. A configured CHoCH retest is of the structure
+trigger, not the swept liquidity level. It remains enforced by the originating
+strategy; it does not require a second retest of the sweep level.
+
+The Strategy Lab adapter forwards this evidence to Phase 3. With research
+settings supplied, the selector reproduces the originating rule on completed
+primary candles up to its original confirmation and compares evidence and
+geometry. A missing context is still rejected, and a changed price, time, kind,
+retest flag or originating reference is rejected. Later follow-through uses the
+original evidence and existing risk/reward and invalidation checks. An evidence
+match never bypasses regime, quality, liquidity or conflict gates. The generic
+external reference API without research settings retains its existing
+caller-supplied evidence contract; it is not equivalent to reproducing a
+research-rule origin.
+
+Numeric CSV volume and chart/API spot volume are not sufficient proof of
+same-instrument traded volume. The raw research scan now defaults to unavailable
+volume as well as the selector; both VWAP modules report insufficient volume.
+An explicitly trusted upstream caller may assert same-instrument reliability
+when calling the low-level numerical engine; missing/invalid volume still
+invalidates VWAP. The app does not provide that assertion for spot CSV or
+unverified live sources. Previously generated VWAP results that used
+unverified volume must not be interpreted as valid performance evidence.
+
+Option validation returns explicit scope flags:
+`INDEPENDENT_STRATEGY_PREMIUM_RESEARCH`, market selection not applied, managed
+portfolio limits not applied. The UI labels those metrics as independent rule
+results, not combined-system performance. Full causal, risk-managed portfolio
+backtesting/validation is a later revised-roadmap deliverable, not a claim made
+by this panel.

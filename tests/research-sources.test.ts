@@ -9,6 +9,7 @@ import {
 import type { Capture } from "../src/main/capture/capture";
 import type { IndexScanner } from "../src/main/indices/scanner";
 import { modules } from "../src/shared/research/engine";
+import { noVolume } from "../src/shared/research/model";
 import { defaults } from "../src/shared/research/config";
 import { indices } from "../src/shared/indices";
 import type { Request } from "../src/shared/research/request";
@@ -96,10 +97,12 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   vi.spyOn(Date, "now").mockReturnValue(time * 1000);
   type Point = { time: number; price: number };
   const shapes = new Map<string, Point[]>();
+  const labels = new Map<string, string>();
   let seq = 0;
-  const put = (points: Point[]) => {
+  const put = (points: Point[], options?: { text?: string }) => {
     const id = String(++seq);
     shapes.set(id, points);
+    if (options?.text) labels.set(id, options.text);
     return id;
   };
   const chart = {
@@ -108,9 +111,13 @@ function fixture(difference = 0, data = { candles, bars, time }) {
     resolution: () => "5",
     getVisibleRange: () => ({ from: start, to: time }),
     chartType: () => 1,
-    createShape: (point: Point) => put([point]),
+    createShape: (point: Point, options?: { text?: string }) =>
+      put([point], options),
     createMultipointShape: put,
-    removeEntity: (id: string) => shapes.delete(id),
+    removeEntity: (id: string) => {
+      labels.delete(id);
+      return shapes.delete(id);
+    },
     getAllShapes: () => [...shapes.keys()].map((id) => ({ id })),
     getShapeById: (id: string) => ({ getPoints: () => shapes.get(id) }),
     exportData: () => ({
@@ -176,7 +183,7 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   const scanner = {
     researchHistory: async () => new Map(indices.map((i) => [i, candles])),
   } as unknown as IndexScanner;
-  return { capture, scanner, chart, shapes };
+  return { capture, scanner, chart, shapes, labels };
 }
 it("round-trips time and price on the owned layer and removes it without touching other drawings", async () => {
   const { capture, scanner, shapes } = fixture();
@@ -275,7 +282,7 @@ it("plots the verified full closed session in Hybrid toolbar without selecting o
   const full = primary.flatMap((b) =>
     Array.from({ length: 5 }, (_, i) => ({ ...b, time: b.time + i * 60 })),
   );
-  const { capture, scanner, chart, shapes } = fixture(0, {
+  const { capture, scanner, chart, shapes, labels } = fixture(0, {
     candles: full,
     bars: primary,
     time: start + 22500 + 54 * 60,
@@ -320,12 +327,109 @@ it("plots the verified full closed session in Hybrid toolbar without selecting o
   expect(scanner.canSelectPaper).not.toHaveBeenCalled();
   expect(scanner.enrich).not.toHaveBeenCalled();
   expect(scanner.selectPaper).not.toHaveBeenCalled();
+  // Regression for the reported real broker discrepancy: timestamps align
+  // but 62 primary candles have a different price. Do not relax equality or
+  // draw reference levels from mismatched INDmoney prices.
+  scanner.researchHistory = async () =>
+    new Map([
+      [
+        indices[0],
+        full.map((b, i) => (i < 62 * 5 ? { ...b, high: b.high + 2.65 } : b)),
+      ],
+    ]);
+  const [preview] = await research(q, capture, scanner);
+  expect(preview?.issue).toBeUndefined();
+  expect(preview?.chartOnly).toMatch(
+    /62 OHLC differences, 0 missing INDmoney timestamps/,
+  );
+  expect(preview?.source).toBe("Angel One");
+  expect(preview?.historical).toBe(true);
+  expect(preview?.hybrid?.maxDeviation).toBeCloseTo(2.65);
+  expect(preview?.run?.bars).toEqual(primary);
+  expect(preview?.run?.zones.map((z) => z.name)).toEqual(
+    expect.arrayContaining(["ORB", "Support", "Demand zone"]),
+  );
+  expect([...shapes.values()]).toContainEqual([
+    { time: primary[14]!.time, price: 99 },
+    { time: primary[74]!.time, price: 102 },
+  ]);
+  expect([...labels.values()]).toContain(
+    "Angel One chart-only · Hybrid unverified",
+  );
+  expect(preview?.run?.signals).toEqual([]);
+  expect(preview?.candidates).toEqual([]);
+  expect(preview?.minutes).toBeUndefined();
+  expect(preview?.pick).toBeUndefined();
+  expect(scanner.canSelectPaper).not.toHaveBeenCalled();
+  expect(scanner.enrich).not.toHaveBeenCalled();
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
   scanner.researchHistory = async () => new Map([[indices[0], full.slice(1)]]);
   const [missing] = await research(q, capture, scanner);
   expect(missing?.issue).toBeDefined();
   expect(missing?.run).toBeUndefined();
   expect(shapes.size).toBe(0);
   expect(scanner.selectPaper).not.toHaveBeenCalled();
+});
+it("draws chart-only references during live OHLC mismatch, restores Hybrid only after exact reconciliation", async () => {
+  const { capture, scanner, shapes, labels } = fixture();
+  scanner.canSelectPaper = vi.fn(() => true);
+  scanner.enrich = vi.fn();
+  scanner.selectPaper = vi.fn();
+  scanner.snapshot = vi.fn() as IndexScanner["snapshot"];
+  vi.mocked(scanner.snapshot).mockReturnValue(
+    {} as ReturnType<IndexScanner["snapshot"]>,
+  );
+  scanner.researchHistory = async () =>
+    new Map([
+      [
+        indices[0],
+        candles.map((b, i) => (i === 2 ? { ...b, high: 101.5 } : b)),
+      ],
+    ]);
+  const q: Request = {
+    ...req,
+    mode: "Hybrid",
+    follow: true,
+    draw: true,
+    toolbar: true,
+    paper: true,
+    layers: ["orb", "structure"],
+  };
+  const [preview] = await research(q, capture, scanner);
+  expect(preview?.chartOnly).toBeDefined();
+  expect(preview?.historical).toBeUndefined();
+  expect(preview?.source).toBe("Angel One");
+  expect(preview?.run?.bars).toEqual(bars);
+  expect(preview?.candidates).toEqual([]);
+  expect(preview?.run?.signals).toEqual([]);
+  expect(shapes.size).toBeGreaterThan(1);
+  expect([...labels.values()]).toContain(
+    "Angel One chart-only · Hybrid unverified",
+  );
+  expect(scanner.canSelectPaper).not.toHaveBeenCalled();
+  expect(scanner.enrich).not.toHaveBeenCalled();
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+  scanner.researchHistory = async () => new Map([[indices[0], candles]]);
+  const [verified] = await research(q, capture, scanner);
+  expect(verified?.source).toBe("Hybrid");
+  expect(verified?.chartOnly).toBeUndefined();
+  expect([...labels.values()]).not.toContain(
+    "Angel One chart-only · Hybrid unverified",
+  );
+  expect(scanner.enrich).toHaveBeenCalledTimes(1);
+  expect(scanner.selectPaper).toHaveBeenCalledTimes(1);
+  const invalid = fixture(0.1);
+  invalid.scanner.researchHistory = async () =>
+    new Map([[indices[0], candles.map((b) => ({ ...b, high: 102 }))]]);
+  const [blocked] = await research(
+    { ...q, paper: false },
+    invalid.capture,
+    invalid.scanner,
+  );
+  expect(blocked?.issue).toMatch(/broker history not reconciled/);
+  expect(blocked?.chartOnly).toBeUndefined();
+  expect(blocked?.run).toBeUndefined();
+  expect(invalid.shapes.size).toBe(0);
 });
 it("does not use historical plotting to accept stale intraday data or incomplete closed sessions", async () => {
   const q: Request = {
@@ -365,7 +469,7 @@ it("blocks a hybrid snapshot when one remote minute differs", async () => {
   });
   expect(r?.run).toBeUndefined();
 });
-it("uses verified INDmoney volume in Hybrid, clearing prior marks on a missing minute", async () => {
+it("retains reported INDmoney volume without trusting spot volume, clearing marks on missing minutes", async () => {
   const { capture, scanner, shapes } = fixture();
   const q = {
     ...req,
@@ -377,7 +481,17 @@ it("uses verified INDmoney volume in Hybrid, clearing prior marks on a missing m
   scanner.researchHistory = async () =>
     new Map([[indices[0], candles.map((b) => ({ ...b, volume: 12 }))]]);
   const [verified] = await research(q, capture, scanner);
-  expect(verified?.run?.today.at(-1)?.volume).toBe(60);
+  expect(verified?.issue).toBeUndefined();
+  expect(verified?.hybrid?.matched).toBeGreaterThan(0);
+  expect(verified?.run?.bars.at(-1)?.volume).toBe(60);
+  expect(verified?.run?.today.at(-1)?.volume).toBeUndefined();
+  expect(verified?.run?.today.at(-1)?.vwap).toBeNaN();
+  expect(
+    verified?.run?.status
+      .filter((s) => s.strategy.startsWith("VWAP"))
+      .map((s) => s.reason),
+  ).toEqual([noVolume, noVolume]);
+  expect(verified?.candidates?.every((c) => !c.volume)).toBe(true);
   expect(shapes.size).toBeGreaterThan(0);
   scanner.researchHistory = async () =>
     new Map([[indices[0], candles.slice(1)]]);

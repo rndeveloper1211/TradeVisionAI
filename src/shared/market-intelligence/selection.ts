@@ -427,6 +427,7 @@ function matchesResearchOrigin(
     verified.level.knownSec === e.level.knownSec &&
     Math.abs(verified.level.price - e.level.price) <= 1e-7 &&
     verified.requireRetest === e.requireRetest &&
+    !e.opposingLevels?.length &&
     origin!.entry === s.entry &&
     origin!.stop === s.stop &&
     origin!.target === s.target
