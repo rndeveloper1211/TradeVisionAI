@@ -2,7 +2,7 @@ import { IndexScanner } from "./indices/scanner";
 import { isAngelChart, launchMode, startPage, watchRunner } from "./launch";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
-import { research } from "./browser/research";
+import { research, plotStructure } from "./browser/research";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
 import {
@@ -604,6 +604,16 @@ async function run() {
           `(${liveWindow.toString()})(${chartAccess.toString()},${chartWindow.toString()})`,
         );
         return ok({ liveKeys: liveKeys(view, Math.floor(Date.now() / 1000)) });
+      }
+      case "scanStructure": {
+        if (plotting) throw Error("A chart drawing operation is already running.");
+        plotting = true;
+        try {
+          await plotStructure(capture, browser.tabs.active ?? undefined);
+          return ok();
+        } finally {
+          plotting = false;
+        }
       }
       case "scanOrb":
       case "scanBigBar":

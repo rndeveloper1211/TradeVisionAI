@@ -50,6 +50,7 @@ export const commandSchema = z.discriminatedUnion("type", [
         "scanScalp",
         "scanBigBar",
         "scanSweep",
+        "scanStructure",
         "chartWindow",
         "latestChart",
         "fullTab",
@@ -70,7 +71,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("toggleDrawings"),
-      group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep"]),
+      group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep", "structure"]),
       visible: z.boolean(),
     })
     .strict(),
@@ -229,6 +230,7 @@ export type Result =
         levels: string;
         orb: string;
         fvg: string;
+        structure: string;
         scalp: string | null;
       };
       history?: HistoryItem[];

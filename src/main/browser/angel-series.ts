@@ -9,12 +9,12 @@ import { compareBars, validateBars } from "../../shared/chart-strategies";
 async function readSeries(
   access: typeof chartAccess,
   windowInfo: typeof chartWindow,
-  primary: number,
+  primary: number | null,
   lower: boolean,
 ) {
   const view = windowInfo(access);
   const { chart, feed, symbol } = access();
-  if (view.resolution !== String(primary))
+  if (primary !== null && view.resolution !== String(primary))
     throw Error(
       "Select " + primary + "m regular candlesticks for the strategy suite.",
     );
@@ -101,7 +101,9 @@ async function readSeries(
   };
   const [reference, minutes] = await Promise.all([
     history(view.resolution, from),
-    lower && primary !== 1 ? history("1", from + 6 * 86400) : undefined,
+    lower && view.resolution !== "1"
+      ? history("1", from + 6 * 86400)
+      : undefined,
   ]);
   if (
     chart.symbol() !== symbol ||
@@ -127,7 +129,11 @@ const candle = z.object({
 const series = z.object({
   symbol: z.string().min(1).max(100),
   description: z.string().max(100),
-  view: z.object({ from: z.number(), to: z.number() }),
+  view: z.object({
+    from: z.number(),
+    to: z.number(),
+    resolution: z.string().regex(/^\d+$/),
+  }),
   bars: z.array(candle).max(3000),
   reference: z.array(candle).max(3000).optional(),
   minutes: z.array(candle).max(375).optional(),
@@ -147,7 +153,11 @@ export function identifyIndex(name: string) {
   if (!index) throw Error("Unrecognized index. Select a supported spot index.");
   return index;
 }
-export async function readAngel(capture: Capture, primary = 5, lower = true) {
+export async function readVerifiedChart(
+  capture: Capture,
+  primary: number | null,
+  lower: boolean,
+) {
   const live = await capture.verify(undefined, false, true);
   if (live.source !== "angel-one")
     throw Error("Open the active Angel One chart.");
@@ -172,8 +182,8 @@ export async function readAngel(capture: Capture, primary = 5, lower = true) {
     Math.abs(data.to - Date.now() / 1000) > 18
   )
     throw Error("Chart changed or response expired.");
-  const index = identifyIndex(data.description);
-  const step = primary * 60;
+  const step = Number(data.view.resolution) * 60;
+  if (!step || step > 22500) throw Error("Unsupported intraday resolution.");
   const chartRows = withoutSettlement(data.bars);
   // Use the same 2-second close settlement boundary as REST history.
   const settled = data.to - 2;
@@ -199,7 +209,7 @@ export async function readAngel(capture: Capture, primary = 5, lower = true) {
     minutes = undefined;
   }
   return {
-    index,
+    description: data.description,
     symbol: data.symbol,
     view: data.view,
     bars,
@@ -210,4 +220,8 @@ export async function readAngel(capture: Capture, primary = 5, lower = true) {
     legend: live.proof.ohlc,
     tab: live.current.tab.id,
   };
+}
+export async function readAngel(capture: Capture, primary = 5, lower = true) {
+  const result = await readVerifiedChart(capture, primary, lower);
+  return { ...result, index: identifyIndex(result.description) };
 }

@@ -660,7 +660,7 @@ function emaPaths(
 
 // Runs inside the chart document. Reconcile only this symbol's temporary strategy layer.
 export async function syncLayer(
-  layer: "fvg" | "research" | PriceMode,
+  layer: "fvg" | "research" | "structure" | PriceMode,
   access: typeof chartAccess,
   marks: Mark[],
   symbol: string,
@@ -676,20 +676,24 @@ export async function syncLayer(
       throw Error("Chart changed. Retry chart scan.");
   };
   check();
-  if (layer === "research") {
-    const registry = fvg as typeof fvg & { watch?: number };
-    window.clearInterval(registry.watch);
+  if (layer === "research" || layer === "structure") {
+    const registry = fvg as typeof fvg & {
+      watch?: number;
+      structureWatch?: number;
+    };
+    const timer = layer === "research" ? "watch" : "structureWatch";
+    window.clearInterval(registry[timer]);
     if (marks.length) {
-      registry.watch = window.setInterval(() => {
+      registry[timer] = window.setInterval(() => {
         try {
           check();
           if (access().symbol === symbol) return;
         } catch {
           // A replaced chart frame may already have released its drawings.
         }
-        window.clearInterval(registry.watch);
+        window.clearInterval(registry[timer]);
         for (const [id, record] of registry) {
-          if (record.layer !== "research") continue;
+          if (record.layer !== layer) continue;
           try {
             chart.getShapeById(id).setProperties?.({ visible: false });
           } catch {
@@ -706,7 +710,9 @@ export async function syncLayer(
       m.shape,
       m.direction,
       m.points,
-      m.shape === "path" || layer === "research" ? m.text : undefined,
+      m.shape === "path" || layer === "research" || layer === "structure"
+        ? m.text
+        : undefined,
     ]);
   const wanted = new Set(marks.map(key));
   const existing = new Set<string>();
@@ -749,7 +755,9 @@ export async function syncLayer(
     const { points, shape, direction } = mark;
     const up = direction === "bullish";
     const id =
-      shape === "path" || (shape === "trend_line" && layer === "research")
+      shape === "path" ||
+      (shape === "trend_line" &&
+        (layer === "research" || layer === "structure"))
         ? await chart.createMultipointShape?.(points, {
             shape,
             text: "",
@@ -802,7 +810,7 @@ export async function syncLayer(
     const actual = chart.getShapeById(id).getPoints();
     if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
     if (
-      layer === "research" &&
+      (layer === "research" || layer === "structure") &&
       (actual.length !== points.length ||
         points.some(
           (point, i) =>

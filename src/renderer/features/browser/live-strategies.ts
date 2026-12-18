@@ -18,6 +18,12 @@ export const strategies = [
     "10-bar sweep · reversal confirmation",
   ],
   ["scalp", "Morning Scalp", "scanScalp", "1m / 5m · 09:30–11:00 IST"],
+  [
+    "structure",
+    "S/R & Zones",
+    "scanStructure",
+    "Confirmed swings and displacement-based supply/demand · closed candles",
+  ],
 ] as const;
 export type Layer = (typeof strategies)[number][0];
 export const allLayers = strategies.map(([group]) => group);

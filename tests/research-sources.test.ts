@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { runInNewContext } from "node:vm";
-import { research } from "../src/main/browser/research";
+import { research, plotStructure } from "../src/main/browser/research";
 import {
   scalpLineEnd,
   withoutSettlement,
@@ -50,7 +50,8 @@ const req: Request = {
   draw: false,
 };
 afterEach(() => vi.restoreAllMocks());
-function fixture(difference = 0) {
+function fixture(difference = 0, data = { candles, bars, time }) {
+  const { candles, bars, time } = data;
   vi.spyOn(Date, "now").mockReturnValue(time * 1000);
   type Point = { time: number; price: number };
   const shapes = new Map<string, Point[]>();
@@ -148,6 +149,46 @@ it("round-trips time and price on the owned layer and removes it without touchin
   expect([...shapes.keys()]).toEqual(ids);
   await research({ ...q, clear: true }, capture, scanner);
   expect([...shapes.keys()]).toEqual(["user"]);
+});
+it("plots native structure on reconciled broker data without touching user marks or requiring INDmoney", async () => {
+  const bars = Array.from({ length: 18 }, (_, i) => ({
+    time: start + i * 300,
+    open: 100,
+    high: 102,
+    low: 98,
+    close: 100,
+  }));
+  bars[5] = { ...bars[5]!, high: 106 };
+  bars[10] = { ...bars[10]!, low: 94 };
+  bars[14] = { ...bars[14]!, open: 101, low: 99 };
+  bars[15] = { ...bars[15]!, high: 110, low: 99, close: 109 };
+  bars[16] = { ...bars[16]!, open: 109, high: 110, low: 103, close: 105 };
+  bars[17] = { ...bars[17]!, open: 105, high: 106, low: 103, close: 105 };
+  const { capture, shapes } = fixture(0, {
+    candles: bars,
+    bars,
+    time: start + 18 * 300 + 3,
+  });
+  shapes.set("user", [{ time: start, price: 120 }]);
+  await plotStructure(capture, "tab");
+  expect(shapes.has("user")).toBe(true);
+  expect([...shapes.values()]).toContainEqual([
+    { time: bars[14]!.time, price: 99 },
+    { time: bars[17]!.time, price: 102 },
+  ]);
+  const ids = [...shapes.keys()];
+  await plotStructure(capture, "tab");
+  expect([...shapes.keys()]).toEqual(ids);
+  const mismatch = fixture(0.1, {
+    candles: bars,
+    bars,
+    time: start + 18 * 300 + 3,
+  });
+  mismatch.shapes.set("user", [{ time: start, price: 120 }]);
+  await expect(plotStructure(mismatch.capture, "tab")).rejects.toThrow(
+    /reconciled/,
+  );
+  expect([...mismatch.shapes.keys()]).toEqual(["user"]);
 });
 it("reads named Angel OHLC in a nonstandard order and restricts six requests to one active chart", async () => {
   const { capture, scanner } = fixture();

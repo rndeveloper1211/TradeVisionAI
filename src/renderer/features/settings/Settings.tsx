@@ -503,7 +503,7 @@ export function Strategies({ state, send }: { state: State; send: Send }) {
         </Button>
       </div>
       <p className="notice" role="status">
-        {message || "Use Live All in Trading Browser for the six TradeOne chart tools. Registry settings below do not start live scans."}
+        {message || "Use Live All in Trading Browser for the TradeOne chart tools, including S/R & Zones. Registry settings below do not start live scans."}
       </p>
       <div className="settings-grid">
         <Section title="Trading configuration">

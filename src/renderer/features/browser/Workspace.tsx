@@ -86,7 +86,10 @@ function LiveControls({
   const loading = state.tabs.find((t) => t.id === id)?.loading;
   const drawing =
     state.dailyLevels?.state === "loading" ||
-    allLayers.some((g) => g !== "levels" && state[g]?.state === "loading");
+    allLayers.some(
+      (g) =>
+        g !== "levels" && g !== "structure" && state[g]?.state === "loading",
+    );
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -122,6 +125,8 @@ function LiveControls({
           const primary = Number(r.liveKeys.resolution);
           setBar(undefined);
           if (primary !== 1 && primary !== 5) {
+            if (verified.current)
+              await send({ ...verified.current, clear: true });
             setFeed("Hybrid · Select 1m or 5m regular index candles");
             return;
           }
@@ -132,6 +137,7 @@ function LiveControls({
             follow: true,
             draw: true,
             paper: true,
+            toolbar: true,
             indices: ["NIFTY 50"],
             settings: { ...researchDefaults, primary },
             layers: enabled,
@@ -139,7 +145,6 @@ function LiveControls({
             selected: modules
               .filter(
                 (_, i) =>
-                  enabled.length === allLayers.length ||
                   (i === 4 && enabled.includes("bigbar")) ||
                   (i === 0 && enabled.includes("orb")) ||
                   (i === 2 && enabled.includes("levels")) ||
@@ -152,8 +157,7 @@ function LiveControls({
           verified.current = request;
           const result = await send(request);
           if (cancelled) {
-            if (!mounted.current || !tabSelections.get(id)?.enabled.length)
-              await send({ ...request, clear: true });
+            await send({ ...request, clear: true });
             return;
           }
           const report = result.ok ? result.research?.[0] : undefined;
@@ -170,6 +174,10 @@ function LiveControls({
           }
           setBar({ ...last, time: last.time + primary * 60 });
           const pick = report.pick;
+          const confirmations =
+            report.run?.signals.filter(
+              (s) => s.confirmed === last.time + primary * 60,
+            ) ?? [];
           setFeed(
             report.index +
               " · Hybrid matched · INDmoney REST · " +
@@ -178,8 +186,17 @@ function LiveControls({
               report.socket +
               (report.liveBar ? " · LTP " + report.liveBar.close : "") +
               " · " +
+              (confirmations.length
+                ? confirmations
+                    .map(
+                      (s) => s.strategy + (s.side === 1 ? " Long" : " Short"),
+                    )
+                    .join(", ")
+                : "No new confirmed setup") +
+              " · " +
               (pick
-                ? pick.index +
+                ? "Daily locked: " +
+                  pick.index +
                   " " +
                   pick.strategy +
                   " " +
@@ -187,7 +204,7 @@ function LiveControls({
                   " " +
                   pick.score +
                   "/100"
-                : (report.dailyIssue ?? "No qualified setup")),
+                : (report.dailyIssue ?? "No daily selection")),
           );
           return;
         }
@@ -242,6 +259,16 @@ function LiveControls({
         });
         if (!mounted.current) return;
         if (r.ok && !remaining.includes("bigbar")) remaining.push("bigbar");
+      }
+      if (enabled.includes("structure") && !next.includes("structure")) {
+        const r = await send({
+          type: "toggleDrawings",
+          group: "structure",
+          visible: false,
+        });
+        if (!mounted.current) return;
+        if (r.ok && !remaining.includes("structure"))
+          remaining.push("structure");
       }
       for (const group of next) {
         if (!enabled.includes(group)) delete keys.current[group];
@@ -299,7 +326,7 @@ function LiveControls({
         size="small"
         variant="primary"
         disabled={changing || loading || enabled.length === allLayers.length}
-        title="Follow all six chart strategies on this tab"
+        title="Follow all chart strategies and market structure on this tab"
         onClick={() => void changeEnabled(allLayers)}
       >
         Live All

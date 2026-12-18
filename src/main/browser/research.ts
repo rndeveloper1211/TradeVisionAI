@@ -1,6 +1,6 @@
 import { chartSetups, candidates } from "./strategy-adapter";
 import { continuousSession } from "../../shared/daily-trade";
-import { readAngel } from "./angel-series";
+import { readAngel, readVerifiedChart } from "./angel-series";
 import { chartAccess } from "./daily-levels";
 import { syncLayer, type Mark } from "./five-minute-patterns";
 import type { Capture } from "../capture/capture";
@@ -13,6 +13,7 @@ import {
 import { aggregate } from "../../shared/research/indicators";
 import { evaluate, modules, type Run } from "../../shared/research/engine";
 import type { Request, Report } from "../../shared/research/request";
+import { marketStructure } from "../../shared/research/chart-structure";
 
 export function drawings(run: Run, req: Request) {
   const marks: Mark[] = [];
@@ -32,7 +33,11 @@ export function drawings(run: Run, req: Request) {
       });
     label(text, to, price);
   }
-  if (req.selected.includes(modules[4]!.name)) {
+  if (
+    req.toolbar
+      ? req.layers?.includes("bigbar")
+      : req.selected.includes(modules[4]!.name)
+  ) {
     for (const key of ["fast", "slow"] as const) {
       const points = run.today
         .filter((v) => Number.isFinite(v[key]))
@@ -45,18 +50,23 @@ export function drawings(run: Run, req: Request) {
         });
     }
   }
-  if (req.selected.some((n) => n.startsWith("VWAP"))) {
+  if (!req.toolbar && req.selected.some((n) => n.startsWith("VWAP"))) {
     const points = run.today
       .filter((b) => Number.isFinite(b.vwap))
       .map((b) => ({ time: b.time, price: b.vwap }));
     if (points.length > 1) marks.push({ shape: "path", text: "VWAP", points });
   }
-  const levels = run.zones.filter(
+  const structure = run.zones.filter((z) =>
+    ["Support", "Resistance", "Supply zone", "Demand zone"].includes(z.name),
+  );
+  const other = run.zones.filter((z) => !structure.includes(z));
+  const levels = other.filter(
     (z) => z.high === z.low || z.name === "ORB" || z.name === "PDH / PDL",
   );
   for (const z of [
-    ...run.zones.filter((z) => !levels.includes(z)).slice(-20),
+    ...other.filter((z) => !levels.includes(z)).slice(-20),
     ...levels.slice(-15),
+    ...structure,
   ]) {
     if (z.name === "ORB" || z.name === "PDH / PDL") {
       line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high);
@@ -94,15 +104,15 @@ export function drawings(run: Run, req: Request) {
     const invalid =
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
-    const end = outcome?.time ?? last.time;
+    const end = Math.max(t, Math.min(last.time, outcome?.time ?? last.time));
     marks.push({
       shape: s.side === 1 ? "arrow_up" : "arrow_down",
-      text: s.strategy,
+      text: s.strategy + (s.side === 1 ? " Long" : " Short"),
       points: [{ time: t, price: s.entry }],
     });
-    line(s.strategy + " entry ref", t, Math.max(t + step, end), s.entry);
-    line("SL", t, Math.max(t + step, end), s.stop);
-    line("Target", t, Math.max(t + step, end), s.target);
+    line(s.strategy + " entry ref", t, end, s.entry);
+    line("SL", t, end, s.stop);
+    line("Target", t, end, s.target);
     if (s.t1 !== undefined) line("T1", t, end, s.t1);
     if (invalid) label("Invalidated", end, s.stop);
   }
@@ -115,12 +125,13 @@ async function overlay(
   marks: Mark[],
   symbol?: string,
   minutes?: number,
+  layer: "research" | "structure" = "research",
 ) {
   const current = await capture.verify();
   if (current.source !== "angel-one" || current.current.tab.id !== tab)
     throw Error("Chart tab changed.");
   const script =
-    "(async (access,sync,marks,symbol,resolution)=>{const {chart}=access();return sync('research',access,marks,symbol??chart.symbol(),resolution??chart.resolution())})";
+    "(async (access,sync,marks,symbol,resolution,layer)=>{const {chart}=access();return sync(layer,access,marks,symbol??chart.symbol(),resolution??chart.resolution())})";
   await current.wc.executeJavaScript(
     script +
       "(" +
@@ -133,8 +144,69 @@ async function overlay(
       JSON.stringify(symbol ?? null) +
       "," +
       JSON.stringify(minutes ? String(minutes) : null) +
+      "," +
+      JSON.stringify(layer) +
       ")",
   );
+}
+export async function plotStructure(capture: Capture, tab: string | undefined) {
+  try {
+    const series = await readVerifiedChart(capture, null, false);
+    if (
+      series.tab !== tab ||
+      !series.comparison?.matched ||
+      series.comparison.different ||
+      series.comparison.unmatched
+    )
+      throw Error("Chart export and broker history not reconciled");
+    const minutes = Number(series.view.resolution),
+      step = minutes * 60;
+    const asOf = series.asOf - 2,
+      start = dayOpen(asOf);
+    const expected =
+      start + Math.floor((Math.min(start + 22500, asOf) - start) / step) * step;
+    const last = series.bars.at(-1);
+    if (
+      !last ||
+      expected <= start ||
+      last.time !== expected - step ||
+      last.time > series.view.to ||
+      last.time < series.view.from
+    )
+      throw Error("No current verified candles in view. Use Latest candles.");
+    const today = series.bars.filter((b) => b.time >= start);
+    if (
+      today.length !== (expected - start) / step ||
+      today.some((b, i) => b.time !== start + i * step)
+    )
+      throw Error("Missing or incomplete session candles");
+    const marks: Mark[] = marketStructure(today, asOf, step).flatMap((z) => {
+      const result: Mark[] = [];
+      if (z.to > z.from)
+        result.push({
+          shape: z.high === z.low ? "trend_line" : "rectangle",
+          direction: z.side === 1 ? "bullish" : "bearish",
+          text: z.name,
+          points: [
+            { time: z.from, price: z.low },
+            { time: z.to, price: z.high },
+          ],
+        });
+      result.push({
+        shape: "text",
+        text: z.name + (z.high !== z.low ? " · " + z.state : ""),
+        points: [{ time: z.to, price: z.high }],
+      });
+      return result;
+    });
+    if (Date.now() / 1000 - asOf > 25) throw Error("Chart snapshot expired");
+    await overlay(capture, tab, marks, series.symbol, minutes, "structure");
+  } catch (error) {
+    await overlay(capture, tab, [], undefined, undefined, "structure").catch(
+      () => undefined,
+    );
+    throw error;
+  }
 }
 export function fresh(bars: Candle[], time: number, step: number) {
   const start = dayOpen(time),
@@ -179,7 +251,7 @@ async function compute(
       : await readAngel(
           capture,
           p.primary,
-          selected.includes(modules[8]!.name),
+          !req.toolbar && selected.includes(modules[8]!.name),
         );
   if (angel && angel.tab !== tab) throw Error("Active chart changed.");
   const wanted =
