@@ -9,6 +9,7 @@ import type { Request } from "../../shared/research/request";
 import type { Run, Signal } from "../../shared/research/engine";
 import type { Index } from "../../shared/indices";
 import { evidence, type Candidate } from "../../shared/daily-trade";
+import { dayOpen } from "../../shared/chart-strategies";
 
 // Use the same closed series for the chart layers, reference levels and scoring.
 export function chartSetups(run: Run, req: Request) {
@@ -64,7 +65,13 @@ export function chartSetups(run: Run, req: Request) {
         const prior = run.bars.filter(
           (b) => b.time <= priorEnd.time && b.time > priorEnd.time - 22500,
         );
-        if (prior.length * step === 22500) {
+        let previousOpen = dayOpen(first.time) - 86400;
+        while ([0, 6].includes(new Date(previousOpen * 1000).getUTCDay()))
+          previousOpen -= 86400;
+        if (
+          prior.length * step === 22500 &&
+          prior.every((b, j) => b.time === previousOpen + j * step)
+        ) {
           run.zones.push({
             name: "PDH / PDL",
             high: high(prior),

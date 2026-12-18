@@ -115,6 +115,9 @@ export function chooseDailyTrade(
   const valid = batch.filter(
     (c) =>
       c.validation === "Verified" &&
+      Number.isSafeInteger(c.time) &&
+      Number.isFinite(c.minutes) &&
+      c.minutes > 0 &&
       c.time > open &&
       now >= c.time &&
       now - c.time < Math.min(90, c.minutes * 60) &&
@@ -146,10 +149,16 @@ export function chooseDailyTrade(
       ) +
       points("R/R", ratio >= 2 - 1e-9 ? 15 : 0) +
       points("Entry", c.clean ? 10 : 0);
-    if (score >= minimumScore)
-      ranked.push(
-        dailySchema.parse({ ...c, ratio, score, confirmations, evidence }),
-      );
+    if (score >= minimumScore && Number.isFinite(ratio)) {
+      const parsed = dailySchema.safeParse({
+        ...c,
+        ratio,
+        score,
+        confirmations,
+        evidence,
+      });
+      if (parsed.success) ranked.push(parsed.data);
+    }
   }
   return ranked.sort(
     (a, b) =>

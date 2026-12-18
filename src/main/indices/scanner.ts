@@ -41,6 +41,10 @@ const empty = (index: Index): Row => ({ index, status: "Idle", signals: [] });
 const key = (s: Signal) =>
   [s.index, s.strategy, s.minutes, s.time, s.direction].join("/");
 const seconds = () => Math.floor(Date.now() / 1000);
+const hasSessionGap = (bars: Bar[] | undefined, open: number) =>
+  !!bars
+    ?.filter((b) => b.time >= open)
+    .some((b, j) => b.time !== open + j * 60);
 export class IndexScanner {
   private run: "Idle" | "Scanning" | "Paused" = "Idle";
   private token = "";
@@ -93,7 +97,10 @@ export class IndexScanner {
     this.dailyIssue = undefined;
     this.dailyTrade = undefined;
     try {
-      this.dailyTrade = this.lock?.load(day);
+      const trade = this.lock?.load(day);
+      if (trade && tradingDay(trade.time) !== day)
+        throw Error("Daily lock has the wrong session");
+      this.dailyTrade = trade;
     } catch {
       this.dailyIssue = "Cannot verify today's paper lock. Selection paused.";
     }
@@ -109,53 +116,118 @@ export class IndexScanner {
     return {
       socket,
       developing:
-        fresh && bar && bar.time === Math.floor(seconds() / 60) * 60
+        socket === "Connected" &&
+        fresh &&
+        bar &&
+        bar.time === Math.floor(seconds() / 60) * 60
           ? bar
           : undefined,
     };
   }
-  async enrich(batch: Candidate[]) {
-    const service = this.options;
-    if (!this.token || this.dailyTrade) return;
+  // The running index scanner owns automatic selection; chart/research scans
+  // can still display their candidates, but cannot race its multi-index batch.
+  canSelectPaper(source: "index" | "research", now = seconds()) {
+    this.resetDay(now);
+    return (
+      !this.dailyTrade &&
+      !this.dailyIssue &&
+      (source === "index" || this.run !== "Scanning")
+    );
+  }
+  async enrich(batch: Candidate[], source: "index" | "research" = "index") {
+    const service = this.options,
+      token = this.token,
+      generation = this.revision;
+    const now = seconds();
+    if (!token || !this.canSelectPaper(source, now)) return;
+    const fresh = batch.filter(
+      (c) =>
+        !c.volume &&
+        c.time <= now &&
+        now - c.time < Math.min(90, c.minutes * 60),
+    );
     await Promise.all(
-      [...new Set(batch.map((c) => c.index))].map(async (index) => {
+      [...new Set(fresh.map((c) => c.index))].map(async (index) => {
         try {
-          const chain = await service.chain(
-            this.token,
-            index,
-            undefined,
-            seconds(),
-          );
-          if (service === this.options)
-            for (const c of batch)
+          const chain = await service.chain(token, index, undefined, seconds());
+          if (service === this.options && generation === this.revision)
+            for (const c of fresh)
               if (c.index === index) c.option = confirms(chain, c, seconds());
         } catch {
-          for (const c of batch) if (c.index === index) c.option = false;
+          for (const c of fresh) if (c.index === index) c.option = false;
         }
       }),
     );
   }
-  selectPaper(batch: Candidate[], now = seconds()) {
-    this.resetDay(now);
-    if (this.dailyTrade || this.dailyIssue) return;
-    const best = chooseDailyTrade(undefined, batch, now);
+  selectPaper(
+    batch: Candidate[],
+    now = seconds(),
+    source: "index" | "research" = "index",
+  ) {
+    if (!this.canSelectPaper(source, now)) return;
+    const day = tradingDay(now);
+    // Re-read the shared lock immediately before attempting an exclusive write.
+    // Another scanner instance may have selected since our initial load.
+    try {
+      const trade = this.lock?.load(day);
+      if (trade && tradingDay(trade.time) !== day)
+        throw Error("Daily lock has the wrong session");
+      if (trade) {
+        this.dailyTrade = trade;
+        return;
+      }
+    } catch {
+      this.dailyIssue = "Cannot verify today's paper lock. Selection paused.";
+      return;
+    }
+    const c = this.config;
+    const best = chooseDailyTrade(
+      undefined,
+      batch.filter((candidate) => {
+        const o = c.byIndex[candidate.index];
+        return (
+          !!o &&
+          o.enabled &&
+          (c.allAlerts || c.alertList.includes(candidate.index)) &&
+          (!o.alerts ||
+            !rules.some((r) => r === candidate.strategy) ||
+            o.alertRules.some((r) => r === candidate.strategy))
+        );
+      }),
+      now,
+    );
     if (!best) return;
     try {
-      this.lock?.save(tradingDay(now), best);
+      this.lock?.save(day, best);
     } catch {
+      // Exclusive creation can lose a race; adopt the persisted winner without
+      // sending another alert. Fail closed if the lock cannot be read.
+      try {
+        const winner = this.lock?.load(day);
+        if (winner && tradingDay(winner.time) === day) {
+          this.dailyTrade = winner;
+          return;
+        }
+      } catch {
+        // No trustworthy lock available.
+      }
       this.dailyIssue = "Cannot save paper lock. Alert withheld.";
       return;
     }
     this.dailyTrade = best;
-    const c = this.config,
-      o = c.byIndex[best.index];
+    const o = c.byIndex[best.index];
     if (
       o.alerts &&
       (c.allAlerts || c.alertList.includes(best.index)) &&
       (!rules.some((r) => r === best.strategy) ||
         o.alertRules.some((r) => r === best.strategy))
-    )
-      this.notify(best);
+    ) {
+      try {
+        this.notify(best);
+      } catch {
+        this.dailyIssue = "Daily paper pick locked; notification failed.";
+      }
+    }
     return best;
   }
   get generation() {
@@ -164,11 +236,14 @@ export class IndexScanner {
   private options = new OptionService();
   async researchHistory(wanted: Index[], now: number) {
     const token = this.token,
-      service = this.options;
+      service = this.options,
+      feed = this.feed,
+      config = this.config,
+      generation = this.revision;
     if (!token) throw Error("Connect INDstocks in Index Scanner first.");
     const codes = new Map<Index, string>();
     for (const index of wanted) {
-      const code = mapping(this.config, index, "rest");
+      const code = mapping(config, index, "rest");
       if (!code) continue;
       let id: string;
       try {
@@ -178,17 +253,20 @@ export class IndexScanner {
           continue;
         throw error;
       }
+      if (generation !== this.revision)
+        throw Error("Connection or settings changed.");
       if (code === prefix(index) + "_" + id) codes.set(index, code);
     }
-    if (service !== this.options) throw Error("Connection changed.");
+    if (generation !== this.revision)
+      throw Error("Connection or settings changed.");
     for (const i of codes.keys())
       this.researchWatch.set(
         i,
         now + Math.max(90, this.config.byIndex[i].primary * 60 + 15),
       );
-    const series = await this.feed.read(token, [...codes.values()], now);
-    if (service !== this.options || token !== this.token)
-      throw Error("Connection changed.");
+    const series = await feed.read(token, [...codes.values()], now);
+    if (generation !== this.revision)
+      throw Error("Connection or settings changed.");
     return new Map(
       wanted.map((i) => [i, series.get(codes.get(i) ?? "") ?? []]),
     );
@@ -201,7 +279,9 @@ export class IndexScanner {
   }
   async autoPremium(q: typeof autoRequest._output, now = seconds()) {
     const token = this.token,
-      service = this.options;
+      service = this.options,
+      generation = this.revision,
+      feed = this.feed;
     const code = mapping(this.config, q.index, "rest");
     if (!token || !code)
       throw Error("Connect and set the index history ID in Index Scanner.");
@@ -215,11 +295,12 @@ export class IndexScanner {
         (await service.indexHistoryId(token, q.index, now))
     )
       throw Error("History ID mismatch");
+    if (generation !== this.revision) throw Error("Session changed");
     const [chain, snap] = await Promise.all([
       service.chain(token, q.index, q.expiry, now),
-      this.feed.read(token, [code], Math.min(end + 2, now), open),
+      feed.read(token, [code], Math.min(end + 2, now), open),
     ]);
-    if (this.options !== service) throw Error("Session changed");
+    if (generation !== this.revision) throw Error("Session changed");
     const bars = snap.get(code) ?? [];
     // Match premiumSignal's last completed five-minute index candle at the option bar's open.
     const t = Math.floor((now - 2) / 60) * 60 - 60;
@@ -238,7 +319,10 @@ export class IndexScanner {
     now = seconds(),
     knownSpot?: Bar[],
   ): Promise<PremiumBar[]> {
-    const token = this.token;
+    const token = this.token,
+      generation = this.revision,
+      service = this.options,
+      feed = this.feed;
     const code = mapping(this.config, q.index, "rest");
     if (!token || !code)
       throw Error(
@@ -249,15 +333,37 @@ export class IndexScanner {
       throw Error("No current session or contract expired.");
     if (q.CE.id === q.PE.id)
       throw Error("Use different CE and PE instrument IDs.");
+    if (![q.CE.id, q.PE.id].every((id) => /^[1-9]\d{0,11}$/.test(id)))
+      throw Error("Invalid option instrument ID.");
+    if (
+      code !==
+      prefix(q.index) +
+        "_" +
+        (await service.indexHistoryId(token, q.index, now))
+    )
+      throw Error("History ID mismatch");
+    if (generation !== this.revision) throw Error("Session changed");
+    if (!knownSpot) {
+      const chain = await service.chain(token, q.index, q.expiry, now);
+      if (generation !== this.revision) throw Error("Session changed");
+      for (const side of ["CE", "PE"] as const)
+        if (
+          chain.rows.find((row) => row.strike === q[side].strike)?.[side]
+            ?.id !== q[side].id
+        )
+          throw Error(
+            "Option ID does not match the selected strike, expiry and side.",
+          );
+    }
     const segment = prefix(q.index) === "NIDX" ? "NFO_" : "BFO_";
     const ids = [code, segment + q.CE.id, segment + q.PE.id];
-    const result = await this.feed.read(
+    const result = await feed.read(
       token,
       knownSpot ? ids.slice(1) : ids,
       Math.min(end + 2, now),
       open,
     );
-    if (this.token !== token) throw Error("Session changed");
+    if (generation !== this.revision) throw Error("Session changed");
     if (knownSpot) result.set(code, knownSpot);
     if (ids.some((id) => !result.get(id)?.length))
       throw Error(
@@ -292,19 +398,12 @@ export class IndexScanner {
             this.bars.delete(i);
             this.checked.delete(i);
             this.socket.ticks.delete(i);
+            this.socket.developing.delete(i);
             this.failure.delete(i);
           }
         }
       }
-      if (
-        old.follow !== this.config.follow ||
-        old.mode !== this.config.mode ||
-        old.single !== this.config.single ||
-        old.execution !== this.config.execution ||
-        JSON.stringify(old.multiple) !== JSON.stringify(this.config.multiple) ||
-        (this.config.follow && old.chart !== this.config.chart) ||
-        JSON.stringify(old.byIndex) !== JSON.stringify(this.config.byIndex)
-      ) {
+      if (JSON.stringify(old) !== JSON.stringify(this.config)) {
         this.revision++;
         this.manual = false;
         this.last.clear();
@@ -315,7 +414,10 @@ export class IndexScanner {
           this.last.delete(i);
         }
         if (!mapping(this.config, i, "rest")) this.bars.delete(i);
-        if (!mapping(this.config, i, "stream")) this.socket.ticks.delete(i);
+        if (!mapping(this.config, i, "stream")) {
+          this.socket.ticks.delete(i);
+          this.socket.developing.delete(i);
+        }
       }
       await this.save(this.config);
     } else if (cmd.type === "indexConnect") {
@@ -463,7 +565,10 @@ export class IndexScanner {
         if (!market) return checked < end && now >= end && now <= end + 60;
         const latest = this.bars.get(i)?.at(-1)?.time ?? 0;
         return (
-          latest + 60 < Math.floor((now - 2) / 60) * 60 && now - checked >= 12
+          now - checked >= 12 &&
+          (latest + 60 < Math.floor((now - 2) / 60) * 60 ||
+            this.failure.has(i) ||
+            hasSessionGap(this.bars.get(i), open))
         );
       });
       if (need.length) {
@@ -476,7 +581,9 @@ export class IndexScanner {
           );
           const from =
             oldest >= open && !manual && !refresh
-              ? Math.max(open, oldest - 300)
+              ? need.some((i) => hasSessionGap(this.bars.get(i), open))
+                ? open
+                : Math.max(open, oldest - 300)
               : undefined;
           const verified: Index[] = [];
           for (const i of need) {
@@ -488,8 +595,15 @@ export class IndexScanner {
               verified.push(i);
             } catch (e) {
               if (rev !== this.revision) return;
+              const message =
+                e instanceof Error ? e.message : "Index master unavailable";
+              if (
+                !message.startsWith("No unique INDstocks index") &&
+                !message.startsWith("History ID mismatch")
+              )
+                throw e;
               this.bars.delete(i);
-              this.failure.set(i, (e as Error).message);
+              this.failure.set(i, message);
             }
           }
           const data = await this.feed.read(
@@ -506,15 +620,27 @@ export class IndexScanner {
             const bars = data.get(mapping(c, i, "rest")!);
             if (bars?.length) {
               const previous = this.bars.get(i);
-              this.bars.set(
-                i,
+              const merged =
                 from && previous
                   ? [
                       ...previous.filter((b) => b.time < from),
                       ...bars.filter((b) => b.time >= from),
                     ].slice(-2600)
-                  : bars,
-              );
+                  : bars;
+              const previousLast = previous?.at(-1)?.time;
+              if (
+                previousLast !== undefined &&
+                JSON.stringify(
+                  previous?.filter((b) => b.time >= (from ?? 0)),
+                ) !==
+                  JSON.stringify(
+                    merged.filter(
+                      (b) => b.time >= (from ?? 0) && b.time <= previousLast,
+                    ),
+                  )
+              )
+                this.last.delete(i);
+              this.bars.set(i, merged);
               this.failure.delete(i);
             } else {
               this.bars.delete(i);
@@ -523,12 +649,9 @@ export class IndexScanner {
           }
         } catch (e) {
           if (rev !== this.revision) return;
-          this.retry = now + 15;
-          for (const i of need)
-            this.failure.set(
-              i,
-              e instanceof Error ? e.message : "Disconnected",
-            );
+          const message = e instanceof Error ? e.message : "Disconnected";
+          this.retry = now + (/^(401|403|429)\b/.test(message) ? 60 : 15);
+          for (const i of need) this.failure.set(i, message);
         }
       }
       if (!active.length) return;
@@ -582,6 +705,7 @@ export class IndexScanner {
             status: "Data Unavailable",
             note: "No complete primary bars",
           });
+          this.last.delete(i);
           continue;
         }
         const closeTime = Math.min(
@@ -597,6 +721,7 @@ export class IndexScanner {
             status: "Data Unavailable",
             note: "Waiting for a current primary close",
           });
+          this.last.delete(i);
           continue;
         }
         const mark =
@@ -645,10 +770,17 @@ export class IndexScanner {
           }
         }
       }
-      if (dailyCandidates.length) {
+      if (dailyCandidates.length && this.canSelectPaper("index")) {
         await this.enrich(dailyCandidates);
         if (rev !== this.revision) return;
-        const best = this.selectPaper(dailyCandidates, seconds());
+        const current = seconds();
+        const best = this.selectPaper(
+          dailyCandidates.filter((candidate) => {
+            const bars = this.bars.get(candidate.index);
+            return !!bars && continuousSession(bars, current - 2);
+          }),
+          current,
+        );
         if (best && c.switchChart && !c.follow) switchTo = best.index;
       }
       if (switchTo && this.config.chart !== switchTo) {
@@ -656,6 +788,9 @@ export class IndexScanner {
         await this.save(this.config);
       }
     } finally {
+      if (rev !== this.revision)
+        for (const i of indices)
+          if (this.checked.get(i) === now) this.checked.delete(i);
       this.phase = "";
       this.busy = false;
       if (this.pendingCommand) {
@@ -700,8 +835,30 @@ export class IndexScanner {
         (!mapping(config, i, "rest") && !imported
           ? "Missing or duplicate history ID"
           : this.failure.get(i));
+      const now = seconds(),
+        { open, end, weekend } = session(now);
+      const step = config.byIndex[i].primary * 60;
+      const latestSignal = row.signals.at(-1);
+      const stale =
+        !useImport &&
+        !row.historical &&
+        row.signals.length > 0 &&
+        (!this.token ||
+          !mapping(config, i, "rest") ||
+          this.failure.has(i) ||
+          weekend ||
+          now < open ||
+          now >= end ||
+          !bars ||
+          !continuousSession(bars, now - 2) ||
+          !latestSignal ||
+          latestSignal.time <= open ||
+          now - 2 >= latestSignal.time + step);
       return {
         ...row,
+        ...(stale
+          ? { signals: [] as Signal[], status: "Data Unavailable" }
+          : {}),
         imported: useImport,
         historical: row.historical || useImport,
         liveBias:
@@ -718,12 +875,12 @@ export class IndexScanner {
                 ? "Above 1m close"
                 : "Below 1m close"
             : undefined,
-        note,
+        note: stale ? (note ?? "Waiting for current verified candles") : note,
         status: !config.byIndex[i].enabled
           ? "Disabled"
           : !group.includes(i)
             ? "Idle"
-            : row.status === "Idle" && note
+            : stale || (row.status === "Idle" && note)
               ? "Data Unavailable"
               : row.status,
         price,

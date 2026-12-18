@@ -175,17 +175,25 @@ export async function readAngel(capture: Capture, primary = 5, lower = true) {
   const index = identifyIndex(data.description);
   const step = primary * 60;
   const chartRows = withoutSettlement(data.bars);
-  const bars = validateBars(chartRows, data.to, step);
+  // Use the same 2-second close settlement boundary as REST history.
+  const settled = data.to - 2;
+  const bars = validateBars(chartRows, data.to, step).filter(
+    (b) => b.time + step <= settled,
+  );
   const reference =
     data.reference &&
-    validateBars(withoutSettlement(data.reference), data.to, step);
+    validateBars(withoutSettlement(data.reference), data.to, step).filter(
+      (b) => b.time + step <= settled,
+    );
   const volumes = new Map(reference?.map((b) => [b.time, b.volume]));
   for (const b of bars) if (b.volume !== volumes.get(b.time)) delete b.volume;
   let minutes;
   try {
     minutes =
       data.minutes &&
-      validateBars(withoutSettlement(data.minutes), data.to, 60);
+      validateBars(withoutSettlement(data.minutes), data.to, 60).filter(
+        (b) => b.time + 60 <= settled,
+      );
   } catch {
     // Withhold SMC confirmation without discarding the verified primary series.
     minutes = undefined;

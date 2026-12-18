@@ -220,3 +220,67 @@ it("uses verified INDmoney volume in Hybrid, clearing prior marks on a missing m
   const [stale] = await research({ ...q, mode: "INDmoney" }, capture, scanner);
   expect(stale?.issue).toMatch(/stale/);
 });
+
+it("uses one settlement cutoff for direct history instead of subtracting it twice", async () => {
+  const { capture, scanner } = fixture();
+  vi.mocked(Date.now).mockReturnValue((start + 3602) * 1000);
+  const read = vi.fn(async () => new Map([[indices[0], candles]]));
+  scanner.researchHistory = read;
+  const [r] = await research(
+    { ...req, mode: "INDmoney", indices: [indices[0]] },
+    capture,
+    scanner,
+  );
+  expect(read).toHaveBeenCalledWith([indices[0]], start + 3602);
+  expect(r?.asOf).toBe(start + 3600);
+  expect(r?.run?.bars).toHaveLength(12);
+});
+
+it("withholds a paper result if a new minute closes during asynchronous enrichment", async () => {
+  const { capture, scanner } = fixture();
+  scanner.canSelectPaper = () => true;
+  scanner.enrich = async () => {
+    vi.mocked(Date.now).mockReturnValue((time + 60) * 1000);
+  };
+  scanner.selectPaper = vi.fn();
+  scanner.snapshot = vi.fn() as IndexScanner["snapshot"];
+  vi.mocked(scanner.snapshot).mockReturnValue(
+    {} as ReturnType<IndexScanner["snapshot"]>,
+  );
+  const [r] = await research(
+    {
+      ...req,
+      mode: "INDmoney",
+      indices: [indices[0]],
+      paper: true,
+    },
+    capture,
+    scanner,
+  );
+  expect(r?.run).toBeUndefined();
+  expect(r?.candidates).toBeUndefined();
+  expect(scanner.selectPaper).toHaveBeenCalledWith([], time + 60, "research");
+});
+
+it("rejects a changed scanner generation before drawing verified Hybrid results", async () => {
+  const { capture, scanner, shapes } = fixture();
+  let revision = 1;
+  Object.defineProperty(scanner, "generation", { get: () => revision });
+  scanner.researchHistory = async () => {
+    revision++;
+    return new Map([[indices[0], candles]]);
+  };
+  await expect(
+    research(
+      {
+        ...req,
+        mode: "Hybrid",
+        follow: true,
+        draw: true,
+      },
+      capture,
+      scanner,
+    ),
+  ).rejects.toThrow(/settings changed/);
+  expect(shapes.size).toBe(0);
+});

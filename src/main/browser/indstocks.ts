@@ -1,31 +1,85 @@
 import { z } from "zod";
 import type { Command } from "../../shared/schemas/ipc";
+import type { Bar } from "../../shared/indices";
 
 type Request = Extract<Command, { type: "indCandles" }>;
-const responseSchema = z.object({
+
+export const historyResponse = z.object({
   success: z.literal(true),
-  data: z.record(
-    z.object({
-      candles: z
-        .array(
-          z.object({
-            ts: z.number().int(),
-            o: z.number().finite(),
-            h: z.number().finite(),
-            l: z.number().finite(),
-            c: z.number().finite(),
-          }),
-        )
-        .nullable(),
-    }),
-  ),
+  data: z.record(z.unknown()),
 });
+const historyRow = z.object({
+  ts: z.number().int(),
+  o: z.number().finite(),
+  h: z.number().finite(),
+  l: z.number().finite(),
+  c: z.number().finite(),
+  v: z.number().finite().nonnegative().nullish(),
+});
+const historySeries = z.object({ candles: z.array(z.unknown()).nullable() });
 
 export function session(now: number) {
   const day = Math.floor((now + 19800) / 86400);
   const open = day * 86400 + 13500;
   const weekend = [0, 6].includes(new Date(day * 86400000).getUTCDay());
   return { open, end: open + 22500, weekend };
+}
+
+// Both history consumers use open timestamps in Unix seconds internally.
+export function closedBars(bars: Bar[], asOf: number, step = 60) {
+  const byTime = new Map<number, Bar>();
+  const conflicts = new Set<number>();
+  for (const b of bars) {
+    const { time, open, high, low, close, volume } = b;
+    const s = session(time);
+    if (
+      !Number.isSafeInteger(time) ||
+      s.weekend ||
+      time < s.open ||
+      time >= s.end ||
+      (time - s.open) % step ||
+      Math.min(time + step, s.end) > asOf ||
+      ![open, high, low, close].every((v) => Number.isFinite(v) && v > 0) ||
+      high < Math.max(open, close) ||
+      low > Math.min(open, close) ||
+      (volume !== undefined && (!Number.isFinite(volume) || volume < 0))
+    )
+      continue;
+    const old = byTime.get(time);
+    if (
+      old &&
+      (old.open !== open ||
+        old.high !== high ||
+        old.low !== low ||
+        old.close !== close ||
+        old.volume !== volume)
+    )
+      conflicts.add(time);
+    byTime.set(time, b);
+  }
+  return [...byTime.values()]
+    .filter((b) => !conflicts.has(b.time))
+    .sort((a, b) => a.time - b.time);
+}
+
+export function historyBars(raw: unknown, asOf: number, step = 60) {
+  const series = historySeries.safeParse(raw);
+  if (!series.success) return undefined;
+  const rows: Bar[] = [];
+  for (const rawRow of series.data.candles ?? []) {
+    const row = historyRow.safeParse(rawRow);
+    if (!row.success) continue;
+    const { ts, o, h, l, c, v } = row.data;
+    rows.push({
+      time: ts >= 1e12 ? ts / 1000 : ts,
+      open: o,
+      high: h,
+      low: l,
+      close: c,
+      ...(v != null ? { volume: v } : {}),
+    });
+  }
+  return closedBars(rows, asOf, step);
 }
 
 // Share the data quota across the browser watch and index scanner.
@@ -64,6 +118,8 @@ export async function indCandles(
   now = Math.floor(Date.now() / 1000),
   request = fetch,
 ) {
+  if (!/^(NSE|BSE)_[1-9]\d{0,11}$/.test(code))
+    return { feed: "Invalid scrip code", bars: [], stop: true };
   const { open, end, weekend } = session(now);
   const step = minutes * 60;
   if (weekend || now < open || now >= end + 60)
@@ -94,28 +150,22 @@ export async function indCandles(
         bars: [],
         stop: response.status < 500,
       };
-    const data = responseSchema.safeParse(await response.json());
-    const rows = data.success ? data.data.data[code]?.candles : undefined;
+    const data = historyResponse.safeParse(await response.json());
+    const rows = data.success
+      ? historyBars(data.data.data[code], now - 2, step)
+      : undefined;
     if (rows === undefined)
       return { feed: "Check scrip code and API access", bars: [], stop: true };
-    const bars = (rows ?? [])
-      .filter(
-        ({ ts, o, h, l, c }) =>
-          ts >= open &&
-          ts < end &&
-          (ts - open) % step === 0 &&
-          Math.min(ts + step, end) <= now - 2 &&
-          h >= Math.max(o, c) &&
-          l <= Math.min(o, c),
-      )
-      .sort((a, b) => b.ts - a.ts)
-      .slice(0, 5)
-      .map(({ ts, o, h, l, c }) => ({
-        time: Math.min(ts + step, end),
-        open: o,
-        high: h,
-        low: l,
-        close: c,
+    const bars = rows
+      .filter((b) => b.time >= open && b.time < end)
+      .slice(-5)
+      .reverse()
+      .map(({ time, open, high, low, close }) => ({
+        time: Math.min(time + step, end),
+        open,
+        high,
+        low,
+        close,
       }));
     return {
       feed:

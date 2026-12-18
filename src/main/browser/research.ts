@@ -184,11 +184,14 @@ async function compute(
   if (angel && angel.tab !== tab) throw Error("Active chart changed.");
   const wanted =
     angel && req.follow ? [angel.index] : [...new Set(req.indices)];
-  const asOf = angel?.asOf ?? Math.floor(Date.now() / 1000) - 2;
+  const clock = angel?.asOf ?? Math.floor(Date.now() / 1000);
+  const asOf = clock - 2;
   const remote =
     mode === "Angel One"
       ? undefined
-      : await scanner.researchHistory(angel ? [angel.index] : wanted, asOf);
+      : await scanner.researchHistory(angel ? [angel.index] : wanted, clock);
+  if (scanner.generation !== generation)
+    throw Error("Scanner connection or settings changed");
   const reports: Report[] = [];
   const step = p.primary * 60;
   for (const index of wanted) {
@@ -269,16 +272,29 @@ async function compute(
       report.minutes = minutes ?? angel?.minutes;
     } catch (error) {
       delete report.run;
+      delete report.candidates;
       report.issue = (error as Error).message;
     }
   }
-  if (req.paper && remote) {
-    await scanner.enrich(reports.flatMap((r) => r.candidates ?? []));
+  if (req.paper && remote && scanner.canSelectPaper("research")) {
+    await scanner.enrich(
+      reports.flatMap((r) => r.candidates ?? []),
+      "research",
+    );
     if (scanner.generation !== generation)
       throw Error("Scanner connection or settings changed");
   }
+  function current(r: Report, now: number) {
+    return (
+      !!r.run &&
+      now - r.asOf <= 25 &&
+      fresh(r.run.bars, now - 2, step) &&
+      continuousSession(r.run.bars, now - 2, step) &&
+      (!remote || (!!r.minutes && continuousSession(r.minutes, now - 2, 60)))
+    );
+  }
   for (const r of reports)
-    if (r.run && !fresh(r.run.bars, Math.floor(Date.now() / 1000), step)) {
+    if (r.run && !current(r, Math.floor(Date.now() / 1000))) {
       delete r.run;
       delete r.candidates;
       r.issue = "New candle closed. Refresh data.";
@@ -288,7 +304,16 @@ async function compute(
     const marks = r?.run && req.draw ? drawings(r.run, req) : [];
     try {
       await overlay(capture, tab, marks, angel.symbol, p.primary);
-      if (r) r.overlay = marks.length + " chart objects";
+      if (r) {
+        r.overlay = marks.length + " chart objects";
+        if (r.run && !current(r, Math.floor(Date.now() / 1000))) {
+          delete r.run;
+          delete r.candidates;
+          r.issue = "New candle closed. Refresh data.";
+          await overlay(capture, tab, [], angel.symbol, p.primary);
+          r.overlay = "0 chart objects";
+        }
+      }
     } catch {
       if (r) {
         r.overlay = "Drawings unavailable or chart changed";
@@ -301,14 +326,14 @@ async function compute(
       }
     }
   }
-  if (req.paper && generation === scanner.generation) {
+  if (generation !== scanner.generation)
+    throw Error("Scanner connection or settings changed");
+  if (req.paper) {
     const now = Math.floor(Date.now() / 1000);
     scanner.selectPaper(
-      reports.flatMap((r) =>
-        r.run && fresh(r.run.bars, now, step) && now - r.asOf <= 25
-          ? (r.candidates ?? [])
-          : [],
-      ),
+      reports.flatMap((r) => (current(r, now) ? (r.candidates ?? []) : [])),
+      now,
+      "research",
     );
     const state = scanner.snapshot();
     for (const r of reports) {
