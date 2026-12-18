@@ -36,6 +36,7 @@ async function launch(profile, useBrokerFixtures = false) {
   const env = {
     ...process.env,
     TV_DESKTOP_TEST_PROFILE: profile,
+    TV_DESKTOP_RUNNER_PID: String(process.pid),
     TV_DESKTOP_BROKER_FIXTURES: useBrokerFixtures ? "1" : "0",
   };
   delete env.ELECTRON_RUN_AS_NODE;

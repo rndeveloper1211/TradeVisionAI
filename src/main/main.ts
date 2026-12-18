@@ -1,4 +1,5 @@
 import { IndexScanner } from "./indices/scanner";
+import { launchMode, startPage, watchRunner } from "./launch";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { research } from "./browser/research";
@@ -75,11 +76,19 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-const testProfile =
-  !app.isPackaged && process.argv.includes("--tradevision-desktop-test")
-    ? process.env.TV_DESKTOP_TEST_PROFILE
-    : undefined;
-if (testProfile) app.setPath("userData", resolve(testProfile));
+const mode = launchMode(
+  app.isPackaged,
+  process.argv,
+  process.env,
+  process.ppid,
+  app.getPath("userData"),
+);
+const testProfile = mode.profile;
+if (testProfile) {
+  app.setPath("userData", testProfile);
+  watchRunner(process.ppid, () => app.exit(0));
+}
+let requestAngel: (() => void) | undefined;
 const renderer = "tradevision-app://desktop/index.html";
 const selector = "tradevision-app://desktop/selection.html";
 const rendererRoot = resolve(__dirname, "../../dist");
@@ -164,8 +173,7 @@ async function run() {
     },
     area,
   );
-  const fixtureBrokerSession =
-    !!testProfile && process.env.TV_DESKTOP_BROKER_FIXTURES === "1";
+  const fixtureBrokerSession = mode.fixtures;
   const win = new BrowserWindow({
     ...initial,
     minWidth: Math.min(windowMinimum.width, area.width),
@@ -191,6 +199,8 @@ async function run() {
       : "persist:tradevision-browser",
   );
   if (fixtureBrokerSession) {
+    win.on("page-title-updated", (event) => event.preventDefault());
+    win.setTitle("TradeVision AI · OFFLINE TEST · Synthetic Broker");
     const origins = new Set(
       brokerAdapters.flatMap((adapter) =>
         adapter.routes.map((route) => route.origin),
@@ -1042,11 +1052,23 @@ async function run() {
     win.show();
   });
   await win.loadURL(renderer);
-  const openAngel = !testProfile && process.argv.includes("--angel-one");
-  browser.open(
-    openAngel ? brokers["Angel One"] : settings.browser.home || undefined,
-    settings.browser.zoom,
-  );
+  const pageURL = startPage(mode, settings.browser.home);
+  const openAngel = !testProfile && pageURL === brokers["Angel One"];
+  browser.open(pageURL, settings.browser.zoom);
+  if (!testProfile)
+    requestAngel = () => {
+      try {
+        const existing = [...browser.tabs.items.values()].find(
+          ({ tab }) => tab.url === brokers["Angel One"],
+        );
+        if (existing) {
+          browser.switch(existing.tab.id);
+          if (existing.tab.error) browser.load(brokers["Angel One"]);
+        } else browser.open(brokers["Angel One"], settings.browser.zoom);
+      } catch (e) {
+        report(e);
+      }
+    };
   if (openAngel) {
     const page = browser.current?.adapter.view.webContents;
     page?.on("did-finish-load", () => {
@@ -1067,7 +1089,11 @@ async function run() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    if (!testProfile && argv.includes("--angel-one")) {
+      if (requestAngel) requestAngel();
+      else mode.angel = true;
+    }
     const win = BrowserWindow.getAllWindows()[0];
     if (win) {
       if (win.isMinimized()) win.restore();
