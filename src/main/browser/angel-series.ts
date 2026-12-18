@@ -18,7 +18,28 @@ async function readSeries(
   primary: number | null,
   lower: boolean,
   viewport = false,
+  range?: { from: number; to: number },
 ) {
+  if (range) {
+    const before = windowInfo(access);
+    const { chart, symbol } = access();
+    if (!["1", "5"].includes(before.resolution))
+      throw Error("Select 1m or 5m for strategy backtest.");
+    if (chart.setVisibleRange) {
+      await chart.setVisibleRange(
+        {
+          from: range.from,
+          to: Math.min(range.to, Math.floor(Date.now() / 1000)),
+        },
+        { rejectByTimeout: 10000 },
+      );
+      if (
+        chart.symbol() !== symbol ||
+        chart.resolution?.() !== before.resolution
+      )
+        throw Error("Chart changed during date navigation.");
+    }
+  }
   const view = windowInfo(access);
   const { chart, feed, symbol } = access();
   if (primary !== null && view.resolution !== String(primary))
@@ -32,13 +53,19 @@ async function readSeries(
   const minutesPerBar = Number(view.resolution);
   const perDay = Math.ceil(375 / minutesPerBar);
   const warmupDays = viewport ? Math.max(6, 2 * Math.ceil(30 / perDay) + 2) : 6;
-  const from = (viewport ? open(view.from) : open(to)) - warmupDays * 86400;
-  const until = viewport ? Math.min(to, open(view.to) + 22500) : to;
+  const from =
+    (range ? range.from : viewport ? open(view.from) : open(to)) -
+    warmupDays * 86400;
+  const until = range
+    ? Math.min(to, range.to)
+    : viewport
+      ? Math.min(to, open(view.to) + 22500)
+      : to;
   if (
     viewport &&
     (minutesPerBar > 375 ||
       until <= from ||
-      open(view.to) - open(view.from) > 180 * 86400 ||
+      (!range && open(view.to) - open(view.from) > 180 * 86400) ||
       Math.ceil((until - from) / 86400) * perDay > 15000)
   )
     throw Error(
@@ -134,6 +161,7 @@ async function readSeries(
     for (let cursor = from; cursor < until; cursor += page) {
       const end = Math.min(cursor + page, until);
       if (
+        range ||
         bars.some((b) => {
           const t = b.time! > 1e11 ? b.time! / 1000 : b.time!;
           return t >= cursor && t < end;
@@ -305,6 +333,7 @@ export async function readVerifiedChart(
   primary: number | null,
   lower: boolean,
   viewport = false,
+  range?: { from: number; to: number },
 ) {
   const live = await capture.verify(undefined, false, true);
   if (live.source !== "angel-one")
@@ -322,6 +351,8 @@ export async function readVerifiedChart(
       lower +
       "," +
       viewport +
+      "," +
+      JSON.stringify(range ?? null) +
       ")",
   );
   const data = (viewport ? viewportSeries : series).parse(raw);

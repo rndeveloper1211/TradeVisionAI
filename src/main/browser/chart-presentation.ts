@@ -170,13 +170,15 @@ export function compactMarks(
   const priority = (m: Mark) =>
     /^(?:Angel One chart-only|Previous session|History )/.test(m.text)
       ? 0
-      : /^(PD[HLC]|ORB [HL])$/.test(m.text)
+      : /(?:TARGET HIT|SL HIT|AMBIGUOUS|TIME EXIT)$/.test(m.text)
         ? 1
-        : /^(Support|Resistance|Supply zone|Demand zone)/.test(m.text)
-          ? 2
-          : /(?: entry ref|^Ref SL$|^Ref target$|^SL$|^Target$)/.test(m.text)
-            ? 3
-            : 4;
+        : /^(PD[HLC]|ORB [HL])$/.test(m.text)
+          ? 1
+          : /^(Support|Resistance|Supply zone|Demand zone)/.test(m.text)
+            ? 2
+            : /(?: entry ref|^Ref SL$|^Ref target$|^SL$|^Target$)/.test(m.text)
+              ? 3
+              : 4;
   const labels = marks
     .filter((m) => m.shape === "text")
     .sort((a, b) => priority(a) - priority(b));

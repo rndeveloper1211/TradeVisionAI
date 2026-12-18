@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
+import { runChartBacktest } from "./browser/toolbar-backtest";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
 import {
@@ -550,6 +551,12 @@ async function run() {
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "chartBacktest": {
+        if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
+        plotting=true;
+        try { return {ok:true,chartBacktest:await runChartBacktest(command,capture)}; }
+        finally {plotting=false;}
+      }
       case "chartHistory": {
         if (plotting) throw Error("Chart scan in progress.");
         plotting = true;

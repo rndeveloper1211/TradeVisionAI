@@ -24,7 +24,7 @@ const MAX_OBJECTS = 1200;
 type DateBars = Map<number, Candle[]>;
 type ChartHistory = Awaited<ReturnType<typeof readVerifiedChart>>;
 
-function bySession(bars: Candle[]): DateBars {
+export function bySession(bars: Candle[]): DateBars {
   const sessions: DateBars = new Map();
   for (const b of bars) {
     const open = dayOpen(b.time);
@@ -57,13 +57,54 @@ export function sessionCloses(
   );
 }
 
+export function reconciledSession(
+  bars: Candle[],
+  other: Candle[],
+  open: number,
+  asOf: number,
+  step: number,
+) {
+  if (
+    !sessionCloses(bars, open, asOf, step) ||
+    !sessionCloses(other, open, asOf, step)
+  )
+    return false;
+  const match = compareBars(bars, other);
+  return (
+    match.matched === bars.length &&
+    !match.different &&
+    !match.unmatched &&
+    !match.referenceOnly
+  );
+}
+
+export function toolbarRun(
+  rows: Candle[],
+  open: number,
+  req: Request,
+  symbol: string,
+) {
+  const resolution = req.settings.primary;
+  const run = evaluate(
+    rows,
+    open + SESSION,
+    req.settings,
+    req.selected,
+    resolution,
+    undefined,
+    { instrumentId: symbol },
+  );
+  chartSetups(run, req);
+  return run;
+}
+
 function earlierWeekday(open: number) {
   let prior = open - DAY;
   while ([0, 6].includes(new Date(prior * 1000).getUTCDay())) prior -= DAY;
   return prior;
 }
 // Do not bridge an unverified/missing weekday with a fabricated candle.
-function prefix(sessions: DateBars, open: number, days: number) {
+export function prefix(sessions: DateBars, open: number, days: number) {
   const rows: Candle[][] = [];
   for (let day = open; day >= open - days * DAY; day = earlierWeekday(day)) {
     const group = sessions.get(day);
@@ -155,15 +196,7 @@ export function viewportPlan(
   for (const open of dates) {
     const bars = chart.get(open) ?? [];
     const other = remote.get(open) ?? [];
-    const match = compareBars(bars, other);
-    if (
-      sessionCloses(bars, open, asOf, step) &&
-      sessionCloses(other, open, asOf, step) &&
-      match.matched === bars.length &&
-      !match.different &&
-      !match.unmatched &&
-      !match.referenceOnly
-    )
+    if (reconciledSession(bars, other, open, asOf, step))
       verified.set(open, bars);
   }
   const inView = (open: number) =>
@@ -205,16 +238,7 @@ export function viewportPlan(
       if (strategies && complete) {
         // Bounded warmup identical to the regular chart research horizon.
         const rows = prefix(verified, open, 6);
-        const run = evaluate(
-          rows,
-          open + SESSION,
-          historicalRequest.settings,
-          historicalRequest.selected,
-          resolution as 1 | 5,
-          undefined,
-          { instrumentId: series.symbol },
-        );
-        chartSetups(run, historicalRequest);
+        const run = toolbarRun(rows, open, historicalRequest, series.symbol);
         own = drawings(run, historicalRequest, true, series.view, true, all);
       } else if (layers.includes("structure")) {
         // Higher-minute candles need earlier sessions to confirm a 3+3 pivot

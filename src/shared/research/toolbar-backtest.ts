@@ -1,0 +1,197 @@
+import { dayOpen, type Candle } from "../chart-strategies";
+import type { Signal } from "./engine";
+
+export const tradeStrategies = [
+  ["orb", "15m ORB"],
+  ["bigbar", "Big Bar"],
+  ["sweep", "Liquidity Sweep"],
+  ["fvg", "FVG"],
+  ["scalp", "Morning Scalp"],
+] as const;
+export type TradeStrategy = (typeof tradeStrategies)[number][1];
+export type TradeLayer = (typeof tradeStrategies)[number][0];
+export type Outcome =
+  | "target"
+  | "stop"
+  | "ambiguous"
+  | "expired"
+  | "active"
+  | "unavailable"
+  | "no-entry";
+export const outcomeText: Record<Outcome, string> = {
+  target: "TARGET HIT",
+  stop: "SL HIT",
+  ambiguous: "AMBIGUOUS",
+  expired: "TIME EXIT",
+  active: "ACTIVE",
+  unavailable: "DATA MISSING",
+  "no-entry": "NO ENTRY",
+};
+export type Settlement = {
+  outcome: Outcome;
+  barTime?: number;
+  exit?: number;
+  points?: number;
+};
+export type BacktestTrade = Settlement &
+  Pick<Signal, "strategy" | "confirmed" | "side" | "entry" | "stop" | "target">;
+export type StrategyStats = {
+  strategy: TradeStrategy;
+  setups: number;
+  target: number;
+  stop: number;
+  expired: number;
+  ambiguous: number;
+  active: number;
+  unavailable: number;
+  noEntry: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  winRate: number | null;
+  netPoints: number | null;
+};
+export type Coverage = {
+  date: string;
+  status:
+    | "verified"
+    | "incomplete"
+    | "mismatch"
+    | "no-data"
+    | "weekend"
+    | "unfinished";
+};
+export type BacktestReport = {
+  symbol: string;
+  instrument: string;
+  resolution: string;
+  from: string;
+  to: string;
+  coverage: Coverage[];
+  stats: StrategyStats[];
+  trades: BacktestTrade[];
+  markers: number;
+  markerIssue?: string;
+};
+
+// Date input and conversion in IST, independent of Electron/host time zone.
+export function dateOpen(date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+    throw Error("Choose a valid IST date.");
+  const midnight = Date.parse(date + "T00:00:00Z");
+  if (
+    !Number.isFinite(midnight) ||
+    new Date(midnight).toISOString().slice(0, 10) !== date
+  )
+    throw Error("Choose a valid IST date.");
+  return midnight / 1000 + 13500;
+}
+export const sessionDate = (time: number) =>
+  new Date((time + 19800) * 1000).toISOString().slice(0, 10);
+export function backtestRange(
+  from: string,
+  to: string,
+  now = Date.now() / 1000,
+) {
+  const start = dateOpen(from),
+    end = dateOpen(to);
+  if (
+    start <= 0 ||
+    end < start ||
+    end - start > 29 * 86400 ||
+    end > dayOpen(now)
+  )
+    throw Error(
+      "Choose an inclusive range of 1–30 calendar days, not in the future (IST).",
+    );
+  return { from: start, to: end + 22500 };
+}
+
+// The entry is an idealized confirmation-close reference, not a real fill.
+// Only later, contiguous CLOSED candles can settle it. Same-candle dual touches
+// are unknown unless the opening price itself establishes the first hit.
+export function settleSetup(
+  s: Pick<
+    Signal,
+    "strategy" | "confirmed" | "side" | "entry" | "stop" | "target"
+  >,
+  bars: readonly Candle[],
+  step: number,
+  asOf: number,
+): Settlement {
+  const open = dayOpen(s.confirmed - 1);
+  const cutoff = open + (s.strategy === "Morning Scalp" ? 105 * 60 : 22500);
+  if (
+    ![60, 300].includes(step) ||
+    ![s.entry, s.stop, s.target].every((v) => Number.isFinite(v) && v > 0) ||
+    ![1, -1].includes(s.side) ||
+    !Number.isSafeInteger(s.confirmed) ||
+    (s.confirmed - open) % step ||
+    s.confirmed <= open ||
+    s.confirmed > asOf ||
+    s.side * (s.entry - s.stop) <= 0 ||
+    s.side * (s.target - s.entry) <= 0
+  )
+    return { outcome: "unavailable" };
+  if (s.confirmed >= cutoff) return { outcome: "no-entry" };
+  const byTime = new Map(bars.map((b) => [b.time, b]));
+  const finish = (
+    outcome: "target" | "stop" | "expired",
+    b: Candle,
+    exit: number,
+  ): Settlement => ({
+    outcome,
+    barTime: b.time,
+    exit,
+    points: s.side * (exit - s.entry),
+  });
+  let last: Candle | undefined;
+  for (let t = s.confirmed; t < cutoff; t += step) {
+    if (t + step > asOf) return { outcome: "active", barTime: last?.time };
+    const b = byTime.get(t);
+    if (!b) return { outcome: "unavailable", barTime: last?.time };
+    last = b;
+    const target = s.side === 1 ? b.high >= s.target : b.low <= s.target;
+    const stop = s.side === 1 ? b.low <= s.stop : b.high >= s.stop;
+    if (s.side * (b.open - s.stop) <= 0) return finish("stop", b, b.open);
+    if (s.side * (b.open - s.target) >= 0) return finish("target", b, b.open);
+    if (target && stop) return { outcome: "ambiguous", barTime: b.time };
+    if (stop) return finish("stop", b, s.stop);
+    if (target) return finish("target", b, s.target);
+  }
+  return last ? finish("expired", last, last.close) : { outcome: "no-entry" };
+}
+
+export function summarizeTrades(
+  trades: readonly BacktestTrade[],
+  layers: readonly TradeLayer[],
+): StrategyStats[] {
+  return tradeStrategies
+    .filter(([key]) => layers.includes(key))
+    .map(([, strategy]) => {
+      const rows = trades.filter((t) => t.strategy === strategy);
+      const count = (outcome: Outcome) =>
+        rows.filter((t) => t.outcome === outcome).length;
+      const resolved = rows.filter((t) => t.points !== undefined);
+      const wins = resolved.filter((t) => t.points! > 0).length;
+      const losses = resolved.filter((t) => t.points! < 0).length;
+      return {
+        strategy,
+        setups: rows.length,
+        target: count("target"),
+        stop: count("stop"),
+        expired: count("expired"),
+        ambiguous: count("ambiguous"),
+        active: count("active"),
+        unavailable: count("unavailable"),
+        noEntry: count("no-entry"),
+        wins,
+        losses,
+        breakeven: resolved.length - wins - losses,
+        winRate: resolved.length ? (wins / resolved.length) * 100 : null,
+        netPoints: resolved.length
+          ? resolved.reduce((sum, t) => sum + t.points!, 0)
+          : null,
+      };
+    });
+}
