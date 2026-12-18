@@ -1,4 +1,6 @@
 import { IndexScanner } from "./indices/scanner";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dailySchema } from "../shared/daily-trade";
 import { research } from "./browser/research";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
@@ -483,6 +485,8 @@ async function run() {
     configSchema,
     indexDefaults,
   );
+  const dailyFile = (day: number) =>
+    join(app.getPath("userData"), "paper-pick-" + day + ".json");
   const indexScanner = new IndexScanner(
     await indexStore.load(),
     (signal) => {
@@ -502,6 +506,26 @@ async function run() {
         }).show();
     },
     (config) => indexStore.save(config),
+    undefined,
+    undefined,
+    {
+      load(day) {
+        try {
+          return dailySchema.parse(
+            JSON.parse(readFileSync(dailyFile(day), "utf8")),
+          );
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      },
+      save(day, trade) {
+        writeFileSync(
+          dailyFile(day),
+          JSON.stringify(dailySchema.parse(trade)),
+          { flag: "wx", mode: 0o600 },
+        );
+      },
+    },
   );
   const indexTimer = setInterval(
     () => void indexScanner.tick().catch(report),

@@ -23,29 +23,37 @@ const symbols: Record<Index, string> = {
 const aliases: Record<Index, string[]> = {
   "NIFTY 50": ["NIFTY50", "NIFTY"],
   "BANK NIFTY": ["NIFTYBANK", "BANKNIFTY"],
-  FINNIFTY: ["NIFTYFINSERVICE", "NIFTYFINANCIALSERVICES", "FINNIFTY"],
-  MIDCPNIFTY: ["NIFTYMIDSELECT", "NIFTYMIDCAPSELECT", "MIDCPNIFTY"],
+  FINNIFTY: [
+    "NIFTYFINANCIAL",
+    "NIFTYFINSERVICE",
+    "NIFTYFINANCIALSERVICES",
+    "FINNIFTY",
+  ],
+  MIDCPNIFTY: [
+    "NIFTYMIDCAPSEL",
+    "NIFTYMIDSELECT",
+    "NIFTYMIDCAPSELECT",
+    "MIDCPNIFTY",
+  ],
   SENSEX: ["SENSEX", "BSESENSEX", "SPBSESENSEX"],
   BANKEX: ["BANKEX", "BSEBANKEX", "SPBSEBANKEX"],
 };
 const exchange = (index: Index) => (prefix(index) === "NIDX" ? "NSE" : "BSE");
 export function underlying(csv: string, index: Index) {
   const matches = new Set<string>();
+  const others = new Set<string>();
   for (const row of csv.split(/\r?\n/)) {
     const [ex, name, id] = row
       .replaceAll('"', "")
       .split(",")
       .map((s) => s.trim().toUpperCase());
-    if (
-      ex === exchange(index) &&
-      name &&
-      id &&
-      /^\d{1,12}$/.test(id) &&
-      aliases[index].includes(name.replace(/[^A-Z0-9]/g, ""))
-    )
-      matches.add(id);
+    if (ex === exchange(index) && name && id && /^[1-9]\d{0,11}$/.test(id))
+      (aliases[index].includes(name.replace(/[^A-Z0-9]/g, ""))
+        ? matches
+        : others
+      ).add(id);
   }
-  if (matches.size !== 1)
+  if (matches.size !== 1 || others.has([...matches][0]!))
     throw Error("No unique INDstocks index master ID for " + index);
   return [...matches][0]!;
 }
@@ -166,9 +174,9 @@ export class OptionService {
     if (!r.ok)
       throw Error(
         r.status === 429
-          ? "INDstocks rate limit. Retry later."
+          ? "429 · INDstocks rate limit. Retry later."
           : r.status === 401 || r.status === 403
-            ? "Check INDstocks token and data permissions."
+            ? r.status + " · Check INDstocks token and data permissions."
             : "INDstocks " + path + " returned " + r.status,
       );
     return r;
@@ -206,17 +214,7 @@ export class OptionService {
     if (!expiry || !expiries.includes(expiry))
       throw Error("No matching expiry. Select nearest or refresh.");
     return cached(this.chains, index + expiry, now, 8, async () => {
-      const id =
-        index === "NIFTY 50"
-          ? "40000001"
-          : underlying(
-              await cached(this.master, today, now, 3600, async () =>
-                (
-                  await this.get(token, "instruments", { source: "index" })
-                ).text(),
-              ),
-              index,
-            );
+      const id = await this.indexHistoryId(token, index, now);
       const r = await this.get(token, "option-chain", {
         exchange: exchange(index),
         segment: "INDEX",

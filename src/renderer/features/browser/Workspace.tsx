@@ -37,6 +37,9 @@ import type { Frame, State } from "../../../shared/schemas/ipc";
 import type { Send } from "../../services/desktop";
 import { Analysis } from "../analysis/Analysis";
 import { Research } from "../analysis/Research";
+import { defaults as researchDefaults } from "../../../shared/research/config";
+import { modules } from "../../../shared/research/engine";
+import type { Request as ResearchRequest } from "../../../shared/research/request";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -69,6 +72,8 @@ function LiveControls({
     () => tabSelections.get(id) ?? { enabled: [], hidden: [] },
   );
   const { enabled, hidden } = selection;
+  const [hybrid, setHybrid] = useState(true);
+  const verified = useRef<ResearchRequest | undefined>(undefined);
   const [watch, setWatch] = useState(false);
   const [bar, setBar] = useState<CandleFeed["bars"][number]>();
   const [feed, setFeed] = useState("Checking");
@@ -107,8 +112,83 @@ function LiveControls({
         const r = await send({ type: "chartWindow" });
         if (cancelled) return;
         if (!r.ok || !r.liveKeys) {
+          if (hybrid && verified.current)
+            await send({ ...verified.current, clear: true });
           setBar(undefined);
           setFeed(r.ok ? "Waiting" : r.error);
+          return;
+        }
+        if (hybrid && enabled.length) {
+          const primary = Number(r.liveKeys.resolution);
+          setBar(undefined);
+          if (primary !== 1 && primary !== 5) {
+            setFeed("Hybrid · Select 1m or 5m regular index candles");
+            return;
+          }
+          const request: ResearchRequest = {
+            type: "research",
+            mode: "Hybrid",
+            tab: id,
+            follow: true,
+            draw: true,
+            paper: true,
+            indices: ["NIFTY 50"],
+            settings: { ...researchDefaults, primary },
+            layers: enabled,
+            stopPoints: state.settings.trading.stop,
+            selected: modules
+              .filter(
+                (_, i) =>
+                  enabled.length === allLayers.length ||
+                  (i === 4 && enabled.includes("bigbar")) ||
+                  (i === 0 && enabled.includes("orb")) ||
+                  (i === 2 && enabled.includes("levels")) ||
+                  (i === 3 && enabled.includes("sweep")) ||
+                  (i === 8 && enabled.includes("fvg")),
+              )
+              .map((m) => m.name),
+          };
+          if (!request.selected.length) request.selected = [modules[8]!.name];
+          verified.current = request;
+          const result = await send(request);
+          if (cancelled) {
+            if (!mounted.current || !tabSelections.get(id)?.enabled.length)
+              await send({ ...request, clear: true });
+            return;
+          }
+          const report = result.ok ? result.research?.[0] : undefined;
+          const last = report?.run?.bars.at(-1);
+          if (!report || !last || report.issue) {
+            setFeed(
+              "Hybrid · " +
+                (result.ok
+                  ? (report?.issue ?? "Waiting for verified candles")
+                  : result.error) +
+                " · Signals withheld",
+            );
+            return;
+          }
+          setBar({ ...last, time: last.time + primary * 60 });
+          const pick = report.pick;
+          setFeed(
+            report.index +
+              " · Hybrid matched · INDmoney REST · " +
+              (Math.floor(Date.now() / 1000) - last.time - primary * 60) +
+              "s since close · WS " +
+              report.socket +
+              (report.liveBar ? " · LTP " + report.liveBar.close : "") +
+              " · " +
+              (pick
+                ? pick.index +
+                  " " +
+                  pick.strategy +
+                  " " +
+                  pick.direction +
+                  " " +
+                  pick.score +
+                  "/100"
+                : (report.dailyIssue ?? "No qualified setup")),
+          );
           return;
         }
         setBar(r.liveKeys.candle);
@@ -141,8 +221,16 @@ function LiveControls({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [enabled, loading, send, watch]);
+  }, [enabled, loading, send, watch, hybrid, id, state.settings.trading.stop]);
   const changeEnabled = async (next: Layer[]) => {
+    if (hybrid) {
+      if (!next.length && verified.current)
+        await send({ ...verified.current, clear: true });
+      setPaused(false);
+      setFeed("Checking");
+      select({ enabled: next, hidden: [] });
+      return;
+    }
     setChanging(true);
     const remaining = [...hidden];
     try {
@@ -195,6 +283,18 @@ function LiveControls({
       >
         Latest candles
       </Button>
+      <select
+        aria-label="Chart strategy source"
+        value={hybrid ? "Hybrid" : "Angel One"}
+        disabled={!!enabled.length}
+        onChange={(e) => {
+          keys.current = {};
+          setHybrid(e.target.value === "Hybrid");
+        }}
+      >
+        <option value="Hybrid">Hybrid · INDmoney → Angel</option>
+        <option>Angel One</option>
+      </select>
       <Button
         size="small"
         variant="primary"
@@ -270,31 +370,33 @@ function LiveControls({
               {group === "bigbar" && on && " + EMA 9/15"}
               {status}
             </Button>
-            <Icon
-              disabled={changing || loading || drawing}
-              label={(visible ? "Hide " : "Show ") + label}
-              onClick={async () => {
-                setChanging(true);
-                try {
-                  const r = await send({
-                    type: "toggleDrawings",
-                    group,
-                    visible: !visible,
-                  });
-                  if (r.ok && mounted.current)
-                    select({
-                      enabled: enabled.filter((g) => g !== group),
-                      hidden: visible
-                        ? [...hidden, group]
-                        : hidden.filter((g) => g !== group),
+            {!hybrid && (
+              <Icon
+                disabled={changing || loading || drawing}
+                label={(visible ? "Hide " : "Show ") + label}
+                onClick={async () => {
+                  setChanging(true);
+                  try {
+                    const r = await send({
+                      type: "toggleDrawings",
+                      group,
+                      visible: !visible,
                     });
-                } finally {
-                  setChanging(false);
-                }
-              }}
-            >
-              {visible ? <Eye /> : <EyeOff />}
-            </Icon>
+                    if (r.ok && mounted.current)
+                      select({
+                        enabled: enabled.filter((g) => g !== group),
+                        hidden: visible
+                          ? [...hidden, group]
+                          : hidden.filter((g) => g !== group),
+                      });
+                  } finally {
+                    setChanging(false);
+                  }
+                }}
+              >
+                {visible ? <Eye /> : <EyeOff />}
+              </Icon>
+            )}
           </div>
         );
       })}

@@ -15,6 +15,7 @@ import { HistoryFeed, Stream, mapping } from "./feed";
 import { session } from "../browser/indstocks";
 import {
   indices,
+  rules,
   selected,
   instruments,
   executions,
@@ -26,6 +27,15 @@ import {
   type Signal,
   type Snapshot,
 } from "../../shared/indices";
+import {
+  chooseDailyTrade,
+  confirms,
+  continuousSession,
+  evidence,
+  type Candidate,
+  tradingDay,
+  type DailyTrade,
+} from "../../shared/daily-trade";
 
 const empty = (index: Index): Row => ({ index, status: "Idle", signals: [] });
 const key = (s: Signal) =>
@@ -38,24 +48,119 @@ export class IndexScanner {
   private bars = new Map<Index, Bar[]>();
   private imports = new Map<Index, Bar[]>();
   private history: Signal[] = [];
-  private alerted = new Set<string>();
+  private dailyIssue?: string;
   private recorded = new Set<string>();
   private last = new Map<Index, number>();
   private checked = new Map<Index, number>();
   private failure = new Map<Index, string>();
   private busy = false;
+  private pendingCommand = false;
+  private researchWatch = new Map<Index, number>();
+  private subscriptions(now: number) {
+    for (const [i, until] of this.researchWatch)
+      if (now >= until) this.researchWatch.delete(i);
+    return [
+      ...new Set([
+        ...instruments(this.config, this.run === "Scanning"),
+        ...this.researchWatch.keys(),
+      ]),
+    ];
+  }
   private revision = 0;
   private manual = false;
   private refresh = false;
   private phase = "";
+  private dailyTrade?: DailyTrade;
+  private dailyTradeDay?: number;
   private retry = 0;
   constructor(
     public config: Config,
-    private notify: (s: Signal) => void,
+    private notify: (s: DailyTrade) => void,
     private save: (c: Config) => Promise<void>,
     private feed = new HistoryFeed(),
     private socket = new Stream(),
-  ) {}
+    private lock?: {
+      load: (day: number) => DailyTrade | undefined;
+      save: (day: number, trade: DailyTrade) => void;
+    },
+  ) {
+    this.resetDay(seconds());
+  }
+  private resetDay(now: number) {
+    const day = tradingDay(now);
+    if (this.dailyTradeDay === day) return;
+    this.dailyTradeDay = day;
+    this.dailyIssue = undefined;
+    this.dailyTrade = undefined;
+    try {
+      this.dailyTrade = this.lock?.load(day);
+    } catch {
+      this.dailyIssue = "Cannot verify today's paper lock. Selection paused.";
+    }
+  }
+  live(index: Index) {
+    const bar = this.socket.developing.get(index);
+    const fresh = (this.socket.ticks.get(index)?.time ?? 0) >= seconds() - 30;
+    const socket = !mapping(this.config, index, "stream")
+      ? "Disconnected · missing or duplicate stream ID"
+      : this.socket.status === "Connected" && !fresh
+        ? "Waiting for tick"
+        : this.socket.status;
+    return {
+      socket,
+      developing:
+        fresh && bar && bar.time === Math.floor(seconds() / 60) * 60
+          ? bar
+          : undefined,
+    };
+  }
+  async enrich(batch: Candidate[]) {
+    const service = this.options;
+    if (!this.token || this.dailyTrade) return;
+    await Promise.all(
+      [...new Set(batch.map((c) => c.index))].map(async (index) => {
+        try {
+          const chain = await service.chain(
+            this.token,
+            index,
+            undefined,
+            seconds(),
+          );
+          if (service === this.options)
+            for (const c of batch)
+              if (c.index === index) c.option = confirms(chain, c, seconds());
+        } catch {
+          for (const c of batch) if (c.index === index) c.option = false;
+        }
+      }),
+    );
+  }
+  selectPaper(batch: Candidate[], now = seconds()) {
+    this.resetDay(now);
+    if (this.dailyTrade || this.dailyIssue) return;
+    const best = chooseDailyTrade(undefined, batch, now);
+    if (!best) return;
+    try {
+      this.lock?.save(tradingDay(now), best);
+    } catch {
+      this.dailyIssue = "Cannot save paper lock. Alert withheld.";
+      return;
+    }
+    this.dailyTrade = best;
+    const c = this.config,
+      o = c.byIndex[best.index];
+    if (
+      o.alerts &&
+      (c.allAlerts || c.alertList.includes(best.index)) &&
+      (!rules.some((r) => r === best.strategy) ||
+        o.alertRules.some((r) => r === best.strategy))
+    )
+      this.notify(best);
+    return best;
+  }
+  get generation() {
+    return this.revision;
+  }
   private options = new OptionService();
   async researchHistory(wanted: Index[], now: number) {
     const token = this.token,
@@ -76,6 +181,11 @@ export class IndexScanner {
       if (code === prefix(index) + "_" + id) codes.set(index, code);
     }
     if (service !== this.options) throw Error("Connection changed.");
+    for (const i of codes.keys())
+      this.researchWatch.set(
+        i,
+        now + Math.max(90, this.config.byIndex[i].primary * 60 + 15),
+      );
     const series = await this.feed.read(token, [...codes.values()], now);
     if (service !== this.options || token !== this.token)
       throw Error("Connection changed.");
@@ -98,6 +208,13 @@ export class IndexScanner {
     const { open, end, weekend } = session(now);
     if (weekend || now < open + 62 || (q.expiry && q.expiry < dateIST(now)))
       throw Error("No current session or contract expired.");
+    if (
+      code !==
+      prefix(q.index) +
+        "_" +
+        (await service.indexHistoryId(token, q.index, now))
+    )
+      throw Error("History ID mismatch");
     const [chain, snap] = await Promise.all([
       service.chain(token, q.index, q.expiry, now),
       this.feed.read(token, [code], Math.min(end + 2, now), open),
@@ -158,9 +275,10 @@ export class IndexScanner {
     this.options = new OptionService();
     this.token = "";
     this.socket.close();
+    this.researchWatch.clear();
     this.revision++;
   }
-  async command(cmd: IndexCommand) {
+  async command(cmd: IndexCommand): Promise<Snapshot> {
     if (cmd.type === "indexSettings") {
       const old = this.config;
       this.config = cmd.config;
@@ -218,6 +336,28 @@ export class IndexScanner {
       this.revision++;
     } else {
       switch (cmd.action) {
+        case "resolveHistory": {
+          if (!this.token) throw Error("Connect INDstocks first.");
+          const service = this.options,
+            previous = this.config;
+          const config = structuredClone(previous);
+          for (const i of indices) {
+            if (config.byIndex[i].rest) continue;
+            try {
+              config.byIndex[i].rest = await service.indexHistoryId(
+                this.token,
+                i,
+                seconds(),
+              );
+            } catch (e) {
+              if (!(e as Error).message.startsWith("No unique INDstocks index"))
+                throw e;
+            }
+            if (service !== this.options || this.config !== previous)
+              throw Error("Connection or settings changed. Retry ID lookup.");
+          }
+          return this.command({ type: "indexSettings", config });
+        }
         case "snapshot":
           return this.snapshot();
         case "start":
@@ -258,6 +398,7 @@ export class IndexScanner {
           break;
       }
     }
+    if (this.busy) this.pendingCommand = true;
     void this.tick().catch(() => {
       this.phase = "Disconnected";
     });
@@ -270,9 +411,7 @@ export class IndexScanner {
       this.socket.sync(
         this.token,
         this.config,
-        !weekend && now >= open && now < end
-          ? instruments(this.config, this.run === "Scanning")
-          : [],
+        !weekend && now >= open && now < end ? this.subscriptions(now) : [],
         now,
       );
       return;
@@ -281,6 +420,7 @@ export class IndexScanner {
     const rev = this.revision;
     const c = this.config;
     const { open, end, weekend } = session(now);
+    this.resetDay(now);
     const market = !weekend && now >= open && now < end;
     const manual = this.manual,
       refresh = this.refresh;
@@ -295,7 +435,7 @@ export class IndexScanner {
               c.execution !== executions[2] || inSession(now, c.byIndex[i]),
           )
         : [];
-    const wanted = instruments(c, running);
+    const wanted = this.subscriptions(now);
     try {
       this.socket.sync(this.token, c, market ? wanted : [], now);
       if (running && !manual)
@@ -338,9 +478,23 @@ export class IndexScanner {
             oldest >= open && !manual && !refresh
               ? Math.max(open, oldest - 300)
               : undefined;
+          const verified: Index[] = [];
+          for (const i of need) {
+            try {
+              const id = await this.options.indexHistoryId(this.token, i, now);
+              if (rev !== this.revision) return;
+              if (id !== c.byIndex[i].rest)
+                throw Error("History ID mismatch. Expected " + id);
+              verified.push(i);
+            } catch (e) {
+              if (rev !== this.revision) return;
+              this.bars.delete(i);
+              this.failure.set(i, (e as Error).message);
+            }
+          }
           const data = await this.feed.read(
             this.token,
-            need.map((i) => mapping(c, i, "rest")!),
+            verified.map((i) => mapping(c, i, "rest")!),
             now,
             from,
           );
@@ -348,7 +502,7 @@ export class IndexScanner {
             for (const i of need) this.checked.delete(i);
             return;
           }
-          for (const i of need) {
+          for (const i of verified) {
             const bars = data.get(mapping(c, i, "rest")!);
             if (bars?.length) {
               const previous = this.bars.get(i);
@@ -380,6 +534,7 @@ export class IndexScanner {
       if (!active.length) return;
       this.phase = "Analyzing";
       let switchTo: Index | undefined;
+      const dailyCandidates: Candidate[] = [];
       for (const i of active) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         if (rev !== this.revision) return;
@@ -407,6 +562,15 @@ export class IndexScanner {
             status:
               !this.token && !imported ? "Disconnected" : "Data Unavailable",
             note: error ?? "Waiting for current candles",
+          });
+          this.last.delete(i);
+          continue;
+        }
+        if (!historical && !continuousSession(source, now - 2)) {
+          this.rows.set(i, {
+            ...empty(i),
+            status: "Data Unavailable",
+            note: "Stale or incomplete 1m session",
           });
           this.last.delete(i);
           continue;
@@ -457,21 +621,35 @@ export class IndexScanner {
             this.history = [signal, ...this.history].slice(0, 200);
           }
           if (
-            historical ||
-            manual ||
-            this.alerted.has(id) ||
-            now - signal.time > Math.min(90, opt.primary * 60)
-          )
-            continue;
-          this.alerted.add(id);
-          if (c.switchChart && !c.follow) switchTo ??= i;
-          if (
-            opt.alerts &&
-            opt.alertRules.includes(signal.strategy) &&
-            (c.allAlerts || c.alertList.includes(i))
-          )
-            this.notify(signal);
+            !historical &&
+            !manual &&
+            !this.dailyTrade &&
+            now - signal.time < Math.min(90, opt.primary * 60) &&
+            (c.allAlerts || c.alertList.includes(i)) &&
+            (!opt.alerts || opt.alertRules.includes(signal.strategy))
+          ) {
+            const bars = aggregate(source, opt.primary);
+            dailyCandidates.push({
+              ...signal,
+              source: "INDmoney",
+              version: "1.0",
+              validation: "Verified",
+              ...evidence(
+                bars,
+                opt.primary,
+                opt.higher,
+                signal.direction === "Long" ? 1 : -1,
+                Math.abs(signal.entry - signal.stop),
+              ),
+            });
+          }
         }
+      }
+      if (dailyCandidates.length) {
+        await this.enrich(dailyCandidates);
+        if (rev !== this.revision) return;
+        const best = this.selectPaper(dailyCandidates, seconds());
+        if (best && c.switchChart && !c.follow) switchTo = best.index;
       }
       if (switchTo && this.config.chart !== switchTo) {
         this.config = { ...this.config, chart: switchTo };
@@ -480,6 +658,10 @@ export class IndexScanner {
     } finally {
       this.phase = "";
       this.busy = false;
+      if (this.pendingCommand) {
+        this.pendingCommand = false;
+        await this.tick();
+      }
     }
   }
   snapshot(): Snapshot {
@@ -495,7 +677,11 @@ export class IndexScanner {
       const last = bars?.at(-1);
       const quote = useImport ? undefined : this.socket.ticks.get(i);
       const tick =
-        quote && quote.time >= (last?.time ?? 0) + 60 ? quote : undefined;
+        quote &&
+        seconds() - quote.time < 30 &&
+        quote.time >= (last?.time ?? 0) + 60
+          ? quote
+          : undefined;
       const price = tick?.price ?? last?.close;
       const prior =
         tick?.previous ??
@@ -570,9 +756,12 @@ export class IndexScanner {
       state,
       run: this.run,
       connected: !!this.token,
-      socket: this.socket.status,
+      socket: this.live(chart).socket,
       history: this.history,
       imports: [...this.imports.keys()],
+      dailyTrade: this.dailyTrade,
+      dailyIssue: this.dailyIssue,
+      developing: this.live(chart).developing,
     };
   }
 }

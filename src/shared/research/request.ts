@@ -14,10 +14,22 @@ export const researchRequest = z
     draw: z.boolean(),
     tab: z.string().uuid().optional(),
     clear: z.boolean().optional(),
+    paper: z.boolean().optional(),
+    layers: z
+      .array(z.enum(["levels", "orb", "bigbar", "sweep", "fvg", "scalp"]))
+      .max(6)
+      .optional(),
+    stopPoints: z.number().positive().max(100000).optional(),
   })
   .strict();
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
+  socket?: string;
+  liveBar?: Candle;
+  source?: Request["mode"];
+  candidates?: import("../daily-trade").Candidate[];
+  pick?: import("../daily-trade").DailyTrade;
+  dailyIssue?: string;
   minutes?: Candle[];
   legend?: Omit<Candle, "time" | "volume">;
   index: Index;

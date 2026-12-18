@@ -1,3 +1,5 @@
+import { chartSetups, candidates } from "./strategy-adapter";
+import { continuousSession } from "../../shared/daily-trade";
 import { readAngel } from "./angel-series";
 import { chartAccess } from "./daily-levels";
 import { syncLayer, type Mark } from "./five-minute-patterns";
@@ -43,7 +45,19 @@ export function drawings(run: Run, req: Request) {
         });
     }
   }
-  for (const z of run.zones.slice(-25)) {
+  if (req.selected.some((n) => n.startsWith("VWAP"))) {
+    const points = run.today
+      .filter((b) => Number.isFinite(b.vwap))
+      .map((b) => ({ time: b.time, price: b.vwap }));
+    if (points.length > 1) marks.push({ shape: "path", text: "VWAP", points });
+  }
+  const levels = run.zones.filter(
+    (z) => z.high === z.low || z.name === "ORB" || z.name === "PDH / PDL",
+  );
+  for (const z of [
+    ...run.zones.filter((z) => !levels.includes(z)).slice(-20),
+    ...levels.slice(-15),
+  ]) {
     if (z.name === "ORB" || z.name === "PDH / PDL") {
       line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high);
       line(z.name === "ORB" ? "ORB L" : "PDL", z.from, z.to, z.low);
@@ -81,9 +95,14 @@ export function drawings(run: Run, req: Request) {
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
     const end = outcome?.time ?? last.time;
-    line(s.strategy + " ref", t, end, s.entry);
-    line("SL", t, end, s.stop);
-    line("Target", t, end, s.target);
+    marks.push({
+      shape: s.side === 1 ? "arrow_up" : "arrow_down",
+      text: s.strategy,
+      points: [{ time: t, price: s.entry }],
+    });
+    line(s.strategy + " entry ref", t, Math.max(t + step, end), s.entry);
+    line("SL", t, Math.max(t + step, end), s.stop);
+    line("Target", t, Math.max(t + step, end), s.target);
     if (s.t1 !== undefined) line("T1", t, end, s.t1);
     if (invalid) label("Invalidated", end, s.stop);
   }
@@ -132,6 +151,19 @@ export async function research(
   req: Request,
   capture: Capture,
   scanner: IndexScanner,
+) {
+  try {
+    return await compute(req, capture, scanner);
+  } catch (error) {
+    if (req.mode !== "INDmoney" && req.draw && !req.clear)
+      await overlay(capture, req.tab, []).catch(() => undefined);
+    throw error;
+  }
+}
+async function compute(
+  req: Request,
+  capture: Capture,
+  scanner: IndexScanner,
 ): Promise<Report[]> {
   const { mode, tab, settings: p, selected } = req;
   if (req.clear) {
@@ -140,6 +172,7 @@ export async function research(
   }
   if (selected.some((n) => !modules.some((m) => m.name === n)))
     throw Error("Unknown strategy");
+  const generation = scanner.generation;
   const angel =
     mode === "INDmoney"
       ? undefined
@@ -159,7 +192,14 @@ export async function research(
   const reports: Report[] = [];
   const step = p.primary * 60;
   for (const index of wanted) {
-    const report: Report = { index, asOf };
+    const stream = remote && scanner.live?.(index);
+    const report: Report = {
+      index,
+      asOf,
+      source: mode,
+      socket: stream?.socket,
+      liveBar: stream?.developing,
+    };
     reports.push(report);
     try {
       if (angel && angel.index !== index)
@@ -192,24 +232,57 @@ export async function research(
       if (mode === "Hybrid") {
         const other = aggregate(minutes ?? [], p.primary);
         const match = (report.hybrid = compareBars(bars, other));
+        if (
+          other.some(
+            (b) =>
+              b.time >= dayOpen(asOf) && !bars.some((a) => a.time === b.time),
+          )
+        )
+          throw Error("Hybrid missing chart candle");
         if (!match.matched || match.different || match.unmatched)
           throw Error("Hybrid timestamp or OHLC mismatch");
       }
+      if (
+        !continuousSession(bars, asOf, step) ||
+        (minutes && !continuousSession(minutes, asOf, 60))
+      )
+        throw Error("Stale or incomplete session candles");
       if (Date.now() / 1000 - asOf > 25) throw Error("Snapshot expired");
       report.run = evaluate(
-        angel ? bars : (minutes ?? []),
+        minutes ?? bars,
         asOf,
         p,
         selected,
-        angel ? p.primary : 1,
+        minutes ? 1 : p.primary,
         angel?.minutes,
-        { instrumentId: index },
+        {
+          instrumentId: index,
+          reliableVolumeInstrumentId: minutes
+            ?.filter((b) => b.time >= dayOpen(asOf))
+            .every((b) => (b.volume ?? 0) > 0)
+            ? index
+            : undefined,
+        },
       );
+      chartSetups(report.run, req);
+      report.candidates = candidates(report.run, index, req);
       report.minutes = minutes ?? angel?.minutes;
     } catch (error) {
+      delete report.run;
       report.issue = (error as Error).message;
     }
   }
+  if (req.paper && remote) {
+    await scanner.enrich(reports.flatMap((r) => r.candidates ?? []));
+    if (scanner.generation !== generation)
+      throw Error("Scanner connection or settings changed");
+  }
+  for (const r of reports)
+    if (r.run && !fresh(r.run.bars, Math.floor(Date.now() / 1000), step)) {
+      delete r.run;
+      delete r.candidates;
+      r.issue = "New candle closed. Refresh data.";
+    }
   if (angel) {
     const r = reports.find((r) => r.index === angel.index);
     const marks = r?.run && req.draw ? drawings(r.run, req) : [];
@@ -220,8 +293,27 @@ export async function research(
       if (r) {
         r.overlay = "Drawings unavailable or chart changed";
         r.issue = "Could not reverify chart";
+        await overlay(capture, tab, [], angel.symbol, p.primary).catch(
+          () => undefined,
+        );
+        delete r.candidates;
         delete r.run;
       }
+    }
+  }
+  if (req.paper && generation === scanner.generation) {
+    const now = Math.floor(Date.now() / 1000);
+    scanner.selectPaper(
+      reports.flatMap((r) =>
+        r.run && fresh(r.run.bars, now, step) && now - r.asOf <= 25
+          ? (r.candidates ?? [])
+          : [],
+      ),
+    );
+    const state = scanner.snapshot();
+    for (const r of reports) {
+      r.pick = state.dailyTrade;
+      r.dailyIssue = state.dailyIssue;
     }
   }
   return reports;

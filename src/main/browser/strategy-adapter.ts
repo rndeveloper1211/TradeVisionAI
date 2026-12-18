@@ -1,0 +1,194 @@
+import {
+  analyzeFiveMinuteBars,
+  analyzeOpeningRange,
+  morningScalps,
+} from "./five-minute-patterns";
+import { priceSignals } from "./price-action";
+import { aggregate, high, low } from "../../shared/research/indicators";
+import type { Request } from "../../shared/research/request";
+import type { Run, Signal } from "../../shared/research/engine";
+import type { Index } from "../../shared/indices";
+import { evidence, type Candidate } from "../../shared/daily-trade";
+
+// Use the same closed series for the chart layers, reference levels and scoring.
+export function chartSetups(run: Run, req: Request) {
+  const bars = run.today,
+    last = bars.at(-1),
+    first = bars[0];
+  if (!last || !first || !req.layers) return;
+  const step = req.settings.primary * 60,
+    now = last.time + step,
+    stopPoints = req.stopPoints ?? 8;
+  const enabled = req.layers;
+  if (enabled.length === 1 && enabled[0] === "scalp") {
+    run.signals = [];
+    run.zones = [];
+  }
+  function signal(
+    strategy: string,
+    time: number,
+    long: boolean,
+    entry: number,
+    stop: number,
+    target: number,
+  ) {
+    const side = long ? 1 : -1;
+    if (
+      time > now ||
+      time <= first!.time ||
+      !(
+        side * (entry - stop) > 0 &&
+        side * (target - entry) > 0 &&
+        Math.min(entry, stop, target) > 0
+      )
+    )
+      return;
+    run.signals.push({
+      strategy,
+      side,
+      entry,
+      stop,
+      target,
+      confirmed: time,
+      detected: time,
+      version: "chart-1.0",
+    });
+  }
+  function level(name: string, price: number, from: number) {
+    run.zones.push({ name, low: price, high: price, from, to: last!.time });
+  }
+  if (enabled.includes("levels") && bars.length > 2) {
+    if (!run.zones.some((z) => z.name === "PDH / PDL")) {
+      const priorEnd = run.bars.filter((b) => b.time < first.time).at(-1);
+      if (priorEnd) {
+        const prior = run.bars.filter(
+          (b) => b.time <= priorEnd.time && b.time > priorEnd.time - 22500,
+        );
+        if (prior.length * step === 22500) {
+          run.zones.push({
+            name: "PDH / PDL",
+            high: high(prior),
+            low: low(prior),
+            from: first.time,
+            to: last.time,
+          });
+          level("PDC", priorEnd.close, first.time);
+        }
+      }
+    }
+    const prior = bars.slice(-21, -1);
+    level("Resistance", high(prior), prior[0]!.time);
+    level("Support", low(prior), prior[0]!.time);
+  }
+  if (enabled.includes("orb") && 300 % step === 0) {
+    const range = analyzeOpeningRange(
+      aggregate(bars, 5, req.settings.primary),
+      now,
+    );
+    if (range) {
+      if (!run.zones.some((z) => z.name === "ORB"))
+        run.zones.push({
+          name: "ORB",
+          from: first.time,
+          to: last.time,
+          high: range.high,
+          low: range.low,
+        });
+      const b = range.breakout;
+      if (b) {
+        const long = b.direction === "bullish";
+        signal(
+          "15m ORB",
+          b.time + 300,
+          long,
+          b.entry,
+          long ? range.low : range.high,
+          b.target15,
+        );
+      }
+    }
+  }
+  if (enabled.includes("fvg")) {
+    const { patterns } = analyzeFiveMinuteBars(bars, now, step);
+    for (const { gap, end, confirmation: b } of patterns) {
+      const long = gap.direction === "bullish";
+      run.zones.push({
+        name: "FVG",
+        from: gap.formed,
+        to: end ?? last.time,
+        high: gap.high,
+        low: gap.low,
+        side: long ? 1 : -1,
+      });
+      if (b) {
+        const stop = long ? gap.low : gap.high;
+        signal(
+          "FVG",
+          b.time + step,
+          long,
+          b.close,
+          stop,
+          b.close + (b.close - stop) * req.settings.targetR,
+        );
+      }
+    }
+  }
+  for (const mode of ["bigbar", "sweep", "scalp"] as const) {
+    if (
+      !enabled.includes(mode) ||
+      (mode === "scalp" && step !== 60 && step !== 300)
+    )
+      continue;
+    const hits =
+      mode === "scalp"
+        ? morningScalps(bars, now, step, stopPoints)
+        : priceSignals(mode, bars, step, now, stopPoints);
+    for (const b of hits) {
+      const long = b.side === "Long";
+      signal(
+        mode === "bigbar"
+          ? "Big Bar"
+          : mode === "sweep"
+            ? "Liquidity Sweep"
+            : "Morning Scalp",
+        b.time,
+        long,
+        b.entry,
+        b.stop,
+        b.t2,
+      );
+      if (mode === "sweep") {
+        const setup = bars.find((x) => x.time === b.time - 2 * step);
+        if (setup)
+          level("Liquidity sweep", long ? setup.low : setup.high, setup.time);
+      }
+    }
+  }
+  run.signals.sort((a, b) => a.confirmed - b.confirmed);
+}
+export function candidates(run: Run, index: Index, req: Request): Candidate[] {
+  const minutes = req.settings.primary;
+  const time = (run.today.at(-1)?.time ?? 0) + minutes * 60;
+  return run.signals
+    .filter((s) => s.confirmed === time)
+    .map((s: Signal) => ({
+      index,
+      minutes,
+      time,
+      source: req.mode,
+      validation: "Verified",
+      version: s.version,
+      strategy: s.strategy,
+      entry: s.entry,
+      stop: s.stop,
+      target: s.target,
+      direction: s.side === 1 ? "Long" : "Short",
+      ...evidence(
+        run.bars,
+        minutes,
+        req.settings.higher,
+        s.side,
+        Math.abs(s.entry - s.stop),
+      ),
+    }));
+}

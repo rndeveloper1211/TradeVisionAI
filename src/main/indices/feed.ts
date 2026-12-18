@@ -23,6 +23,7 @@ export function mapping(c: Config, i: Index, field: "rest" | "stream") {
   const id = c.byIndex[i][field];
   if (
     !id ||
+    !/^[1-9]\d{0,11}$/.test(id) ||
     Object.entries(c.byIndex).some(
       ([other, v]) =>
         other !== i && prefix(other as Index) === prefix(i) && v[field] === id,
@@ -40,6 +41,7 @@ export class Stream {
   private last = 0;
   status = "Disconnected";
   ticks = new Map<Index, Tick>();
+  developing = new Map<Index, Bar>();
   constructor(
     private create = (token: string) =>
       new WS("wss://ws-prices.indstocks.com/api/v1/ws/prices", {
@@ -54,6 +56,7 @@ export class Stream {
     old?.terminate();
     this.subscriptions.clear();
     this.ticks.clear();
+    this.developing.clear();
     this.status = "Disconnected";
     this.retry = this.failures = 0;
   }
@@ -82,6 +85,7 @@ export class Stream {
         this.socket = undefined;
         this.subscriptions.clear();
         this.ticks.clear();
+        this.developing.clear();
         this.status = "Disconnected";
         this.retry =
           Date.now() / 1000 + Math.min(120, 2 ** Math.min(++this.failures, 7));
@@ -107,7 +111,11 @@ export class Stream {
     const removed = [...this.subscriptions.keys()].filter(
       (k) => this.subscriptions.get(k) !== next.get(k),
     );
-    for (const k of removed) this.ticks.delete(this.subscriptions.get(k)!);
+    for (const k of removed) {
+      const i = this.subscriptions.get(k)!;
+      this.ticks.delete(i);
+      this.developing.delete(i);
+    }
     send("unsubscribe", removed);
     send(
       "subscribe",
@@ -128,6 +136,20 @@ export class Stream {
     const i = matches[0]![1];
     if ((this.ticks.get(i)?.time ?? 0) >= timestamp / 1000) return;
     this.last = now / 1000;
+    const time = Math.floor(timestamp / 60000) * 60;
+    const prior = this.developing.get(i);
+    const close = data.close;
+    this.developing.set(
+      i,
+      prior?.time === time
+        ? {
+            ...prior,
+            high: Math.max(prior.high, close),
+            low: Math.min(prior.low, close),
+            close,
+          }
+        : { time, open: close, high: close, low: close, close },
+    );
     this.failures = 0;
     this.ticks.set(i, {
       time: timestamp / 1000,
@@ -149,6 +171,7 @@ const history = z.object({
             h: z.number(),
             l: z.number(),
             c: z.number(),
+            v: z.number().finite().nonnegative().nullish(),
           }),
         )
         .nullable(),
@@ -170,7 +193,8 @@ export class HistoryFeed {
     if (Date.now() < this.retry) throw Error("Provider backoff");
     for (let i = 0; i < ids.length; i += 5) {
       const batch = ids.slice(i, i + 5);
-      const key = batch.join(",") + "/" + from;
+      const key =
+        batch.join(",") + "/" + from + "/" + Math.floor((now - 2) / 60);
       let task = this.inflight.get(key);
       if (!task) {
         task = this.load(token, batch, now, from).finally(() =>
@@ -207,9 +231,9 @@ export class HistoryFeed {
           1000;
       throw Error(
         res.status === 429
-          ? "Rate limited"
+          ? "429 · Rate limited. Retry after backoff."
           : res.status === 401 || res.status === 403
-            ? "Check API access token"
+            ? res.status + " · Check API access token and permissions"
             : "Provider unavailable",
       );
     }
@@ -225,6 +249,7 @@ export class HistoryFeed {
             high: b.h,
             low: b.l,
             close: b.c,
+            ...(b.v != null ? { volume: b.v } : {}),
           })),
           now - 2,
         ),

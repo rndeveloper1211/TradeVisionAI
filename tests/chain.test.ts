@@ -103,12 +103,14 @@ it("rejects wrong expiries, duplicate IDs, unknown symbols and unsafe requests",
 });
 it("shares chain requests, chooses the earliest active expiry and fetches only the selected contract's candles", async () => {
   const fetcher = vi.fn(async (url: URL) =>
-    url.pathname.endsWith("expiries")
-      ? Response.json({
-          status: "success",
-          data: ["2025-02-01", "2024-12-19", expiry],
-        })
-      : Response.json(raw()),
+    url.pathname.endsWith("/instruments")
+      ? new Response("NSE,NIFTY 50,40000001")
+      : url.pathname.endsWith("expiries")
+        ? Response.json({
+            status: "success",
+            data: ["2025-02-01", "2024-12-19", expiry],
+          })
+        : Response.json(raw()),
   );
   const service = new OptionService(async (input) =>
     fetcher(new URL(String(input))),
@@ -131,9 +133,9 @@ it("shares chain requests, chooses the earliest active expiry and fetches only t
     service.view("demo", q, open + 600, feed),
     service.view("demo", q, open + 600, feed),
   ]);
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(3);
   expect(read).toHaveBeenCalledOnce();
-  expect(fetcher.mock.calls[1]![0].searchParams.get("underlying-scrip")).toBe(
+  expect(fetcher.mock.calls[2]![0].searchParams.get("underlying-scrip")).toBe(
     "40000001",
   );
   expect(v.chain.expiry).toBe(expiry);
@@ -205,6 +207,8 @@ it("routes automatic NIFTY history by the completed index close and invalidates 
   const requests: string[] = [];
   const remote = vi.fn(async (url: URL) => {
     requests.push(url.pathname);
+    if (url.pathname.endsWith("/instruments"))
+      return new Response("NSE,NIFTY 50,13");
     if (url.pathname.endsWith("expiries"))
       return Response.json({ status: "success", data: [expiry] });
     if (url.pathname.endsWith("option-chain")) return Response.json(raw());

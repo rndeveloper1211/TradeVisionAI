@@ -121,6 +121,16 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
   c.alertList = ["BANKEX"];
   for (const i of indices) c.byIndex[i].stream = "";
   const fetcher = vi.fn(async (url: URL) => {
+    if (url.pathname.endsWith("/instruments"))
+      return new Response(
+        indices
+          .map(
+            (name, j) => (j < 4 ? "NSE" : "BSE") + "," + name + "," + (j + 1),
+          )
+          .join("\n"),
+      );
+    if (url.pathname.endsWith("/expiries"))
+      return Response.json({ status: "success", data: [] });
     const ids = url.searchParams.get("scrip-codes")!.split(",");
     return Response.json({
       success: true,
@@ -134,6 +144,7 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
               h: b.high,
               l: b.low,
               c: b.close,
+              v: b.time >= open + 55 * 60 ? 200 : 100,
             })),
           },
         ]),
@@ -145,7 +156,10 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
   await scanner.command({ type: "indexConnect", token: "test" });
   await settle();
   await action("start");
-  await vi.waitFor(() => expect(scanner.snapshot().history).toHaveLength(6));
+  await vi.waitFor(
+    () => expect(scanner.snapshot().dailyTrade?.index).toBe("BANKEX"),
+    { timeout: 4000 },
+  );
   await settle();
   expect(scanner.snapshot().history).toHaveLength(6);
   expect(notify).toHaveBeenCalledTimes(1);
@@ -170,7 +184,10 @@ it("runs six independent analyses, changes charts, pauses, resumes and deduplica
   expect(notify).toHaveBeenCalledTimes(1);
   await action("stop");
   expect(scanner.snapshot().bars).toHaveLength(12);
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(
+    fetcher.mock.calls.filter(([url]) => url.pathname.includes("historical")),
+  ).toHaveLength(2);
+  expect(scanner.snapshot().socket).toMatch(/^Disconnected/);
 });
 it("shares one quote connection and keeps active chart and watchlist ticking while paused", () => {
   const c = mapped();
@@ -202,6 +219,12 @@ it("shares one quote connection and keeps active chart and watchlist ticking whi
       now * 1000 + 500,
     );
   expect(stream.ticks.get("NIFTY 50")?.price).toBe(104);
+  expect(stream.developing.get("NIFTY 50")).toMatchObject({
+    open: 103,
+    high: 104,
+    low: 103,
+    close: 104,
+  });
   expect(create).toHaveBeenCalledOnce();
   stream.close();
 });

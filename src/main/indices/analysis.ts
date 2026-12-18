@@ -4,6 +4,7 @@ import type { Bar, Index, Options, Signal } from "../../shared/indices";
 
 export function clean(bars: Bar[], now: number) {
   const byTime = new Map<number, Bar>();
+  const conflicts = new Set<number>();
   for (const b of bars) {
     const { time, open, high, low, close } = b;
     const s = session(time);
@@ -18,9 +19,21 @@ export function clean(bars: Bar[], now: number) {
       low > Math.min(open, close)
     )
       continue;
+    const old = byTime.get(time);
+    if (
+      old &&
+      (old.open !== open ||
+        old.high !== high ||
+        old.low !== low ||
+        old.close !== close ||
+        old.volume !== b.volume)
+    )
+      conflicts.add(time);
     byTime.set(time, b);
   }
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
+  return [...byTime.values()]
+    .filter((b) => !conflicts.has(b.time))
+    .sort((a, b) => a.time - b.time);
 }
 export function parseHistory(csv: string, now: number) {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
@@ -62,6 +75,9 @@ export function aggregate(bars: Bar[], minutes: number) {
     if (!last || last.time !== b.time + (count - 1) * 60) continue;
     const group = bars.slice(i, i + count);
     result.push({
+      ...(group.every((v) => v.volume !== undefined)
+        ? { volume: group.reduce((n, v) => n + v.volume!, 0) }
+        : {}),
       time: b.time,
       open: b.open,
       close: last.close,

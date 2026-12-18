@@ -56,6 +56,18 @@ function Result({
         {r.index} · {p.primary}m
       </strong>{" "}
       {clock(r.asOf)} IST
+      {r.source && (
+        <p>
+          {r.source} ·{" "}
+          {r.issue ? "Unverified" : r.hybrid ? "OHLC matched" : "Single source"}{" "}
+          {r.socket && " · WebSocket " + r.socket + " · REST candles"}{" "}
+          {r.liveBar && " · LTP " + r.liveBar.close}{" "}
+          {last &&
+            " · " +
+              (r.asOf - last.time - p.primary * 60) +
+              "s since close at scan"}
+        </p>
+      )}
       {r.symbol && (
         <p>
           {r.symbol} · {r.visible} visible closed bars
@@ -262,10 +274,11 @@ function MarketReview({
 }
 export function Research({ send, tab }: { send: Send; tab?: string }) {
   const [settings, set] = useState(load);
-  const [mode, source] = useState<Request["mode"] | "Replay">("Angel One");
+  const [mode, source] = useState<Request["mode"] | "Replay">("INDmoney");
   const [follow, track] = useState(true),
     [wanted, choose] = useState<Index[]>([indices[0]]);
   const [selected, pick] = useState(names);
+  const [chartRules, useChartRules] = useState(false);
   const [draw, mark] = useState(true),
     [closeOnly, atClose] = useState(true);
   const [phase, change] = useState<"Idle" | "Running" | "Paused">("Idle");
@@ -307,6 +320,11 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
       tab,
       indices: wanted.length ? wanted : [indices[0]],
       follow: angel && follow,
+      paper: phase === "Running",
+      layers:
+        chartRules && (settings.primary === 1 || settings.primary === 5)
+          ? ["levels", "orb", "bigbar", "scalp", "fvg", "sweep"]
+          : undefined,
       selected,
       draw,
     };
@@ -421,6 +439,17 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
           <option>INDmoney</option>
           <option>Hybrid</option>
         </select>
+        {!replay && (settings.primary === 1 || settings.primary === 5) && (
+          <label>
+            <input
+              type="checkbox"
+              checked={chartRules}
+              onChange={(e) => useChartRules(e.target.checked)}
+            />{" "}
+            Include chart strategies · ORB, levels, Big Bar, sweep, FVG and
+            Morning Scalp
+          </label>
+        )}
         {angel && (
           <>
             <label>
@@ -607,6 +636,14 @@ export function Research({ send, tab }: { send: Send; tab?: string }) {
         {settings.slippagePoints} pts slippage/fill
       </p>
       {issue && <p role="alert">{issue}</p>}
+      {reports[0]?.pick && (
+        <p>
+          Daily Best Trade · {reports[0].pick.index} ·{" "}
+          {reports[0].pick.strategy} · {reports[0].pick.direction} ·{" "}
+          {reports[0].pick.score}/100
+        </p>
+      )}
+      {reports[0]?.dailyIssue && <p role="alert">{reports[0].dailyIssue}</p>}
       <Validation settings={settings} selected={selected} />
       {reports.map((r) => (
         <Result

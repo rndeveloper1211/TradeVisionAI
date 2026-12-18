@@ -195,3 +195,28 @@ it("blocks a hybrid snapshot when one remote minute differs", async () => {
   });
   expect(r?.run).toBeUndefined();
 });
+it("uses verified INDmoney volume in Hybrid, clearing prior marks on a missing minute", async () => {
+  const { capture, scanner, shapes } = fixture();
+  const q = {
+    ...req,
+    mode: "Hybrid" as const,
+    follow: true,
+    draw: true,
+    layers: ["levels" as const],
+  };
+  scanner.researchHistory = async () =>
+    new Map([[indices[0], candles.map((b) => ({ ...b, volume: 12 }))]]);
+  const [verified] = await research(q, capture, scanner);
+  expect(verified?.run?.today.at(-1)?.volume).toBe(60);
+  expect(shapes.size).toBeGreaterThan(0);
+  scanner.researchHistory = async () =>
+    new Map([[indices[0], candles.slice(1)]]);
+  const [missing] = await research(q, capture, scanner);
+  expect(missing?.run).toBeUndefined();
+  expect(missing?.candidates).toBeUndefined();
+  expect(shapes.size).toBe(0);
+  scanner.researchHistory = async () =>
+    new Map([[indices[0], candles.slice(0, -5)]]);
+  const [stale] = await research({ ...q, mode: "INDmoney" }, capture, scanner);
+  expect(stale?.issue).toMatch(/stale/);
+});

@@ -174,8 +174,9 @@ function Editor({
         ))}
       </div>
       <p>
-        Use INDstocks identifiers verified separately for history and streaming.
-        Missing or duplicate IDs disable that data source. Apply to all
+        History IDs are checked against the INDstocks index master. It does not
+        list separate WebSocket IDs. Enter a broker-confirmed stream ID for live
+        quotes. With no stream ID, REST candles still work. Apply to all
         preserves each instrument’s IDs.
       </p>
       <div className="ix-line">
@@ -500,6 +501,9 @@ export function IndexDashboard({
           {data.connected ? (
             <>
               <b>API token loaded</b>
+              <Button onClick={() => act("resolveHistory")}>
+                Fill missing history IDs
+              </Button>
               <Button onClick={() => act("disconnect")}>Disconnect</Button>
             </>
           ) : (
@@ -541,7 +545,13 @@ export function IndexDashboard({
               </Button>
             </form>
           )}
-          <span>Quotes · {data.socket}</span>
+          <span>WebSocket · {data.socket} · INDmoney REST closed candles</span>
+          {data.developing && (
+            <span>
+              Developing 1m · LTP {num(data.developing.close)} · H{" "}
+              {num(data.developing.high)} L {num(data.developing.low)}
+            </span>
+          )}
           <span>Token stays in memory</span>
         </div>
         <div className="ix-line">
@@ -623,7 +633,11 @@ export function IndexDashboard({
           </span>
         )}
       </section>
-      <Editor c={c} update={update} />
+      <Editor
+        key={indices.map((i) => c.byIndex[i].rest).join("/")}
+        c={c}
+        update={update}
+      />
       <details className="ix-panel">
         <summary>Watchlist, alerts & automation</summary>
         <div className="ix-line">
@@ -734,6 +748,35 @@ export function IndexDashboard({
           <h2>Scanner results</h2>
           <span>Click a row to open its chart · Times in IST</span>
         </div>
+        <section className="ix-panel" aria-label="Daily Best Trade">
+          <h2>Daily Best Trade · Paper only</h2>
+          {data.dailyTrade ? (
+            <>
+              <b>
+                {data.dailyTrade.index} · {data.dailyTrade.strategy} ·{" "}
+                {data.dailyTrade.direction} · {data.dailyTrade.score}/100
+              </b>
+              <p>
+                Entry {num(data.dailyTrade.entry)} · Stop{" "}
+                {num(data.dailyTrade.stop)} · Target{" "}
+                {num(data.dailyTrade.target)} · R:R 1:
+                {num(data.dailyTrade.ratio)}
+              </p>
+              <small>
+                {data.dailyTrade.source} · {data.dailyTrade.validation} ·{" "}
+                {stamp(data.dailyTrade.time)} IST · v{data.dailyTrade.version} ·
+                Locked for today
+              </small>
+              <p>
+                {data.dailyTrade.confirmations.join(" + ")} ·{" "}
+                {data.dailyTrade.evidence.join(" · ")}
+              </p>
+            </>
+          ) : (
+            (data.dailyIssue ??
+            "No qualified setup · Minimum 70/100 · One selection per IST day")
+          )}
+        </section>
         <div className="ix-scroll">
           <table>
             <thead>

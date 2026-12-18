@@ -144,6 +144,7 @@ export const indexCommand = z.discriminatedUnion("type", [
       "stop",
       "analyze",
       "refresh",
+      "resolveHistory",
       "clear",
       "disconnect",
       "removeImport",
@@ -152,6 +153,7 @@ export const indexCommand = z.discriminatedUnion("type", [
 ]);
 export type IndexCommand = z.infer<typeof indexCommand>;
 export type Bar = {
+  volume?: number;
   time: number;
   open: number;
   high: number;
@@ -196,4 +198,7 @@ export type Snapshot = {
   state: string;
   imports: Index[];
   run: "Idle" | "Paused" | "Scanning";
+  dailyTrade?: import("./daily-trade").DailyTrade;
+  developing?: Bar;
+  dailyIssue?: string;
 };

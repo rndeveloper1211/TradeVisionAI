@@ -64,7 +64,7 @@ export class ResearchStream {
         researchSettings: p,
         previous: this.previous,
         signals: run.signals
-          .filter((s) => s.confirmed === t)
+          .filter((s) => s.confirmed === t && !s.version.startsWith("chart-"))
           .map((s) => fromResearchSignal(s, index, p.primary)),
       });
     if (

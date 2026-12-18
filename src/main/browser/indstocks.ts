@@ -49,6 +49,8 @@ export async function marketRequest(
     headers: { Authorization: token },
     redirect: "error",
     signal: AbortSignal.timeout(12000),
+  }).catch(() => {
+    throw Error("INDstocks request timed out or disconnected.");
   });
   if (response.status === 429)
     blockedUntil =
