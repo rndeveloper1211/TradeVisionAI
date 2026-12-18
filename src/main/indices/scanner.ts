@@ -234,6 +234,15 @@ export class IndexScanner {
     return this.revision;
   }
   private options = new OptionService();
+  async instrumentList(now = seconds()) {
+    const token = this.token,
+      service = this.options;
+    if (!token) throw Error("Connect INDstocks in Index Scanner first.");
+    const rows = await service.indexHistoryIds(token, now);
+    if (service !== this.options)
+      throw Error("Connection changed. Reload instrument IDs.");
+    return rows;
+  }
   async researchHistory(wanted: Index[], now: number) {
     const token = this.token,
       service = this.options,

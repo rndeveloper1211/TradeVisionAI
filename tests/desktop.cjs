@@ -1236,6 +1236,42 @@ async function indexChecks() {
     ui.eval(`window.tradevision.command(${JSON.stringify(command)})`);
   const read = async () =>
     (await cmd({ type: "indexAction", action: "snapshot" })).indices;
+  await ui.eval(`document.querySelector('.ix details > summary').click()`);
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelectorAll('.ix-instrument-picker tbody tr').length === 6`,
+      ),
+    "instrument ID picker lists supported indices",
+  );
+  await ui.eval(`(()=>{
+    const input=document.querySelector('.ix-instrument-picker input[type=search]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'bank nifty');
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelectorAll('.ix-instrument-picker tbody tr').length === 1 && document.querySelector('.ix-instrument-picker tbody tr').textContent.includes('BANK NIFTY')`,
+      ),
+    "instrument search narrows to BANK NIFTY",
+  );
+  await ui.eval(
+    `document.querySelector('.ix-instrument-picker tbody button').click()`,
+  );
+  await waitFor(
+    () =>
+      ui.eval(
+        `document.querySelector('.ix details select').value === 'BANK NIFTY'`,
+      ),
+    "instrument choice selects the correct settings draft",
+  );
+  assert.equal((await read()).config.byIndex["BANK NIFTY"].stream, "");
+  await ui.eval(`document.querySelector('.ix details > summary').click()`);
+  await waitFor(
+    () => ui.eval(`document.querySelectorAll('.ix tbody tr').length === 6`),
+    "instrument picker closed before existing scanner checks",
+  );
   const start = Date.UTC(2025, 2, 4, 3, 45) / 1000;
   const csv = [
     "time,open,high,low,close",

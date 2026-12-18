@@ -583,6 +583,8 @@ async function run() {
       case "indexAction":
       case "indexImport":
         return { ok: true, indices: await indexScanner.command(command) };
+      case "indexInstruments":
+        return { ok: true, indexInstruments: await indexScanner.instrumentList() };
       case "indCandles":
         return { ok: true, indFeed: await indCandles(command) };
       case "latestChart": {

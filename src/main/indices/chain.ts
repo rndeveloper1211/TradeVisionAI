@@ -1,5 +1,11 @@
 ﻿import { z } from "zod";
-import { prefix, type Index, type Bar } from "../../shared/indices";
+import {
+  indices,
+  prefix,
+  type Index,
+  type Bar,
+  type IndexMasterRow,
+} from "../../shared/indices";
 import { dateIST } from "../../shared/premium";
 import {
   pickStrike,
@@ -188,15 +194,32 @@ export class OptionService {
       );
     return r;
   }
-  async indexHistoryId(token: string, index: Index, now: number) {
-    const csv = await cached(this.master, dateIST(now), now, 3600, async () =>
+  private indexMaster(token: string, now: number) {
+    return cached(this.master, dateIST(now), now, 3600, async () =>
       (await this.get(token, "instruments", { source: "index" }))
         .text()
         .catch(() => {
           throw Error("Invalid INDstocks instrument master.");
         }),
     );
-    return underlying(csv, index);
+  }
+  async indexHistoryId(token: string, index: Index, now: number) {
+    return underlying(await this.indexMaster(token, now), index);
+  }
+  async indexHistoryIds(token: string, now: number): Promise<IndexMasterRow[]> {
+    const csv = await this.indexMaster(token, now);
+    return indices.flatMap((index) => {
+      try {
+        return [{ index, rest: underlying(csv, index) }];
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith("No unique INDstocks index")
+        )
+          return [];
+        throw error;
+      }
+    });
   }
   async chain(
     token: string,
