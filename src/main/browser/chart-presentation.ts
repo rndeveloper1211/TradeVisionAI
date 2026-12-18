@@ -1,6 +1,7 @@
 import type { Candle } from "../../shared/chart-strategies";
 import type { Signal } from "../../shared/research/engine";
 import type { Zone } from "../../shared/research/model";
+import type { ToolbarLayer } from "../../shared/research/request";
 import type { Mark } from "./five-minute-patterns";
 
 // Display rules only. Never change the candle tape, strategy result or candidate.
@@ -18,6 +19,41 @@ export const palette = {
   target: "#16805b",
   warning: "#a16207",
 } as const;
+
+export function zoneLayer(name: string): ToolbarLayer | undefined {
+  switch (name) {
+    case "PDH / PDL":
+    case "PDC":
+    case "PD Mid":
+      return "levels";
+    case "ORB":
+      return "orb";
+    case "FVG":
+      return "fvg";
+    case "Liquidity sweep":
+      return "sweep";
+    case "Support":
+    case "Resistance":
+    case "Demand zone":
+    case "Supply zone":
+      return "structure";
+  }
+}
+
+export function signalLayer(name: string): ToolbarLayer | undefined {
+  switch (name) {
+    case "15m ORB":
+      return "orb";
+    case "Big Bar":
+      return "bigbar";
+    case "Liquidity Sweep":
+      return "sweep";
+    case "Morning Scalp":
+      return "scalp";
+    case "FVG":
+      return "fvg";
+  }
+}
 
 export function zoneColor(name: string): string | undefined {
   switch (name) {
@@ -55,13 +91,18 @@ export function toolbarSignals(
   signals: Signal[],
   bars: readonly Candle[],
   history: boolean,
+  perStrategy = false,
 ) {
   const unique = new Set<string>();
   const selected: Signal[] = [];
   for (const s of [...signals].sort((a, b) => b.confirmed - a.confirmed)) {
     if (!history && signalOutcome(s, bars)) continue;
     const k = [s.confirmed, s.side, s.entry, s.stop, s.target, s.t1].join("/");
-    if (unique.has(k)) continue;
+    if (
+      unique.has(k) ||
+      (perStrategy && selected.some((v) => v.strategy === s.strategy))
+    )
+      continue;
     unique.add(k);
     selected.push(s);
     if (selected.length === (history ? 5 : 2)) break;
@@ -127,7 +168,7 @@ export function compactMarks(
       0.07,
   );
   const priority = (m: Mark) =>
-    m.text.startsWith("Angel One chart-only")
+    /^(?:Angel One chart-only|Previous session)/.test(m.text)
       ? 0
       : /^(PD[HLC]|ORB [HL])$/.test(m.text)
         ? 1

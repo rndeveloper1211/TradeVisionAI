@@ -100,6 +100,7 @@ export function setDrawingVisibility(
   access: typeof chartAccess,
   group: DrawingGroup,
   visible: boolean,
+  researchOnly = false,
 ) {
   const { chart, fvg, ema } = access();
   const matches = (text: string) => {
@@ -115,7 +116,7 @@ export function setDrawingVisibility(
     );
   };
   let changed = 0;
-  if (group === "bigbar") {
+  if (group === "bigbar" && !researchOnly) {
     ema.visible = visible;
     for (const { id } of chart.getAllStudies?.() ?? []) {
       if (!ema.owned.has(id)) continue;
@@ -126,11 +127,19 @@ export function setDrawingVisibility(
   for (const shape of chart.getAllShapes()) {
     const drawing = chart.getShapeById(shape.id);
     const text = drawing.getProperties?.()?.text ?? "";
+    const record = fvg.get(shape.id);
     const current =
-      group === fvg.get(shape.id)?.layer &&
-      fvg.get(shape.id)?.current &&
-      (!visible || fvg.get(shape.id)?.resolution === chart.resolution?.());
-    if ((current || matches(text)) && drawing.setProperties) {
+      (researchOnly
+        ? record?.layer === "research" && group === record.group
+        : group === record?.layer) &&
+      record?.current &&
+      (!visible ||
+        record?.layer === "levels" ||
+        record?.resolution === chart.resolution?.());
+    if (
+      (current || (!record && !researchOnly && matches(text))) &&
+      drawing.setProperties
+    ) {
       drawing.setProperties({ visible });
       changed++;
     }
@@ -208,7 +217,13 @@ export function chartAccess() {
     string,
     Map<
       string,
-      { resolution: string; key: string; layer: DrawingGroup; current: boolean }
+      {
+        resolution: string;
+        key: string;
+        layer: DrawingGroup;
+        group?: Exclude<DrawingGroup, "research">;
+        current: boolean;
+      }
     >
   >;
   const host = widget as Widget & {
@@ -298,7 +313,7 @@ async function plotOne(
   label: string,
   symbol: string,
 ) {
-  const { chart } = access();
+  const { chart, fvg } = access();
   if (chart.symbol() !== symbol) throw Error("Chart symbol changed.");
   const matches = (id: string) => {
     const point = chart.getShapeById(id).getPoints()[0];
@@ -323,6 +338,12 @@ async function plotOne(
     throw Error(
       "TradeOne did not confirm the requested horizontal-line price.",
     );
+  fvg.set(id, {
+    layer: "levels",
+    resolution: chart.resolution?.() ?? "",
+    key: label + "/" + price,
+    current: true,
+  });
 }
 
 export async function plotDailyLevels(capture: Capture): Promise<DailyLevels> {

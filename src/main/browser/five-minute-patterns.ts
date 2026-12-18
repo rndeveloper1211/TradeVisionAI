@@ -6,6 +6,7 @@ import {
 } from "./price-action";
 import type { Capture } from "../capture/capture";
 import { chartAccess } from "./daily-levels";
+import type { ToolbarLayer } from "../../shared/research/request";
 
 export type Bar = {
   time: number;
@@ -472,6 +473,7 @@ export type Mark = {
   direction?: Direction;
   color?: string;
   hideText?: boolean;
+  group?: ToolbarLayer;
 };
 
 export function compactFvg(
@@ -713,6 +715,7 @@ export async function syncLayer(
       m.direction,
       m.color,
       m.hideText,
+      m.group,
       m.points,
       m.shape === "path" || layer === "research" || layer === "structure"
         ? m.text
@@ -838,7 +841,13 @@ export async function syncLayer(
                 })
               : undefined;
     if (!id) throw Error("Cannot draw " + layer + " on this chart.");
-    fvg.set(id, { layer, resolution, key: k, current: true });
+    fvg.set(id, {
+      layer,
+      group: mark.group,
+      resolution,
+      key: k,
+      current: true,
+    });
     check();
     const actual = chart.getShapeById(id).getPoints();
     if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
@@ -856,8 +865,9 @@ async function plotPatternMark(
   mark: Mark,
   symbol: string,
   resolution: string,
+  group: "orb" | "scalp",
 ) {
-  const { chart } = access();
+  const { chart, fvg } = access();
   if (
     chart.symbol() !== symbol ||
     chart.resolution?.() !== resolution ||
@@ -924,6 +934,12 @@ async function plotPatternMark(
           });
   if (!id || !matches(id))
     throw Error(`TradeOne could not verify the ${text} drawing.`);
+  fvg.set(id, {
+    layer: group,
+    resolution,
+    key: JSON.stringify(mark),
+    current: true,
+  });
 }
 
 export async function scanFiveMinute(
@@ -1163,7 +1179,7 @@ export async function scanFiveMinute(
  const access=${access}
  const errors=[]
  for(const mark of ${JSON.stringify(batch)}){
- try{await plot(access,mark,${JSON.stringify(symbol)},${JSON.stringify(resolution)});errors.push(null)}
+ try{await plot(access,mark,${JSON.stringify(symbol)},${JSON.stringify(resolution)},${JSON.stringify(mode)});errors.push(null)}
  catch(e){errors.push(String(e).slice(0,160))}
  }
  return errors

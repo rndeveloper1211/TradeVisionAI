@@ -32,7 +32,7 @@ const q: Request = {
   settings: defaults,
   toolbar: true,
   draw: true,
-  layers: ["orb", "structure", "fvg", "sweep", "bigbar"],
+  layers: ["orb", "structure", "fvg", "sweep", "bigbar", "scalp", "levels"],
 };
 const signal = (
   strategy: string,
@@ -284,4 +284,50 @@ it("suppresses overlapping text and exactly redundant geometry without moving pr
     ),
   ).toBe(true);
   expect(marks).toEqual(before);
+});
+
+it("independently excludes every hidden or disabled toolbar group without changing its analytical signals", () => {
+  const run = evaluate(bars, at(20), defaults, q.selected, 5);
+  run.zones = [
+    zone("PDH / PDL", 90, 114, 0, 1),
+    zone("ORB", 95, 106, 0, 1),
+    zone("Support", 88, 88, 11, 1),
+    zone("FVG", 91, 94, 4, 1),
+    zone("Liquidity sweep", 86, 86, 9, 1),
+  ];
+  run.signals = [
+    signal("15m ORB", 12, 90, 125),
+    signal("Big Bar", 13, 89, 126),
+    signal("Liquidity Sweep", 14, 88, 127),
+    signal("FVG", 15, 87, 128),
+    signal("Morning Scalp", 16, 86, 129),
+  ];
+  const before = structuredClone(run.signals);
+  const all = { ...q, showHistory: true };
+  const marks = drawings(run, all);
+  for (const group of q.layers!) {
+    expect(
+      marks.some((m) => m.group === group),
+      group,
+    ).toBe(true);
+    const hidden = drawings(run, { ...all, hiddenLayers: [group] });
+    expect(
+      hidden.some((m) => m.group === group),
+      group,
+    ).toBe(false);
+    expect(hidden.some((m) => m.group && m.group !== group)).toBe(true);
+    const disabled = drawings(run, {
+      ...all,
+      layers: q.layers!.filter((g) => g !== group),
+    });
+    expect(
+      disabled.some((m) => m.group === group),
+      group,
+    ).toBe(false);
+  }
+  expect(drawings(run, { ...all, hiddenLayers: q.layers }, true)).toEqual([]);
+  expect(run.signals).toEqual(before);
+  expect(
+    candidates(run, "NIFTY 50", { ...all, hiddenLayers: q.layers }),
+  ).toEqual(candidates(run, "NIFTY 50", all));
 });

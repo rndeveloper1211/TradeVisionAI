@@ -27,6 +27,42 @@ export const strategies = [
 ] as const;
 export type Layer = (typeof strategies)[number][0];
 export const allLayers = strategies.map(([group]) => group);
+export type Selection = { enabled: Layer[]; hidden: Layer[] };
+export type VisibilityJob = {
+  type: "toggleDrawings";
+  group: Layer;
+  visible: boolean;
+  researchOnly?: boolean;
+};
+export function visibleLayers(selection: Selection) {
+  return selection.enabled.filter((group) => !selection.hidden.includes(group));
+}
+
+// Queue the visibility work separately from the strategy selection. Hidden
+// Hybrid layers still calculate; disabled layers never calculate.
+export function selectionChange(
+  current: Selection,
+  next: Selection,
+  hybrid: boolean,
+  pending: Map<string, VisibilityJob>,
+) {
+  const before = visibleLayers(current);
+  const after = visibleLayers(next);
+  for (const group of allLayers) {
+    if (before.includes(group) === after.includes(group)) continue;
+    const key = (hybrid ? "research:" : "native:") + group;
+    const visible = after.includes(group);
+    // Hybrid shows only a freshly verified overlay, not a stale hidden shape.
+    if (hybrid && visible) pending.delete(key);
+    else
+      pending.set(key, {
+        type: "toggleDrawings",
+        group,
+        visible,
+        researchOnly: hybrid,
+      });
+  }
+}
 type Keys = NonNullable<Extract<Result, { ok: true }>["liveKeys"]>;
 
 // The main process permits one drawing operation at a time. Only commit

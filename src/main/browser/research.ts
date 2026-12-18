@@ -12,7 +12,11 @@ import {
 } from "../../shared/chart-strategies";
 import { aggregate } from "../../shared/research/indicators";
 import { evaluate, modules, type Run } from "../../shared/research/engine";
-import type { Request, Report } from "../../shared/research/request";
+import type {
+  Request,
+  Report,
+  ToolbarLayer,
+} from "../../shared/research/request";
 import { marketStructure } from "../../shared/research/chart-structure";
 import { session } from "./indstocks";
 import {
@@ -22,6 +26,8 @@ import {
   toolbarSignals,
   toolbarZones,
   zoneColor,
+  zoneLayer,
+  signalLayer,
 } from "./chart-presentation";
 
 export function drawings(
@@ -29,13 +35,44 @@ export function drawings(
   req: Request,
   chartOnly = false,
   view?: { from: number; to: number },
+  previous = false,
 ) {
   const marks: Mark[] = [];
   const last = run.today.at(-1);
   if (!last) return marks;
-  const label = (text: string, time: number, price: number, color?: string) =>
-    marks.push({ shape: "text", text, points: [{ time, price }], color });
-  if (chartOnly)
+  const visible = (group: ToolbarLayer | undefined) =>
+    !req.toolbar ||
+    (!!group &&
+      (!req.layers || req.layers.includes(group)) &&
+      !req.hiddenLayers?.includes(group));
+  if (req.toolbar && req.layers && !req.layers.some(visible)) return marks;
+  const label = (
+    text: string,
+    time: number,
+    price: number,
+    color?: string,
+    group?: ToolbarLayer,
+  ) =>
+    marks.push({
+      shape: "text",
+      text,
+      points: [{ time, price }],
+      color,
+      group,
+    });
+  if (previous)
+    label(
+      "Previous session " +
+        new Date((dayOpen(last.time) + 19800) * 1000)
+          .toISOString()
+          .slice(0, 10) +
+        " · historical refs" +
+        (chartOnly ? " · Hybrid unverified" : ""),
+      last.time,
+      last.high,
+      palette.warning,
+    );
+  else if (chartOnly)
     label(
       "Angel One chart-only · Hybrid unverified",
       last.time,
@@ -48,22 +85,24 @@ export function drawings(
     to: number,
     price: number,
     color?: string,
+    group?: ToolbarLayer,
   ) {
     if (to > from)
       marks.push({
         shape: "trend_line",
         text,
         color,
+        group,
         points: [
           { time: from, price },
           { time: to, price },
         ],
       });
-    label(text, to, price, color);
+    label(text, to, price, color, group);
   }
   if (
     req.toolbar
-      ? req.layers?.includes("bigbar")
+      ? !!req.layers?.includes("bigbar") && visible("bigbar")
       : req.selected.includes(modules[4]!.name)
   ) {
     for (const key of ["fast", "slow"] as const) {
@@ -74,6 +113,7 @@ export function drawings(
         marks.push({
           shape: "path",
           text: key === "fast" ? "Fast EMA" : "Slow EMA",
+          group: "bigbar",
           points,
         });
     }
@@ -85,7 +125,11 @@ export function drawings(
     if (points.length > 1) marks.push({ shape: "path", text: "VWAP", points });
   }
   const zones = req.toolbar
-    ? toolbarZones(run.zones, last, !!req.showHistory)
+    ? toolbarZones(
+        run.zones.filter((z) => visible(zoneLayer(z.name))),
+        last,
+        !!req.showHistory || previous,
+      )
     : run.zones;
   const structure = zones.filter((z) =>
     ["Support", "Resistance", "Supply zone", "Demand zone"].includes(z.name),
@@ -100,13 +144,28 @@ export function drawings(
     ...structure,
   ]) {
     const color = zoneColor(z.name);
+    const group = zoneLayer(z.name);
     if (z.name === "ORB" || z.name === "PDH / PDL") {
-      line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high, color);
-      line(z.name === "ORB" ? "ORB L" : "PDL", z.from, z.to, z.low, color);
+      line(
+        z.name === "ORB" ? "ORB H" : "PDH",
+        z.from,
+        z.to,
+        z.high,
+        color,
+        group,
+      );
+      line(
+        z.name === "ORB" ? "ORB L" : "PDL",
+        z.from,
+        z.to,
+        z.low,
+        color,
+        group,
+      );
       continue;
     }
     if (z.high === z.low) {
-      line(z.name, z.from, z.to, z.high, color);
+      line(z.name, z.from, z.to, z.high, color, group);
       continue;
     }
     if (z.to > z.from)
@@ -114,18 +173,32 @@ export function drawings(
         shape: "rectangle",
         text: z.name,
         color,
+        group,
         points: [
           { time: z.from, price: z.low },
           { time: z.to, price: z.high },
         ],
         direction: z.side === -1 ? "bearish" : "bullish",
       });
-    label(z.name + (z.state ? " · " + z.state : ""), z.to, z.high, color);
+    label(
+      z.name + (z.state ? " · " + z.state : ""),
+      z.to,
+      z.high,
+      color,
+      group,
+    );
   }
   const step = req.settings.primary * 60;
-  const signals = run.signals.filter((v) => v.confirmed > dayOpen(last.time));
+  const signals = run.signals.filter(
+    (v) => v.confirmed > dayOpen(last.time) && visible(signalLayer(v.strategy)),
+  );
   for (const s of req.toolbar
-    ? toolbarSignals(signals, run.today, !!req.showHistory)
+    ? toolbarSignals(
+        signals,
+        run.today,
+        !!req.showHistory || previous,
+        previous,
+      )
     : signals.slice(-5)) {
     const t = s.confirmed - step;
     const outcome = signalOutcome(s, run.today);
@@ -133,13 +206,17 @@ export function drawings(
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
     const end = Math.max(t, Math.min(last.time, outcome?.time ?? last.time));
-    const name = (chartOnly ? "Chart-only ref · " : "") + s.strategy;
+    const group = signalLayer(s.strategy);
+    const name =
+      (previous ? "Historical ref · " : chartOnly ? "Chart-only ref · " : "") +
+      s.strategy;
     marks.push({
       shape: s.side === 1 ? "arrow_up" : "arrow_down",
       text: name + (s.side === 1 ? " Long" : " Short"),
       points: [{ time: t, price: s.entry }],
       color: s.side === 1 ? palette.support : palette.resistance,
       hideText: req.toolbar || undefined,
+      group,
     });
     // Arrow labels and entry text previously repeated the full strategy name.
     // Keep the full reference on the arrow record; compact mode uses one label.
@@ -150,12 +227,34 @@ export function drawings(
       end,
       s.entry,
       palette.entry,
+      group,
     );
-    line(chartOnly ? "Ref SL" : "SL", t, end, s.stop, palette.stop);
-    line(chartOnly ? "Ref target" : "Target", t, end, s.target, palette.target);
+    line(
+      chartOnly || previous ? "Ref SL" : "SL",
+      t,
+      end,
+      s.stop,
+      palette.stop,
+      group,
+    );
+    line(
+      chartOnly || previous ? "Ref target" : "Target",
+      t,
+      end,
+      s.target,
+      palette.target,
+      group,
+    );
     if (s.t1 !== undefined)
-      line(chartOnly ? "Ref T1" : "T1", t, end, s.t1, palette.target);
-    if (invalid) label("Invalidated", end, s.stop, palette.stop);
+      line(
+        chartOnly || previous ? "Ref T1" : "T1",
+        t,
+        end,
+        s.t1,
+        palette.target,
+        group,
+      );
+    if (invalid) label("Invalidated", end, s.stop, palette.stop, group);
   }
   return req.toolbar ? compactMarks(marks, run.bars, step, view) : marks;
 }
@@ -284,6 +383,88 @@ function completeClosedSession(bars: Candle[], cutoff: number, step: number) {
     rows.every((b, i) => b.time === s.open + i * step)
   );
 }
+// Find the closest earlier *loaded* session in either validated tape. If
+// that date is incomplete, do not substitute an older day or invent candles.
+function previousOpen(
+  bars: readonly Candle[],
+  minutes: readonly Candle[] | undefined,
+  current: number,
+) {
+  let open: number | undefined;
+  for (const row of [...bars, ...(minutes ?? [])]) {
+    const day = dayOpen(row.time);
+    if (day < current && (open === undefined || day > open)) open = day;
+  }
+  return open;
+}
+
+function previousDrawings(
+  req: Request,
+  report: Report,
+  bars: Candle[],
+  minutes: Candle[] | undefined,
+  view: { from: number; to: number },
+): { marks: Mark[]; info: NonNullable<Report["previousSession"]> } {
+  const step = req.settings.primary * 60;
+  const open = previousOpen(bars, minutes, dayOpen(report.asOf));
+  if (open === undefined)
+    return {
+      marks: [] as Mark[],
+      info: { issue: "No earlier session loaded" },
+    };
+  const cutoff = open + 22500;
+  const unavailable = (issue: string) => ({
+    marks: [] as Mark[],
+    info: { open, issue },
+  });
+  const prefix = bars.filter((b) => b.time + step <= cutoff);
+  const remotePrefix = minutes?.filter((b) => b.time + 60 <= cutoff);
+  if (
+    !completeClosedSession(prefix, cutoff, step) ||
+    (minutes &&
+      (!remotePrefix || !completeClosedSession(remotePrefix, cutoff, 60)))
+  )
+    return unavailable("Earlier session missing or incomplete");
+  if (remotePrefix) {
+    const day = prefix.filter((b) => b.time >= open);
+    const reference = aggregate(remotePrefix, req.settings.primary).filter(
+      (b) => b.time >= open,
+    );
+    const comparison = compareBars(day, reference);
+    if (
+      comparison.matched !== day.length ||
+      comparison.unmatched ||
+      comparison.referenceOnly ||
+      (comparison.different && !report.chartOnly)
+    )
+      return unavailable("Earlier session not reconciled");
+  }
+  try {
+    // No current/future candles, alerts, candidate enrichment or paper lock.
+    const run = evaluate(
+      prefix,
+      cutoff,
+      req.settings,
+      req.selected,
+      req.settings.primary,
+      undefined,
+      { instrumentId: report.index },
+    );
+    const historicalRequest = { ...req, paper: false, showHistory: true };
+    chartSetups(run, historicalRequest);
+    const marks = drawings(
+      run,
+      historicalRequest,
+      !!report.chartOnly,
+      view,
+      true,
+    );
+    return { marks, info: { open, objects: marks.length } };
+  } catch {
+    return unavailable("Earlier session could not be evaluated");
+  }
+}
+
 export async function research(
   req: Request,
   capture: Capture,
@@ -363,8 +544,20 @@ async function compute(
         report.visible = bars.filter(
           (b) => b.time >= angel.view.from && b.time <= angel.view.to,
         ).length;
-        if (!report.visible || angel.view.to < (bars.at(-1)?.time ?? 0))
-          throw Error("Latest bars outside view. Use Latest candles.");
+        if (!report.visible || angel.view.to < (bars.at(-1)?.time ?? 0)) {
+          const prior = previousOpen(bars, minutes, dayOpen(asOf));
+          if (
+            req.toolbar &&
+            req.previousSession &&
+            req.draw &&
+            prior !== undefined &&
+            report.visible &&
+            angel.view.to >= prior &&
+            angel.view.from < prior + 22500
+          )
+            report.historyView = true;
+          else throw Error("Latest bars outside view. Use Latest candles.");
+        }
         if (
           !angel.comparison?.matched ||
           angel.comparison.different ||
@@ -435,7 +628,7 @@ async function compute(
       );
       chartSetups(report.run, req);
       report.candidates =
-        historical || report.chartOnly
+        historical || report.chartOnly || report.historyView
           ? []
           : candidates(report.run, index, req);
       report.minutes = report.chartOnly
@@ -447,7 +640,9 @@ async function compute(
       report.issue = (error as Error).message;
     }
   }
-  const liveReports = reports.filter((r) => !r.chartOnly);
+  const liveReports = reports.filter(
+    (r) => r.run && !r.chartOnly && !r.historyView,
+  );
   if (
     !historical &&
     req.paper &&
@@ -489,7 +684,21 @@ async function compute(
   if (angel) {
     const r = reports.find((r) => r.index === angel.index);
     const marks =
-      r?.run && req.draw ? drawings(r.run, req, !!r.chartOnly, angel.view) : [];
+      r?.run && req.draw && !r.historyView
+        ? drawings(r.run, req, !!r.chartOnly, angel.view)
+        : [];
+    if (r?.run && req.draw && req.toolbar && req.previousSession) {
+      const previous = previousDrawings(
+        req,
+        r,
+        angel.bars,
+        remote?.get(r.index),
+        angel.view,
+      );
+      r.previousSession = previous.info;
+      marks.push(...previous.marks);
+      if (r.historyView && previous.info.issue) r.issue = previous.info.issue;
+    }
     try {
       await overlay(capture, tab, marks, angel.symbol, p.primary);
       if (r) {
@@ -517,7 +726,8 @@ async function compute(
   if (generation !== scanner.generation)
     throw Error("Scanner connection or settings changed");
   // Chart-only strategy marks are display references, not signal records.
-  for (const r of reports) if (r.chartOnly && r.run) r.run.signals = [];
+  for (const r of reports)
+    if ((r.chartOnly || r.historyView) && r.run) r.run.signals = [];
   if (!historical && req.paper && liveReports.length) {
     const now = Math.floor(Date.now() / 1000);
     scanner.selectPaper(

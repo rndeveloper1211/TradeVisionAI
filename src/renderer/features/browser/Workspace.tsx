@@ -54,11 +54,22 @@ import {
   strategies,
   allLayers,
   scanEnabled,
+  selectionChange,
+  visibleLayers,
+  type Selection,
+  type VisibilityJob,
   type Layer,
 } from "./live-strategies";
 const chartUrl = brokers["Angel One"];
-type Selection = { enabled: Layer[]; hidden: Layer[] };
-const tabSelections = new Map<string, Selection>();
+type TabControls = {
+  selection: Selection;
+  hybrid: boolean;
+  showHistory: boolean;
+  previousSession: boolean;
+  pending: Map<string, VisibilityJob>;
+  verified: { current: ResearchRequest | undefined };
+};
+const tabControls = new Map<string, TabControls>();
 function LiveControls({
   id,
   state,
@@ -68,13 +79,29 @@ function LiveControls({
   state: State;
   send: Send;
 }) {
-  const [selection, select] = useState<Selection>(
-    () => tabSelections.get(id) ?? { enabled: [], hidden: [] },
-  );
+  const [controls] = useState<TabControls>(() => {
+    const existing = tabControls.get(id);
+    if (existing) return existing;
+    const fresh = {
+      selection: { enabled: [], hidden: [] },
+      hybrid: true,
+      showHistory: false,
+      previousSession: true,
+      pending: new Map<string, VisibilityJob>(),
+      verified: { current: undefined },
+    };
+    tabControls.set(id, fresh);
+    return fresh;
+  });
+  const [selection, select] = useState(controls.selection);
   const { enabled, hidden } = selection;
-  const [hybrid, setHybrid] = useState(true);
-  const [showHistory, setShowHistory] = useState(false);
-  const verified = useRef<ResearchRequest | undefined>(undefined);
+  const [hybrid, setHybrid] = useState(controls.hybrid);
+  const [showHistory, setShowHistory] = useState(controls.showHistory);
+  const [previousSession, setPreviousSession] = useState(
+    controls.previousSession,
+  );
+  const pending = controls.pending;
+  const verified = controls.verified;
   const [watch, setWatch] = useState(false);
   const [bar, setBar] = useState<CandleFeed["bars"][number]>();
   const [feed, setFeed] = useState("Checking");
@@ -98,8 +125,11 @@ function LiveControls({
     };
   }, []);
   useEffect(() => {
-    tabSelections.set(id, selection);
-  }, [id, selection]);
+    controls.selection = selection;
+    controls.hybrid = hybrid;
+    controls.showHistory = showHistory;
+    controls.previousSession = previousSession;
+  }, [controls, selection, hybrid, showHistory, previousSession]);
   useEffect(() => {
     if (loading) {
       keys.current = {};
@@ -107,12 +137,49 @@ function LiveControls({
       setFeed("Waiting");
       return;
     }
-    if (!enabled.length && !watch) return;
+    if (!enabled.length && !watch && !verified.current && !pending.size) return;
     let cancelled = false;
     async function refresh() {
-      if (cancelled || busy.current) return;
+      if (
+        cancelled ||
+        busy.current ||
+        (!enabled.length && !watch && !verified.current && !pending.size)
+      )
+        return;
       busy.current = true;
       try {
+        // Serialize visibility commands behind any in-flight drawing scan.
+        // Retry failed hides; never let a late refresh recreate a disabled layer.
+        let visibilityStatus = "";
+        for (const [key, job] of [...pending]) {
+          try {
+            const result = await send({ ...job, tab: id });
+            if (cancelled) return;
+            if (result.ok && pending.get(key) === job) pending.delete(key);
+            if (!result.ok)
+              visibilityStatus = " · Drawing visibility update pending";
+          } catch {
+            if (cancelled) return;
+            visibilityStatus = " · Drawing visibility update pending";
+          }
+        }
+        if (!enabled.length && verified.current) {
+          const result = await send({ ...verified.current, clear: true });
+          if (cancelled) return;
+          if (result.ok) verified.current = undefined;
+          else {
+            setFeed("Drawing cleanup pending · " + result.error);
+            return;
+          }
+        }
+        if (!enabled.length && !watch) {
+          setFeed(
+            visibilityStatus
+              ? visibilityStatus.slice(3)
+              : "Stopped · Drawings hidden",
+          );
+          return;
+        }
         const r = await send({ type: "chartWindow" });
         if (cancelled) return;
         if (!r.ok || !r.liveKeys) {
@@ -140,6 +207,8 @@ function LiveControls({
             paper: true,
             toolbar: true,
             showHistory,
+            previousSession,
+            hiddenLayers: hidden,
             indices: ["NIFTY 50"],
             settings: { ...researchDefaults, primary },
             layers: enabled,
@@ -170,7 +239,33 @@ function LiveControls({
                 (result.ok
                   ? (report?.issue ?? "Waiting for verified candles")
                   : result.error) +
-                " · Signals withheld",
+                " · Signals withheld" +
+                visibilityStatus,
+            );
+            return;
+          }
+          const prev = report.previousSession;
+          const prevDate =
+            prev?.open === undefined
+              ? ""
+              : new Intl.DateTimeFormat("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                  day: "2-digit",
+                  month: "short",
+                }).format(new Date(prev.open * 1000));
+          const prevStatus = prev
+            ? " · Previous " +
+              (prevDate || "session") +
+              " · " +
+              (prev.issue ?? (prev.objects ?? 0) + " objects")
+            : "";
+          if (report.historyView) {
+            setBar(undefined);
+            setFeed(
+              report.index +
+                " · Historical viewport · No live signals or daily selection" +
+                prevStatus +
+                visibilityStatus,
             );
             return;
           }
@@ -201,7 +296,9 @@ function LiveControls({
                 (report.chartOnly
                   ? " · Hybrid signals withheld · No daily selection · " +
                     report.chartOnly
-                  : " · No live signals or daily selection"),
+                  : " · No live signals or daily selection") +
+                prevStatus +
+                visibilityStatus,
             );
             return;
           }
@@ -236,7 +333,9 @@ function LiveControls({
                   " " +
                   pick.score +
                   "/100"
-                : (report.dailyIssue ?? "No daily selection")),
+                : (report.dailyIssue ?? "No daily selection")) +
+              prevStatus +
+              visibilityStatus,
           );
           return;
         }
@@ -247,11 +346,12 @@ function LiveControls({
             r.liveKeys.resolution +
             "m · " +
             r.liveKeys.feed +
-            (r.liveKeys.feed === "History" ? " · Use Latest candles" : ""),
+            (r.liveKeys.feed === "History" ? " · Use Latest candles" : "") +
+            visibilityStatus,
         );
         setPaused(r.liveKeys.scalp === null);
         const errors = await scanEnabled(
-          enabled,
+          visibleLayers({ enabled, hidden }),
           r.liveKeys,
           keys.current,
           send,
@@ -277,57 +377,29 @@ function LiveControls({
     watch,
     hybrid,
     showHistory,
+    previousSession,
+    hidden,
     id,
+    pending,
+    verified,
     state.settings.trading.stop,
   ]);
-  const changeEnabled = async (next: Layer[]) => {
-    if (hybrid) {
-      if (!next.length && verified.current)
-        await send({ ...verified.current, clear: true });
-      setPaused(false);
-      setFeed("Checking");
-      select({ enabled: next, hidden: [] });
-      return;
-    }
-    setChanging(true);
-    const remaining = [...hidden];
-    try {
-      if (enabled.includes("bigbar") && !next.includes("bigbar")) {
-        const r = await send({
-          type: "toggleDrawings",
-          group: "bigbar",
-          visible: false,
-        });
-        if (!mounted.current) return;
-        if (r.ok && !remaining.includes("bigbar")) remaining.push("bigbar");
-      }
-      if (enabled.includes("structure") && !next.includes("structure")) {
-        const r = await send({
-          type: "toggleDrawings",
-          group: "structure",
-          visible: false,
-        });
-        if (!mounted.current) return;
-        if (r.ok && !remaining.includes("structure"))
-          remaining.push("structure");
-      }
-      for (const group of next) {
-        if (!enabled.includes(group)) delete keys.current[group];
-        if (!remaining.includes(group)) continue;
-        const r = await send({ type: "toggleDrawings", group, visible: true });
-        if (!mounted.current) return;
-        if (r.ok) remaining.splice(remaining.indexOf(group), 1);
-      }
-      if (!enabled.length) setFeed("Checking");
-      setFailed([]);
-      select({
-        enabled: next.filter((g) => !remaining.includes(g)),
-        hidden: remaining,
-      });
-    } finally {
-      setChanging(false);
-    }
+  const applySelection = (next: Selection) => {
+    selectionChange(selection, next, hybrid, pending);
+    const before = visibleLayers(selection);
+    for (const group of visibleLayers(next))
+      if (!before.includes(group)) delete keys.current[group];
+    setPaused(false);
+    setFailed([]);
+    setFeed("Checking");
+    controls.selection = next;
+    select(next);
   };
+  const changeEnabled = (next: Layer[], showAll = false) =>
+    applySelection({
+      enabled: next,
+      hidden: showAll ? [] : hidden.filter((group) => next.includes(group)),
+    });
   return (
     <>
       <Button
@@ -366,12 +438,27 @@ function LiveControls({
       <Button
         size="small"
         variant="primary"
-        disabled={changing || loading || enabled.length === allLayers.length}
+        disabled={
+          changing ||
+          loading ||
+          (enabled.length === allLayers.length && !hidden.length)
+        }
         title="Follow all chart strategies and market structure on this tab"
-        onClick={() => void changeEnabled(allLayers)}
+        onClick={() => changeEnabled(allLayers, true)}
       >
         Live All
       </Button>
+      {hybrid && !!enabled.length && (
+        <Button
+          size="small"
+          aria-pressed={previousSession}
+          disabled={loading || changing}
+          title="Show historical strategy references on the nearest earlier fully verified trading session"
+          onClick={() => setPreviousSession((value) => !value)}
+        >
+          Previous day · {previousSession ? "ON" : "OFF"}
+        </Button>
+      )}
       {hybrid && !!enabled.length && (
         <Button
           size="small"
@@ -396,7 +483,10 @@ function LiveControls({
           Watch candles
         </Button>
       )}
-      {(enabled.length > 0 || watch) && (
+      {(enabled.length > 0 ||
+        watch ||
+        pending.size > 0 ||
+        !!verified.current) && (
         <>
           <Button
             size="small"
@@ -411,7 +501,11 @@ function LiveControls({
           </Button>
           <span role="status" style={{ padding: "0 5px", fontSize: 11 }}>
             {enabled.length > 0 &&
-              enabled.length + "/" + allLayers.length + " on · "}
+              enabled.length +
+                "/" +
+                allLayers.length +
+                " on · " +
+                (hidden.length ? hidden.length + " hidden · " : "")}
             {feed}
             {bar && <Candle bar={bar} />}
           </span>
@@ -419,13 +513,15 @@ function LiveControls({
       )}
       {strategies.map(([group, label, , hint]) => {
         const on = enabled.includes(group),
-          visible = !hidden.includes(group);
+          visible = on && !hidden.includes(group);
         const status = on
           ? group === "scalp" && paused
             ? " · 1m/5m"
-            : failed.includes(group)
-              ? " · Retry"
-              : " · ON"
+            : !visible
+              ? " · ON · Hidden"
+              : failed.includes(group)
+                ? " · Retry"
+                : " · ON"
           : "";
         return (
           <div key={group} style={{ display: "flex", alignItems: "center" }}>
@@ -449,33 +545,20 @@ function LiveControls({
               {group === "bigbar" && on && " + EMA 9/15"}
               {status}
             </Button>
-            {!hybrid && (
-              <Icon
-                disabled={changing || loading || drawing}
-                label={(visible ? "Hide " : "Show ") + label}
-                onClick={async () => {
-                  setChanging(true);
-                  try {
-                    const r = await send({
-                      type: "toggleDrawings",
-                      group,
-                      visible: !visible,
-                    });
-                    if (r.ok && mounted.current)
-                      select({
-                        enabled: enabled.filter((g) => g !== group),
-                        hidden: visible
-                          ? [...hidden, group]
-                          : hidden.filter((g) => g !== group),
-                      });
-                  } finally {
-                    setChanging(false);
-                  }
-                }}
-              >
-                {visible ? <Eye /> : <EyeOff />}
-              </Icon>
-            )}
+            <Icon
+              disabled={!on || changing || loading}
+              label={(visible ? "Hide " : "Show ") + label}
+              onClick={() =>
+                applySelection({
+                  enabled,
+                  hidden: visible
+                    ? [...hidden, group]
+                    : hidden.filter((g) => g !== group),
+                })
+              }
+            >
+              {visible ? <Eye /> : <EyeOff />}
+            </Icon>
           </div>
         );
       })}
@@ -543,9 +626,9 @@ export function Workspace({
   const panelVisible = prefs.analysisVisible && !full;
   const [url, setURL] = useState(active?.url ?? "");
   useEffect(() => {
-    for (const id of tabSelections.keys())
+    for (const id of tabControls.keys())
       if (!state.tabs.some((t) => t.id === id && t.url === chartUrl))
-        tabSelections.delete(id);
+        tabControls.delete(id);
   }, [state.tabs]);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragStart = useRef<{ x: number; width: number; latest: number } | null>(
