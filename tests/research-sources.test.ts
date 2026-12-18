@@ -5,7 +5,9 @@ import { normalizeAngelBars } from "../src/main/browser/angel-series";
 import {
   scalpLineEnd,
   withoutSettlement,
+  syncLayer,
 } from "../src/main/browser/five-minute-patterns";
+import { chartAccess } from "../src/main/browser/daily-levels";
 import type { Capture } from "../src/main/capture/capture";
 import type { IndexScanner } from "../src/main/indices/scanner";
 import { modules } from "../src/shared/research/engine";
@@ -98,11 +100,16 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   type Point = { time: number; price: number };
   const shapes = new Map<string, Point[]>();
   const labels = new Map<string, string>();
+  const styles = new Map<string, Record<string, unknown>>();
   let seq = 0;
-  const put = (points: Point[], options?: { text?: string }) => {
+  const put = (
+    points: Point[],
+    options?: { text?: string; overrides?: Record<string, unknown> },
+  ) => {
     const id = String(++seq);
     shapes.set(id, points);
     if (options?.text) labels.set(id, options.text);
+    if (options?.overrides) styles.set(id, options.overrides);
     return id;
   };
   const chart = {
@@ -111,11 +118,14 @@ function fixture(difference = 0, data = { candles, bars, time }) {
     resolution: () => "5",
     getVisibleRange: () => ({ from: start, to: time }),
     chartType: () => 1,
-    createShape: (point: Point, options?: { text?: string }) =>
-      put([point], options),
+    createShape: (
+      point: Point,
+      options?: { text?: string; overrides?: Record<string, unknown> },
+    ) => put([point], options),
     createMultipointShape: put,
     removeEntity: (id: string) => {
       labels.delete(id);
+      styles.delete(id);
       return shapes.delete(id);
     },
     getAllShapes: () => [...shapes.keys()].map((id) => ({ id })),
@@ -183,7 +193,7 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   const scanner = {
     researchHistory: async () => new Map(indices.map((i) => [i, candles])),
   } as unknown as IndexScanner;
-  return { capture, scanner, chart, shapes, labels };
+  return { capture, scanner, chart, shapes, labels, styles };
 }
 it("round-trips time and price on the owned layer and removes it without touching other drawings", async () => {
   const { capture, scanner, shapes } = fixture();
@@ -197,6 +207,41 @@ it("round-trips time and price on the owned layer and removes it without touchin
   expect([...shapes.keys()]).toEqual(ids);
   await research({ ...q, clear: true }, capture, scanner);
   expect([...shapes.keys()]).toEqual(["user"]);
+});
+it("reconciles exact duplicate requests within one refresh and replaces a moved owned reference with verified coordinates", async () => {
+  const { capture, shapes, styles } = fixture();
+  const user = [{ time: start, price: 130 }];
+  shapes.set("user", user);
+  const mark = {
+    shape: "trend_line",
+    text: "Support",
+    color: "#16805b",
+    points: [
+      { time: start, price: 99 },
+      { time: start + 300, price: 99 },
+    ],
+  };
+  const { wc } = await capture.verify();
+  const draw = () =>
+    wc.executeJavaScript(
+      `(${syncLayer.toString()})("research",${chartAccess.toString()},${JSON.stringify([mark, mark])},"1_99926000","5")`,
+    );
+  await draw();
+  expect(shapes.size).toBe(2);
+  const id = [...shapes.keys()].find((k) => k !== "user")!;
+  expect(shapes.get(id)).toEqual(mark.points);
+  expect(styles.get(id)?.linecolor).toBe(mark.color);
+  await draw();
+  expect([...shapes.keys()]).toEqual(["user", id]);
+  shapes.set(id, [
+    { time: start, price: 101 },
+    { time: start + 300, price: 101 },
+  ]);
+  await draw();
+  expect(shapes.size).toBe(2);
+  expect(shapes.has(id)).toBe(false);
+  expect([...shapes.values()]).toContainEqual(mark.points);
+  expect(shapes.get("user")).toEqual(user);
 });
 it("plots native structure on reconciled broker data without touching user marks or requiring INDmoney", async () => {
   const bars = Array.from({ length: 18 }, (_, i) => ({

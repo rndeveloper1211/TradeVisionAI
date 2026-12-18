@@ -73,6 +73,7 @@ function LiveControls({
   );
   const { enabled, hidden } = selection;
   const [hybrid, setHybrid] = useState(true);
+  const [showHistory, setShowHistory] = useState(false);
   const verified = useRef<ResearchRequest | undefined>(undefined);
   const [watch, setWatch] = useState(false);
   const [bar, setBar] = useState<CandleFeed["bars"][number]>();
@@ -138,6 +139,7 @@ function LiveControls({
             draw: true,
             paper: true,
             toolbar: true,
+            showHistory,
             indices: ["NIFTY 50"],
             settings: { ...researchDefaults, primary },
             layers: enabled,
@@ -268,7 +270,16 @@ function LiveControls({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [enabled, loading, send, watch, hybrid, id, state.settings.trading.stop]);
+  }, [
+    enabled,
+    loading,
+    send,
+    watch,
+    hybrid,
+    showHistory,
+    id,
+    state.settings.trading.stop,
+  ]);
   const changeEnabled = async (next: Layer[]) => {
     if (hybrid) {
       if (!next.length && verified.current)
@@ -361,6 +372,17 @@ function LiveControls({
       >
         Live All
       </Button>
+      {hybrid && !!enabled.length && (
+        <Button
+          size="small"
+          aria-pressed={showHistory}
+          disabled={loading || changing}
+          title="Active: latest 2 unresolved setup references and current zones. History: last 5 setup references and recent closed zones."
+          onClick={() => setShowHistory((value) => !value)}
+        >
+          {showHistory ? "Past setups · ON" : "Active setups"}
+        </Button>
+      )}
       {!enabled.length && !watch && (
         <Button
           size="small"

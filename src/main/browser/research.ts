@@ -15,26 +15,51 @@ import { evaluate, modules, type Run } from "../../shared/research/engine";
 import type { Request, Report } from "../../shared/research/request";
 import { marketStructure } from "../../shared/research/chart-structure";
 import { session } from "./indstocks";
+import {
+  compactMarks,
+  palette,
+  signalOutcome,
+  toolbarSignals,
+  toolbarZones,
+  zoneColor,
+} from "./chart-presentation";
 
-export function drawings(run: Run, req: Request, chartOnly = false) {
+export function drawings(
+  run: Run,
+  req: Request,
+  chartOnly = false,
+  view?: { from: number; to: number },
+) {
   const marks: Mark[] = [];
   const last = run.today.at(-1);
   if (!last) return marks;
-  const label = (text: string, time: number, price: number) =>
-    marks.push({ shape: "text", text, points: [{ time, price }] });
+  const label = (text: string, time: number, price: number, color?: string) =>
+    marks.push({ shape: "text", text, points: [{ time, price }], color });
   if (chartOnly)
-    label("Angel One chart-only · Hybrid unverified", last.time, last.high);
-  function line(text: string, from: number, to: number, price: number) {
+    label(
+      "Angel One chart-only · Hybrid unverified",
+      last.time,
+      last.high,
+      palette.warning,
+    );
+  function line(
+    text: string,
+    from: number,
+    to: number,
+    price: number,
+    color?: string,
+  ) {
     if (to > from)
       marks.push({
         shape: "trend_line",
         text,
+        color,
         points: [
           { time: from, price },
           { time: to, price },
         ],
       });
-    label(text, to, price);
+    label(text, to, price, color);
   }
   if (
     req.toolbar
@@ -59,10 +84,13 @@ export function drawings(run: Run, req: Request, chartOnly = false) {
       .map((b) => ({ time: b.time, price: b.vwap }));
     if (points.length > 1) marks.push({ shape: "path", text: "VWAP", points });
   }
-  const structure = run.zones.filter((z) =>
+  const zones = req.toolbar
+    ? toolbarZones(run.zones, last, !!req.showHistory)
+    : run.zones;
+  const structure = zones.filter((z) =>
     ["Support", "Resistance", "Supply zone", "Demand zone"].includes(z.name),
   );
-  const other = run.zones.filter((z) => !structure.includes(z));
+  const other = zones.filter((z) => !structure.includes(z));
   const levels = other.filter(
     (z) => z.high === z.low || z.name === "ORB" || z.name === "PDH / PDL",
   );
@@ -71,39 +99,36 @@ export function drawings(run: Run, req: Request, chartOnly = false) {
     ...levels.slice(-15),
     ...structure,
   ]) {
+    const color = zoneColor(z.name);
     if (z.name === "ORB" || z.name === "PDH / PDL") {
-      line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high);
-      line(z.name === "ORB" ? "ORB L" : "PDL", z.from, z.to, z.low);
+      line(z.name === "ORB" ? "ORB H" : "PDH", z.from, z.to, z.high, color);
+      line(z.name === "ORB" ? "ORB L" : "PDL", z.from, z.to, z.low, color);
       continue;
     }
     if (z.high === z.low) {
-      line(z.name, z.from, z.to, z.high);
+      line(z.name, z.from, z.to, z.high, color);
       continue;
     }
     if (z.to > z.from)
       marks.push({
         shape: "rectangle",
         text: z.name,
+        color,
         points: [
           { time: z.from, price: z.low },
           { time: z.to, price: z.high },
         ],
         direction: z.side === -1 ? "bearish" : "bullish",
       });
-    label(z.name + " " + (z.state ?? ""), z.to, z.high);
+    label(z.name + (z.state ? " · " + z.state : ""), z.to, z.high, color);
   }
   const step = req.settings.primary * 60;
-  for (const s of run.signals
-    .filter((v) => v.confirmed > dayOpen(last.time))
-    .slice(-5)) {
+  const signals = run.signals.filter((v) => v.confirmed > dayOpen(last.time));
+  for (const s of req.toolbar
+    ? toolbarSignals(signals, run.today, !!req.showHistory)
+    : signals.slice(-5)) {
     const t = s.confirmed - step;
-    const outcome = run.today.find(
-      (b) =>
-        b.time >= s.confirmed &&
-        (s.side === 1
-          ? b.low <= s.stop || b.high >= s.target
-          : b.high >= s.stop || b.low <= s.target),
-    );
+    const outcome = signalOutcome(s, run.today);
     const invalid =
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
@@ -113,14 +138,26 @@ export function drawings(run: Run, req: Request, chartOnly = false) {
       shape: s.side === 1 ? "arrow_up" : "arrow_down",
       text: name + (s.side === 1 ? " Long" : " Short"),
       points: [{ time: t, price: s.entry }],
+      color: s.side === 1 ? palette.support : palette.resistance,
+      hideText: req.toolbar || undefined,
     });
-    line(name + " entry ref", t, end, s.entry);
-    line(chartOnly ? "Ref SL" : "SL", t, end, s.stop);
-    line(chartOnly ? "Ref target" : "Target", t, end, s.target);
-    if (s.t1 !== undefined) line(chartOnly ? "Ref T1" : "T1", t, end, s.t1);
-    if (invalid) label("Invalidated", end, s.stop);
+    // Arrow labels and entry text previously repeated the full strategy name.
+    // Keep the full reference on the arrow record; compact mode uses one label.
+    line(
+      (req.toolbar ? s.strategy + (s.side === 1 ? " L" : " S") : name) +
+        " entry ref",
+      t,
+      end,
+      s.entry,
+      palette.entry,
+    );
+    line(chartOnly ? "Ref SL" : "SL", t, end, s.stop, palette.stop);
+    line(chartOnly ? "Ref target" : "Target", t, end, s.target, palette.target);
+    if (s.t1 !== undefined)
+      line(chartOnly ? "Ref T1" : "T1", t, end, s.t1, palette.target);
+    if (invalid) label("Invalidated", end, s.stop, palette.stop);
   }
-  return marks;
+  return req.toolbar ? compactMarks(marks, run.bars, step, view) : marks;
 }
 // The chart owns the time/price transform. Keep these IDs separate from user drawings.
 async function overlay(
@@ -191,6 +228,7 @@ export async function plotStructure(capture: Capture, tab: string | undefined) {
           shape: z.high === z.low ? "trend_line" : "rectangle",
           direction: z.side === 1 ? "bullish" : "bearish",
           text: z.name,
+          color: zoneColor(z.name),
           points: [
             { time: z.from, price: z.low },
             { time: z.to, price: z.high },
@@ -199,12 +237,20 @@ export async function plotStructure(capture: Capture, tab: string | undefined) {
       result.push({
         shape: "text",
         text: z.name + (z.high !== z.low ? " · " + z.state : ""),
+        color: zoneColor(z.name),
         points: [{ time: z.to, price: z.high }],
       });
       return result;
     });
     if (Date.now() / 1000 - asOf > 25) throw Error("Chart snapshot expired");
-    await overlay(capture, tab, marks, series.symbol, minutes, "structure");
+    await overlay(
+      capture,
+      tab,
+      compactMarks(marks, series.bars, step, series.view),
+      series.symbol,
+      minutes,
+      "structure",
+    );
   } catch (error) {
     await overlay(capture, tab, [], undefined, undefined, "structure").catch(
       () => undefined,
@@ -442,7 +488,8 @@ async function compute(
     }
   if (angel) {
     const r = reports.find((r) => r.index === angel.index);
-    const marks = r?.run && req.draw ? drawings(r.run, req, !!r.chartOnly) : [];
+    const marks =
+      r?.run && req.draw ? drawings(r.run, req, !!r.chartOnly, angel.view) : [];
     try {
       await overlay(capture, tab, marks, angel.symbol, p.primary);
       if (r) {
