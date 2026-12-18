@@ -33,6 +33,31 @@ export const researchRequest = z
     stopPoints: z.number().positive().max(100000).optional(),
   })
   .strict();
+export const chartHistoryRequest = z
+  .object({
+    type: z.literal("chartHistory"),
+    tab: z.string().uuid().optional(),
+    layers: z.array(toolbarLayer).max(7),
+    hiddenLayers: z.array(toolbarLayer).max(7).optional(),
+    includeHistory: z.boolean(),
+    showAllSetups: z.boolean().optional(),
+    excludeOpen: z.number().int().positive().optional(),
+    stopPoints: z.number().positive().max(100000).optional(),
+    clear: z.boolean().optional(),
+  })
+  .strict();
+export type ChartHistoryRequest = z.infer<typeof chartHistoryRequest>;
+export type ChartHistoryReport = {
+  resolution: string;
+  sessions: number;
+  skipped: number;
+  objects: number;
+  setups: number;
+  first?: number;
+  last?: number;
+  compact?: boolean;
+  issue?: string;
+};
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
   historical?: boolean;

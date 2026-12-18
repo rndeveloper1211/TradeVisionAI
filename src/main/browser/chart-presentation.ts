@@ -91,7 +91,7 @@ export function toolbarSignals(
   signals: Signal[],
   bars: readonly Candle[],
   history: boolean,
-  perStrategy = false,
+  perStrategy: boolean | "all" = false,
 ) {
   const unique = new Set<string>();
   const selected: Signal[] = [];
@@ -100,12 +100,12 @@ export function toolbarSignals(
     const k = [s.confirmed, s.side, s.entry, s.stop, s.target, s.t1].join("/");
     if (
       unique.has(k) ||
-      (perStrategy && selected.some((v) => v.strategy === s.strategy))
+      (perStrategy === true && selected.some((v) => v.strategy === s.strategy))
     )
       continue;
     unique.add(k);
     selected.push(s);
-    if (selected.length === (history ? 5 : 2)) break;
+    if (perStrategy !== "all" && selected.length === (history ? 5 : 2)) break;
   }
   return selected.reverse();
 }
@@ -168,7 +168,7 @@ export function compactMarks(
       0.07,
   );
   const priority = (m: Mark) =>
-    /^(?:Angel One chart-only|Previous session)/.test(m.text)
+    /^(?:Angel One chart-only|Previous session|History )/.test(m.text)
       ? 0
       : /^(PD[HLC]|ORB [HL])$/.test(m.text)
         ? 1

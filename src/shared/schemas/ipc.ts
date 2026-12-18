@@ -1,7 +1,7 @@
 import { chainRequest, autoRequest, type ChainView, type Pair } from "../chain";
 import { premiumFeed, type PremiumBar } from "../premium";
 import { indexCommand, indexInstrumentsRequest, type IndexMasterRow, type Snapshot } from "../indices";
-import {researchRequest,type Report} from "../research/request";
+import {researchRequest,chartHistoryRequest,type ChartHistoryReport,type Report} from "../research/request";
 import { z } from "zod";
 import type { CaptureStatus } from "../types/capture";
 import type { WindowInsets } from "../utils/geometry";
@@ -26,6 +26,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
   indexInstrumentsRequest,
   researchRequest,
+  chartHistoryRequest,
   premiumFeed,
   chainRequest,
   autoRequest,
@@ -215,6 +216,7 @@ export type Result =
   | {
       ok: true;
       research?:Report[];
+      chartHistory?: ChartHistoryReport;
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;
@@ -226,6 +228,9 @@ export type Result =
         candle?: CandleFeed["bars"][number];
         symbol?: string;
         resolution?: string;
+        historyRange?: string;
+        historyClose?: string;
+        latestVisible?: boolean;
         feed: string;
         bigbar: string;
         sweep: string;

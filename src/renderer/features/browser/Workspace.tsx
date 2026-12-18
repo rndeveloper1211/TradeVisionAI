@@ -39,7 +39,11 @@ import { Analysis } from "../analysis/Analysis";
 import { Research } from "../analysis/Research";
 import { defaults as researchDefaults } from "../../../shared/research/config";
 import { modules } from "../../../shared/research/engine";
-import type { Request as ResearchRequest } from "../../../shared/research/request";
+import type {
+  ChartHistoryRequest,
+  Request as ResearchRequest,
+} from "../../../shared/research/request";
+import { dayOpen } from "../../../shared/chart-strategies";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -68,6 +72,7 @@ type TabControls = {
   previousSession: boolean;
   pending: Map<string, VisibilityJob>;
   verified: { current: ResearchRequest | undefined };
+  history: { active: boolean; key?: string; status: string; retryAt: number };
 };
 const tabControls = new Map<string, TabControls>();
 function LiveControls({
@@ -89,6 +94,7 @@ function LiveControls({
       previousSession: true,
       pending: new Map<string, VisibilityJob>(),
       verified: { current: undefined },
+      history: { active: false, status: "", retryAt: 0 },
     };
     tabControls.set(id, fresh);
     return fresh;
@@ -102,6 +108,7 @@ function LiveControls({
   );
   const pending = controls.pending;
   const verified = controls.verified;
+  const history = controls.history;
   const [watch, setWatch] = useState(false);
   const [bar, setBar] = useState<CandleFeed["bars"][number]>();
   const [feed, setFeed] = useState("Checking");
@@ -133,17 +140,46 @@ function LiveControls({
   useEffect(() => {
     if (loading) {
       keys.current = {};
+      history.key = undefined;
       setBar(undefined);
       setFeed("Waiting");
       return;
     }
-    if (!enabled.length && !watch && !verified.current && !pending.size) return;
+    if (
+      !enabled.length &&
+      !watch &&
+      !verified.current &&
+      !history.active &&
+      !pending.size
+    )
+      return;
     let cancelled = false;
+    async function clearHistory() {
+      if (!history.active) return true;
+      const result = await send({
+        type: "chartHistory",
+        tab: id,
+        layers: [],
+        includeHistory: false,
+        clear: true,
+      });
+      if (result.ok) {
+        history.active = false;
+        history.key = undefined;
+        history.status = "";
+        history.retryAt = 0;
+      }
+      return result.ok;
+    }
     async function refresh() {
       if (
         cancelled ||
         busy.current ||
-        (!enabled.length && !watch && !verified.current && !pending.size)
+        (!enabled.length &&
+          !watch &&
+          !verified.current &&
+          !history.active &&
+          !pending.size)
       )
         return;
       busy.current = true;
@@ -172,6 +208,11 @@ function LiveControls({
             return;
           }
         }
+        if (!enabled.length && history.active && !(await clearHistory())) {
+          setFeed("History cleanup pending");
+          return;
+        }
+        if (cancelled) return;
         if (!enabled.length && !watch) {
           setFeed(
             visibilityStatus
@@ -185,17 +226,110 @@ function LiveControls({
         if (!r.ok || !r.liveKeys) {
           if (hybrid && verified.current)
             await send({ ...verified.current, clear: true });
+          await clearHistory();
           setBar(undefined);
           setFeed(r.ok ? "Waiting" : r.error);
           return;
         }
+        const live = r.liveKeys;
+        const primary = Number(live.resolution);
+        const regularStrategies = primary === 1 || primary === 5;
+        async function viewport(
+          layers: Layer[],
+          includeHistory: boolean,
+          excludeOpen?: number,
+        ) {
+          if (!layers.some((g) => !hidden.includes(g))) {
+            return (await clearHistory()) ? "" : " · History cleanup pending";
+          }
+          const q: ChartHistoryRequest = {
+            type: "chartHistory",
+            tab: id,
+            layers,
+            hiddenLayers: hidden,
+            includeHistory,
+            showAllSetups: showHistory,
+            excludeOpen,
+            stopPoints: state.settings.trading.stop,
+          };
+          const key = JSON.stringify([
+            live.historyRange ?? live.structure,
+            // Completed historical sessions do not require a new broker
+            // request on every current candle. Structure on current higher
+            // frames refreshes at each newly closed candle.
+            excludeOpen === undefined ? live.historyClose : null,
+            q,
+          ]);
+          const now = Date.now();
+          if (history.key === key && now < history.retryAt)
+            return history.status;
+          history.active = true;
+          history.key = key;
+          history.retryAt = now + 15000;
+          const result = await send(q);
+          if (cancelled) {
+            await clearHistory();
+            return "";
+          }
+          if (!result.ok || !result.chartHistory) {
+            history.status =
+              " · History: " + (result.ok ? "Waiting" : result.error);
+            return history.status;
+          }
+          const report = result.chartHistory;
+          const format = (date: number) =>
+            new Intl.DateTimeFormat("en-IN", {
+              timeZone: "Asia/Kolkata",
+              day: "2-digit",
+              month: "short",
+            }).format(new Date(date * 1000));
+          history.status =
+            " · History (Angel One refs): " +
+            report.sessions +
+            " sessions · " +
+            report.setups +
+            " setups" +
+            (report.first !== undefined && report.last !== undefined
+              ? " · " + format(report.first) + "–" + format(report.last)
+              : "") +
+            (report.skipped
+              ? " · " + report.skipped + " incomplete/unverified"
+              : "") +
+            (report.compact ? " · Compact: zoom in for every setup" : "") +
+            (report.issue ? " · " + report.issue : "");
+          history.retryAt = now + (report.issue ? 15000 : 120000);
+          return history.status;
+        }
         if (hybrid && enabled.length) {
-          const primary = Number(r.liveKeys.resolution);
           setBar(undefined);
-          if (primary !== 1 && primary !== 5) {
-            if (verified.current)
-              await send({ ...verified.current, clear: true });
-            setFeed("Hybrid · Select 1m or 5m regular index candles");
+          if (
+            !regularStrategies ||
+            live.feed === "History" ||
+            live.latestVisible === false
+          ) {
+            if (verified.current) {
+              const result = await send({ ...verified.current, clear: true });
+              if (result.ok) verified.current = undefined;
+              else {
+                setFeed("Live drawing cleanup pending");
+                return;
+              }
+            }
+            if (cancelled) return;
+            const historyLayers = regularStrategies
+              ? previousSession
+                ? enabled
+                : []
+              : enabled.filter((g) => g === "structure");
+            const status = await viewport(historyLayers, previousSession);
+            if (cancelled) return;
+            setFeed(
+              (regularStrategies
+                ? "Historical viewport · No live signals or daily selection"
+                : primary + "m · S/R & Zones · Hybrid signals require 1m/5m") +
+                status +
+                visibilityStatus,
+            );
             return;
           }
           const request: ResearchRequest = {
@@ -207,7 +341,7 @@ function LiveControls({
             paper: true,
             toolbar: true,
             showHistory,
-            previousSession,
+            previousSession: false,
             hiddenLayers: hidden,
             indices: ["NIFTY 50"],
             settings: { ...researchDefaults, primary },
@@ -233,6 +367,14 @@ function LiveControls({
           }
           const report = result.ok ? result.research?.[0] : undefined;
           const last = report?.run?.bars.at(-1);
+          const historyStatus = await viewport(
+            previousSession ? enabled : [],
+            previousSession,
+            report?.run && last && !report.issue
+              ? dayOpen(last.time)
+              : undefined,
+          );
+          if (cancelled) return;
           if (!report || !last || report.issue) {
             setFeed(
               "Hybrid · " +
@@ -240,31 +382,17 @@ function LiveControls({
                   ? (report?.issue ?? "Waiting for verified candles")
                   : result.error) +
                 " · Signals withheld" +
+                historyStatus +
                 visibilityStatus,
             );
             return;
           }
-          const prev = report.previousSession;
-          const prevDate =
-            prev?.open === undefined
-              ? ""
-              : new Intl.DateTimeFormat("en-IN", {
-                  timeZone: "Asia/Kolkata",
-                  day: "2-digit",
-                  month: "short",
-                }).format(new Date(prev.open * 1000));
-          const prevStatus = prev
-            ? " · Previous " +
-              (prevDate || "session") +
-              " · " +
-              (prev.issue ?? (prev.objects ?? 0) + " objects")
-            : "";
           if (report.historyView) {
             setBar(undefined);
             setFeed(
               report.index +
                 " · Historical viewport · No live signals or daily selection" +
-                prevStatus +
+                historyStatus +
                 visibilityStatus,
             );
             return;
@@ -297,7 +425,7 @@ function LiveControls({
                   ? " · Hybrid signals withheld · No daily selection · " +
                     report.chartOnly
                   : " · No live signals or daily selection") +
-                prevStatus +
+                historyStatus +
                 visibilityStatus,
             );
             return;
@@ -334,11 +462,16 @@ function LiveControls({
                   pick.score +
                   "/100"
                 : (report.dailyIssue ?? "No daily selection")) +
-              prevStatus +
+              historyStatus +
               visibilityStatus,
           );
           return;
         }
+        const structureStatus = await viewport(
+          enabled.filter((g) => g === "structure"),
+          true,
+        );
+        if (cancelled) return;
         setBar(r.liveKeys.candle);
         setFeed(
           r.liveKeys.symbol +
@@ -346,12 +479,13 @@ function LiveControls({
             r.liveKeys.resolution +
             "m · " +
             r.liveKeys.feed +
-            (r.liveKeys.feed === "History" ? " · Use Latest candles" : "") +
+            (r.liveKeys.feed === "History" ? " · Historical chart" : "") +
+            structureStatus +
             visibilityStatus,
         );
         setPaused(r.liveKeys.scalp === null);
         const errors = await scanEnabled(
-          visibleLayers({ enabled, hidden }),
+          visibleLayers({ enabled, hidden }).filter((g) => g !== "structure"),
           r.liveKeys,
           keys.current,
           send,
@@ -382,6 +516,7 @@ function LiveControls({
     id,
     pending,
     verified,
+    history,
     state.settings.trading.stop,
   ]);
   const applySelection = (next: Selection) => {
@@ -412,6 +547,7 @@ function LiveControls({
             const r = await send({ type: "latestChart" });
             if (r.ok && mounted.current) {
               keys.current = {};
+              history.key = undefined;
               setBar(undefined);
               setFeed("Checking");
               if (!enabled.length) setWatch(true);
@@ -453,10 +589,10 @@ function LiveControls({
           size="small"
           aria-pressed={previousSession}
           disabled={loading || changing}
-          title="Show historical strategy references on the nearest earlier fully verified trading session"
+          title="Plot all verified loaded trading sessions in the visible chart range; scroll or zoom to review older history"
           onClick={() => setPreviousSession((value) => !value)}
         >
-          Previous day · {previousSession ? "ON" : "OFF"}
+          Visible history · {previousSession ? "ON" : "OFF"}
         </Button>
       )}
       {hybrid && !!enabled.length && (
@@ -464,7 +600,7 @@ function LiveControls({
           size="small"
           aria-pressed={showHistory}
           disabled={loading || changing}
-          title="Active: latest 2 unresolved setup references and current zones. History: last 5 setup references and recent closed zones."
+          title="Latest session: active vs past references. Visible older sessions: compact per strategy vs every confirmed setup (zoom in when crowded)."
           onClick={() => setShowHistory((value) => !value)}
         >
           {showHistory ? "Past setups · ON" : "Active setups"}
@@ -486,7 +622,8 @@ function LiveControls({
       {(enabled.length > 0 ||
         watch ||
         pending.size > 0 ||
-        !!verified.current) && (
+        !!verified.current ||
+        history.active) && (
         <>
           <Button
             size="small"

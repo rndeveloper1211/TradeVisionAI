@@ -25,6 +25,13 @@ export function marketStructure(
   if (!rows.length || rows.some((b, i) => b.time !== start + i * step))
     return [];
 
+  return verifiedStructure(rows);
+}
+
+// Only callers that have already reconciled complete, ordered candle sessions
+// may use this cross-session form (for higher regular minute timeframes).
+export function verifiedStructure(rows: Candle[]): Zone[] {
+  if (!rows.length) return [];
   const levels: Zone[] = [],
     zones: Zone[] = [];
   const swing = 3;

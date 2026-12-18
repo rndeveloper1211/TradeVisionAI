@@ -17,7 +17,11 @@ import { modules } from "../src/shared/research/engine";
 import { noVolume } from "../src/shared/research/model";
 import { defaults } from "../src/shared/research/config";
 import { indices } from "../src/shared/indices";
-import type { Request } from "../src/shared/research/request";
+import type {
+  Request,
+  ChartHistoryRequest,
+} from "../src/shared/research/request";
+import { plotViewportHistory } from "../src/main/browser/viewport-history";
 const start = Date.parse("2025-01-02T09:15:00+05:30") / 1000;
 const time = start + 3600 + 8;
 const candles = Array.from({ length: 60 }, (_, i) => ({
@@ -841,4 +845,91 @@ it("can hide one owned Hybrid group without affecting the other groups, native m
   expect([...visibility.values()].every(Boolean)).toBe(true);
   expect(await hide("orb", false, true)).toBe(1);
   expect([...visibility.values()]).toEqual([true, false, true, true]);
+});
+
+it("reads actual visible historical sessions far outside the live six-day range, pans and clears only its own history marks", async () => {
+  const dates = [0, 1, 4, 5, 6].map((d) => start + d * 86400);
+  const primary = dates.flatMap((open, i) =>
+    Array.from({ length: 75 }, (_, j) => ({
+      time: open + j * 300,
+      open: 100 + i * 10,
+      high: 102 + i * 10,
+      low: 98 + i * 10,
+      close: 100 + i * 10,
+    })),
+  );
+  const { capture, chart, shapes, labels } = fixture(0, {
+    bars: primary,
+    candles: primary,
+    time: start + 40 * 86400,
+  });
+  chart.getVisibleRange = () => ({ from: dates[1]!, to: dates[4]! + 22500 });
+  shapes.set("user", [{ time: start, price: 999 }]);
+  const q: ChartHistoryRequest = {
+    type: "chartHistory",
+    tab: "tab",
+    layers: ["orb", "levels", "bigbar", "structure"],
+    includeHistory: true,
+  };
+  const r = await plotViewportHistory(q, capture);
+  expect(r.sessions).toBe(4);
+  expect(r.issue).toBeUndefined();
+  expect(
+    [...labels.values()].filter((t) => t.startsWith("History ")),
+  ).toHaveLength(4);
+  expect([...shapes.values()]).toContainEqual([
+    { time: dates[4], price: 142 },
+    { time: dates[4]! + 74 * 300, price: 142 },
+  ]);
+  chart.getVisibleRange = () => ({ from: dates[1]!, to: dates[2]! + 22500 });
+  const p = await plotViewportHistory(q, capture);
+  expect(p.sessions).toBe(2);
+  expect(
+    [...shapes.entries()]
+      .filter(([id]) => id !== "user")
+      .flatMap(([, points]) => points)
+      .every((p) => p.time >= dates[1]! && p.time < dates[3]!),
+  ).toBe(true);
+  await plotViewportHistory({ ...q, clear: true }, capture);
+  expect([...shapes.keys()]).toEqual(["user"]);
+});
+
+it("hides and restores one historical strategy layer without touching user or sibling drawings", async () => {
+  const { capture, shapes, visibility } = fixture();
+  shapes.set("user", [{ time: start, price: 111 }]);
+  visibility.set("user", true);
+  const { wc } = await capture.verify();
+  const marks = [
+    {
+      shape: "trend_line",
+      text: "ORB H",
+      group: "orb",
+      points: [
+        { time: start, price: 105 },
+        { time: start + 300, price: 105 },
+      ],
+    },
+    {
+      shape: "rectangle",
+      text: "FVG",
+      group: "fvg",
+      points: [
+        { time: start, price: 99 },
+        { time: start + 300, price: 101 },
+      ],
+    },
+  ];
+  await wc.executeJavaScript(
+    `(${syncLayer.toString()})("history",${chartAccess.toString()},${JSON.stringify(marks)},"1_99926000","5")`,
+  );
+  const toggle = (group: string, visible: boolean, hybrid: boolean) =>
+    wc.executeJavaScript(
+      `(${setDrawingVisibility.toString()})(${chartAccess.toString()},${JSON.stringify(group)},${visible},${hybrid})`,
+    );
+  expect(await toggle("fvg", false, true)).toBe(1);
+  expect([...visibility.values()]).toEqual([true, true, false]);
+  expect(await toggle("fvg", true, true)).toBe(1);
+  expect([...visibility.values()]).toEqual([true, true, true]);
+  expect(await toggle("orb", false, false)).toBe(1);
+  expect([...visibility.values()]).toEqual([true, false, true]);
 });

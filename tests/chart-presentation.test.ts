@@ -331,3 +331,12 @@ it("independently excludes every hidden or disabled toolbar group without changi
     candidates(run, "NIFTY 50", { ...all, hiddenLayers: q.layers }),
   ).toEqual(candidates(run, "NIFTY 50", all));
 });
+
+it("allows every distinct visible history setup beyond the current five-reference cap", () => {
+  const signals = Array.from({ length: 10 }, (_, i) =>
+    signal(i % 2 ? "FVG" : "Big Bar", i + 1, 90 - i, 125 + i),
+  );
+  expect(toolbarSignals(signals, bars, true, "all")).toEqual(signals);
+  expect(toolbarSignals(signals, bars, true, true)).toHaveLength(2);
+  expect(toolbarSignals(signals, bars, true)).toHaveLength(5);
+});

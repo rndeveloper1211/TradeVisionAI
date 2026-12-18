@@ -3,6 +3,7 @@ import { isAngelChart, launchMode, startPage, watchRunner } from "./launch";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { research, plotStructure } from "./browser/research";
+import { plotViewportHistory } from "./browser/viewport-history";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
 import {
@@ -549,6 +550,15 @@ async function run() {
   async function handle(command: Command): Promise<Result> {
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "chartHistory": {
+        if (plotting) throw Error("Chart scan in progress.");
+        plotting = true;
+        try {
+          return { ok: true, chartHistory: await plotViewportHistory(command, capture) };
+        } finally {
+          plotting = false;
+        }
+      }
       case "research": {
         if (plotting) throw Error("Chart scan in progress.");
         plotting = true;
