@@ -173,6 +173,25 @@ function LiveControls({
             return;
           }
           setBar({ ...last, time: last.time + primary * 60 });
+          if (report.historical) {
+            const closedAt = new Intl.DateTimeFormat("en-IN", {
+              timeZone: "Asia/Kolkata",
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(new Date(report.asOf * 1000));
+            setFeed(
+              report.index +
+                " · Hybrid matched · Historical · " +
+                closedAt +
+                " IST · " +
+                report.overlay +
+                " · No live signals or daily selection",
+            );
+            return;
+          }
           const pick = report.pick;
           const confirmations =
             report.run?.signals.filter(

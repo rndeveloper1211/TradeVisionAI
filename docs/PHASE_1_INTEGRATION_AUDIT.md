@@ -58,3 +58,12 @@ Key new assertions: mixed timestamp units and duplicate conflicts; wrong/malform
 5. Perform chronological walk-forward / paper-only validation of all strategy variants with broker-matched timestamps, data quality and realistic costs; measure performance independently of this integration audit.
 
 Phase 1 ends here. No Phase 2 changes are included.
+
+## Follow-up: verified toolbar plots after the regular session closes
+
+A reported Angel One NIFTY 5m chart at 16:24 IST showed all seven toolbar layers enabled but no drawings, with the generic unreliable OHLC/duplicate/misaligned timestamp error.
+
+- The Angel adapter now normalizes seconds/milliseconds, collapses identical OHLC duplicates, excludes nonregular and unsettled rows, and reports the source and time of conflicting duplicates, off-grid regular bars or invalid OHLC. Comparison of the closed chart export with Angel broker history and INDmoney REST remains mandatory in Hybrid.
+- Previously the Hybrid toolbar required a fresh, open market session even when the market had closed. It now permits historical drawing for the most recent fully reconciled, complete closed chart session, with an explicit historical session-close timestamp. It cannot enrich candidates, select a daily paper trade or trigger live signals through that path. The live path still rejects stale or missing candles. The Research Lab's non-toolbar eligibility is unchanged.
+- Regression tests exercise a complete 75-bar 5m session over 375 closed 1m REST candles, mixed export units, duplicates, settlement rows, actual ORB/support/demand drawings, missing minutes and stale intraday snapshots. No existing assertions were weakened.
+- The reported live Windows chart and actual broker payloads remain unverified; mismatches still withhold drawings, and diagnostics distinguish the mismatched source. No token was persisted, no orders were placed, and the PR remains unmerged.

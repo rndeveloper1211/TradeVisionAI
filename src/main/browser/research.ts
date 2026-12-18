@@ -14,6 +14,7 @@ import { aggregate } from "../../shared/research/indicators";
 import { evaluate, modules, type Run } from "../../shared/research/engine";
 import type { Request, Report } from "../../shared/research/request";
 import { marketStructure } from "../../shared/research/chart-structure";
+import { session } from "./indstocks";
 
 export function drawings(run: Run, req: Request) {
   const marks: Mark[] = [];
@@ -219,6 +220,21 @@ export function fresh(bars: Candle[], time: number, step: number) {
     time < end + step
   );
 }
+function marketOpen(time: number) {
+  const s = session(time);
+  return !s.weekend && time >= s.open && time < s.end;
+}
+// Closed-market chart review is deliberately separate from live eligibility.
+function completeClosedSession(bars: Candle[], cutoff: number, step: number) {
+  const s = session(cutoff);
+  const rows = bars.filter((b) => b.time >= s.open);
+  return (
+    !s.weekend &&
+    cutoff === s.end &&
+    rows.length === (s.end - s.open) / step &&
+    rows.every((b, i) => b.time === s.open + i * step)
+  );
+}
 export async function research(
   req: Request,
   capture: Capture,
@@ -257,7 +273,11 @@ async function compute(
   const wanted =
     angel && req.follow ? [angel.index] : [...new Set(req.indices)];
   const clock = angel?.asOf ?? Math.floor(Date.now() / 1000);
-  const asOf = clock - 2;
+  const snapshotAt = clock - 2;
+  const historical = !!(req.toolbar && angel && !marketOpen(snapshotAt));
+  const lastChartBar = angel?.bars.at(-1);
+  const asOf =
+    historical && lastChartBar ? session(lastChartBar.time).end : snapshotAt;
   const remote =
     mode === "Angel One"
       ? undefined
@@ -271,9 +291,10 @@ async function compute(
     const report: Report = {
       index,
       asOf,
+      historical: historical || undefined,
       source: mode,
-      socket: stream?.socket,
-      liveBar: stream?.developing,
+      socket: historical ? undefined : stream?.socket,
+      liveBar: historical ? undefined : stream?.developing,
     };
     reports.push(report);
     try {
@@ -289,7 +310,7 @@ async function compute(
         report.legend = angel.legend;
         report.comparison = angel.comparison;
         report.symbol = angel.symbol;
-        report.developing = angel.developing;
+        report.developing = historical ? undefined : angel.developing;
         report.visible = bars.filter(
           (b) => b.time >= angel.view.from && b.time <= angel.view.to,
         ).length;
@@ -300,9 +321,13 @@ async function compute(
           angel.comparison.different ||
           angel.comparison.unmatched
         )
-          throw Error("Chart export and broker history not reconciled");
+          throw Error(
+            angel.comparison
+              ? `Chart export and broker history not reconciled (${angel.comparison.different} OHLC differences, ${angel.comparison.unmatched} missing timestamps)`
+              : "Chart export and broker history not reconciled (history unavailable)",
+          );
       }
-      if (!fresh(bars, asOf, step))
+      if (!historical && !fresh(bars, asOf, step))
         throw Error("Missing or stale session bars");
       if (mode === "Hybrid") {
         const other = aggregate(minutes ?? [], p.primary);
@@ -315,14 +340,23 @@ async function compute(
         )
           throw Error("Hybrid missing chart candle");
         if (!match.matched || match.different || match.unmatched)
-          throw Error("Hybrid timestamp or OHLC mismatch");
+          throw Error(
+            `Hybrid timestamp or OHLC mismatch (${match.different} OHLC differences, ${match.unmatched} missing INDmoney timestamps, max price difference ${match.maxDeviation.toFixed(4)})`,
+          );
       }
-      if (
+      if (historical) {
+        if (
+          asOf > snapshotAt ||
+          !completeClosedSession(bars, asOf, step) ||
+          (minutes && !completeClosedSession(minutes, asOf, 60))
+        )
+          throw Error("Historical session missing or incomplete");
+      } else if (
         !continuousSession(bars, asOf, step) ||
         (minutes && !continuousSession(minutes, asOf, 60))
       )
         throw Error("Stale or incomplete session candles");
-      if (Date.now() / 1000 - asOf > 25) throw Error("Snapshot expired");
+      if (Date.now() / 1000 - snapshotAt > 25) throw Error("Snapshot expired");
       report.run = evaluate(
         minutes ?? bars,
         asOf,
@@ -340,7 +374,7 @@ async function compute(
         },
       );
       chartSetups(report.run, req);
-      report.candidates = candidates(report.run, index, req);
+      report.candidates = historical ? [] : candidates(report.run, index, req);
       report.minutes = minutes ?? angel?.minutes;
     } catch (error) {
       delete report.run;
@@ -348,7 +382,12 @@ async function compute(
       report.issue = (error as Error).message;
     }
   }
-  if (req.paper && remote && scanner.canSelectPaper("research")) {
+  if (
+    !historical &&
+    req.paper &&
+    remote &&
+    scanner.canSelectPaper("research")
+  ) {
     await scanner.enrich(
       reports.flatMap((r) => r.candidates ?? []),
       "research",
@@ -357,6 +396,14 @@ async function compute(
       throw Error("Scanner connection or settings changed");
   }
   function current(r: Report, now: number) {
+    if (historical)
+      return (
+        !!r.run &&
+        now - snapshotAt <= 25 &&
+        !marketOpen(now - 2) &&
+        completeClosedSession(r.run.bars, asOf, step) &&
+        (!remote || (!!r.minutes && completeClosedSession(r.minutes, asOf, 60)))
+      );
     return (
       !!r.run &&
       now - r.asOf <= 25 &&
@@ -400,7 +447,7 @@ async function compute(
   }
   if (generation !== scanner.generation)
     throw Error("Scanner connection or settings changed");
-  if (req.paper) {
+  if (!historical && req.paper) {
     const now = Math.floor(Date.now() / 1000);
     scanner.selectPaper(
       reports.flatMap((r) => (current(r, now) ? (r.candidates ?? []) : [])),

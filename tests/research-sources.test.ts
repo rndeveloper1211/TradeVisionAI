@@ -1,6 +1,7 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { runInNewContext } from "node:vm";
 import { research, plotStructure } from "../src/main/browser/research";
+import { normalizeAngelBars } from "../src/main/browser/angel-series";
 import {
   scalpLineEnd,
   withoutSettlement,
@@ -21,6 +22,46 @@ const candles = Array.from({ length: 60 }, (_, i) => ({
   close: 100,
 }));
 const bars = candles.filter((_, i) => i % 5 === 0);
+it("normalizes mixed timestamp units and identical duplicates without admitting nonregular candles", () => {
+  const b = bars[0]!;
+  const end = start + 22500 + 60;
+  expect(
+    normalizeAngelBars(
+      [
+        { ...b, time: (start - 300) * 1000 },
+        ...bars,
+        { ...b, time: start * 1000 },
+        { ...b, time: start + 22500 },
+        { ...b, time: start + 22800 },
+      ],
+      start - 86400,
+      end,
+      300,
+      "Angel chart export",
+    ),
+  ).toEqual(bars);
+  expect(() =>
+    normalizeAngelBars(
+      [...bars, { ...b, high: 105 }],
+      start,
+      end,
+      300,
+      "Angel chart export",
+    ),
+  ).toThrow(/conflicting duplicate.*09:15 IST/);
+  expect(() =>
+    normalizeAngelBars(
+      [...bars, { ...b, time: start + 1 }],
+      start,
+      end,
+      300,
+      "Angel broker history",
+    ),
+  ).toThrow(/Angel broker history: off-grid/);
+  expect(normalizeAngelBars(bars, start, start + 302, 300, "test")).toEqual([
+    b,
+  ]);
+});
 it("excludes only flat 15:35 rows and keeps the final regular bar", () => {
   const row = {
     time: start + 380 * 60,
@@ -217,6 +258,94 @@ it("compares aggregated hybrid data on identical timestamps and keeps direct req
   expect(r?.run?.bars).toHaveLength(12);
   const direct = await research({ ...req, mode: "INDmoney" }, capture, scanner);
   expect(direct.filter((r) => r.run)).toHaveLength(6);
+});
+it("plots the verified full closed session in Hybrid toolbar without selecting or alert-enriching a paper trade", async () => {
+  const primary = Array.from({ length: 75 }, (_, i) => ({
+    time: start + i * 300,
+    open: i < 16 ? 100 : 105,
+    high: i < 16 ? 102 : 106,
+    low: i < 16 ? 98 : 103,
+    close: i < 16 ? 100 : 105,
+  }));
+  primary[5] = { ...primary[5]!, high: 106 };
+  primary[10] = { ...primary[10]!, low: 94 };
+  primary[14] = { ...primary[14]!, open: 101, low: 99 };
+  primary[15] = { ...primary[15]!, high: 110, low: 99, close: 109 };
+  primary[16] = { ...primary[16]!, open: 109, high: 110 };
+  const full = primary.flatMap((b) =>
+    Array.from({ length: 5 }, (_, i) => ({ ...b, time: b.time + i * 60 })),
+  );
+  const { capture, scanner, chart, shapes } = fixture(0, {
+    candles: full,
+    bars: primary,
+    time: start + 22500 + 54 * 60,
+  });
+  // TradeOne may export milliseconds, identical duplicate rows and settlement rows.
+  const exportData = chart.exportData;
+  chart.exportData = () => {
+    const x = exportData();
+    const data = x.data.map(([t, ...p]) => [t! * 1000, ...p]);
+    return {
+      ...x,
+      data: [...data, data[0]!, [(start + 22800) * 1000, 101, 99, 100, 100]],
+    };
+  };
+  scanner.canSelectPaper = vi.fn(() => true);
+  scanner.enrich = vi.fn();
+  scanner.selectPaper = vi.fn();
+  const q: Request = {
+    ...req,
+    mode: "Hybrid",
+    toolbar: true,
+    follow: true,
+    draw: true,
+    paper: true,
+    layers: ["orb", "structure"],
+  };
+  const [r] = await research(q, capture, scanner);
+  expect(r?.issue).toBeUndefined();
+  expect(r?.historical).toBe(true);
+  expect(r?.asOf).toBe(start + 22500);
+  expect(r?.run?.bars).toHaveLength(75);
+  expect(r?.hybrid?.matched).toBe(75);
+  expect(r?.run?.zones.map((z) => z.name)).toEqual(
+    expect.arrayContaining(["ORB", "Support", "Demand zone"]),
+  );
+  expect([...shapes.values()]).toContainEqual([
+    { time: primary[14]!.time, price: 99 },
+    { time: primary[74]!.time, price: 102 },
+  ]);
+  expect(r?.candidates).toEqual([]);
+  expect(shapes.size).toBeGreaterThan(0);
+  expect(scanner.canSelectPaper).not.toHaveBeenCalled();
+  expect(scanner.enrich).not.toHaveBeenCalled();
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+  scanner.researchHistory = async () => new Map([[indices[0], full.slice(1)]]);
+  const [missing] = await research(q, capture, scanner);
+  expect(missing?.issue).toBeDefined();
+  expect(missing?.run).toBeUndefined();
+  expect(shapes.size).toBe(0);
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+});
+it("does not use historical plotting to accept stale intraday data or incomplete closed sessions", async () => {
+  const q: Request = {
+    ...req,
+    mode: "Hybrid",
+    toolbar: true,
+    follow: true,
+    draw: true,
+    layers: ["orb"],
+  };
+  const running = fixture(0, { candles, bars, time: time + 600 });
+  const [stale] = await research(q, running.capture, running.scanner);
+  expect(stale?.historical).toBeUndefined();
+  expect(stale?.run).toBeUndefined();
+  expect(running.shapes.size).toBe(0);
+  const closed = fixture(0, { candles, bars, time: start + 22500 + 600 });
+  const [incomplete] = await research(q, closed.capture, closed.scanner);
+  expect(incomplete?.issue).toMatch(/Historical session missing or incomplete/);
+  expect(incomplete?.run).toBeUndefined();
+  expect(closed.shapes.size).toBe(0);
 });
 it("blocks a hybrid snapshot when one remote minute differs", async () => {
   const { capture, scanner } = fixture();

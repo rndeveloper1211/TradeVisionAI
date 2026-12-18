@@ -1,9 +1,15 @@
 import { z } from "zod";
 import { chartAccess } from "./daily-levels";
-import { chartWindow, withoutSettlement } from "./five-minute-patterns";
+import { chartWindow } from "./five-minute-patterns";
 import type { Capture } from "../capture/capture";
 import { indices } from "../../shared/indices";
-import { compareBars, validateBars } from "../../shared/chart-strategies";
+import {
+  compareBars,
+  dayOpen,
+  prices,
+  validateBars,
+  type Candle,
+} from "../../shared/chart-strategies";
 
 // Serialized into TradeOne. Only the active regular candlestick series is read.
 async function readSeries(
@@ -112,7 +118,7 @@ async function readSeries(
     access().symbol !== symbol
   )
     throw Error("Chart changed during read.");
-  return { symbol, description, view, bars, reference, minutes, to };
+  return { symbol, description, view, bars, reference, minutes, from, to };
 }
 const candle = z.object({
   time: z.number(),
@@ -137,8 +143,67 @@ const series = z.object({
   bars: z.array(candle).max(3000),
   reference: z.array(candle).max(3000).optional(),
   minutes: z.array(candle).max(375).optional(),
+  from: z.number().int(),
   to: z.number().int(),
 });
+
+// Angel export and its datafeed can return seconds or milliseconds, exact
+// duplicate rows and pre/post-market candles. Normalize only losslessly;
+// never round an off-grid regular candle or choose between conflicting OHLC.
+export function normalizeAngelBars(
+  rows: Candle[],
+  from: number,
+  clock: number,
+  step: number,
+  source: string,
+) {
+  const byTime = new Map<number, Candle>();
+  for (const row of rows) {
+    const time = row.time > 1e11 ? row.time / 1000 : row.time;
+    if (!Number.isSafeInteger(time) || time <= 0)
+      throw Error(`${source}: invalid candle timestamp`);
+    if (time < from || time + step > clock - 2) continue;
+    const start = dayOpen(time),
+      delta = time - start;
+    if (
+      delta < 0 ||
+      delta >= 22500 ||
+      [0, 6].includes(new Date(start * 1000).getUTCDay())
+    )
+      continue;
+    const stamp =
+      new Date((time + 19800) * 1000)
+        .toISOString()
+        .slice(0, 16)
+        .replace("T", " ") + " IST";
+    if (delta % step || delta + step > 22500)
+      throw Error(`${source}: off-grid candle at ${stamp}`);
+    if (
+      prices.some((key) => !Number.isFinite(row[key]) || row[key] <= 0) ||
+      row.high < Math.max(row.open, row.close) ||
+      row.low > Math.min(row.open, row.close)
+    )
+      throw Error(`${source}: invalid OHLC at ${stamp}`);
+    const existing = byTime.get(time);
+    if (existing) {
+      if (prices.some((key) => existing[key] !== row[key]))
+        throw Error(`${source}: conflicting duplicate candle at ${stamp}`);
+      if (existing.volume !== row.volume) delete existing.volume;
+      continue;
+    }
+    byTime.set(time, {
+      ...row,
+      time,
+      volume:
+        row.volume !== undefined &&
+        Number.isFinite(row.volume) &&
+        row.volume >= 0
+          ? row.volume
+          : undefined,
+    });
+  }
+  return validateBars([...byTime.values()], clock - 2, step);
+}
 export function identifyIndex(name: string) {
   const normalized = name.toUpperCase().replace(/[ -]/g, "");
   const aliases = [
@@ -184,16 +249,25 @@ export async function readVerifiedChart(
     throw Error("Chart changed or response expired.");
   const step = Number(data.view.resolution) * 60;
   if (!step || step > 22500) throw Error("Unsupported intraday resolution.");
-  const chartRows = withoutSettlement(data.bars);
-  // Use the same 2-second close settlement boundary as REST history.
-  const settled = data.to - 2;
-  const bars = validateBars(chartRows, data.to, step).filter(
-    (b) => b.time + step <= settled,
+  const chartRows = data.bars.map((b) => ({
+    ...b,
+    time: b.time > 1e11 ? b.time / 1000 : b.time,
+  }));
+  const bars = normalizeAngelBars(
+    chartRows,
+    data.from,
+    data.to,
+    step,
+    "Angel chart export",
   );
   const reference =
     data.reference &&
-    validateBars(withoutSettlement(data.reference), data.to, step).filter(
-      (b) => b.time + step <= settled,
+    normalizeAngelBars(
+      data.reference,
+      data.from,
+      data.to,
+      step,
+      "Angel broker history",
     );
   const volumes = new Map(reference?.map((b) => [b.time, b.volume]));
   for (const b of bars) if (b.volume !== volumes.get(b.time)) delete b.volume;
@@ -201,8 +275,12 @@ export async function readVerifiedChart(
   try {
     minutes =
       data.minutes &&
-      validateBars(withoutSettlement(data.minutes), data.to, 60).filter(
-        (b) => b.time + 60 <= settled,
+      normalizeAngelBars(
+        data.minutes,
+        data.from,
+        data.to,
+        60,
+        "Angel 1m history",
       );
   } catch {
     // Withhold SMC confirmation without discarding the verified primary series.
@@ -214,7 +292,17 @@ export async function readVerifiedChart(
     view: data.view,
     bars,
     minutes,
-    developing: chartRows.find((b) => b.time + step > data.to),
+    developing: chartRows.find(
+      (b) =>
+        b.time <= data.to &&
+        b.time + step > data.to &&
+        b.time >= dayOpen(data.to) &&
+        b.time + step <= dayOpen(data.to) + 22500 &&
+        (b.time - dayOpen(data.to)) % step === 0 &&
+        prices.every((key) => Number.isFinite(b[key]) && b[key] > 0) &&
+        b.high >= Math.max(b.open, b.close) &&
+        b.low <= Math.min(b.open, b.close),
+    ),
     asOf: data.to,
     comparison: reference ? compareBars(bars, reference) : undefined,
     legend: live.proof.ohlc,

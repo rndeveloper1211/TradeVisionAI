@@ -35,6 +35,7 @@ export const researchRequest = z
   .strict();
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
+  historical?: boolean;
   socket?: string;
   liveBar?: Candle;
   source?: Request["mode"];
