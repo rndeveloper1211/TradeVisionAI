@@ -31,7 +31,7 @@ const underlying: Record<Index, string> = {
   SENSEX: "SENSEX",
   BANKEX: "BANKEX",
 };
-const expiryResponse = z.object({
+export const expiryResponse = z.object({
   status: z.literal("success"),
   data: z.array(z.string().date()).max(500),
 });
@@ -210,7 +210,7 @@ const parsed = <T>(schema: z.ZodType<T>, data: unknown, error: string): T => {
   if (!result.success) throw new PremiumHistoryError(error);
   return result.data;
 };
-async function catalog(
+export async function catalog(
   get: Get,
   index: Index,
   expiry: string,
