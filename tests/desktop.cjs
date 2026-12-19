@@ -2,7 +2,13 @@
 const assert = require("node:assert/strict");
 const WebSocket = require("ws");
 const { spawn } = require("node:child_process");
-const { mkdtemp, mkdir, readFile, writeFile } = require("node:fs/promises");
+const {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  writeFile,
+} = require("node:fs/promises");
 const { createServer } = require("node:net");
 const { resolve, join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -1081,6 +1087,101 @@ async function brokerChecks(scratch) {
         assert.equal(result.ok, false, `native backtest blocks ${screen}`);
         assert.equal((await state()).region, null);
       }
+      // Exercise the actual toolbar route and native view lifecycle. Keep the
+      // genuine mock order panel open: report-only must still fail closed,
+      // but it must read the restored chart rather than a detached view.
+      await setOverlay("order");
+      await status("blocked");
+      const original = (await state()).window.viewport;
+      assert.ok(original);
+      const button = (label, root) =>
+        ui.eval(
+          `[...document.querySelectorAll(${JSON.stringify(root + " button")})].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click();true`,
+        );
+      const reportReady = async () =>
+        (await state()).window.viewport === null &&
+        (await ui.eval(`(() => {
+          const page = document.querySelector("[data-backtest-report]");
+          return !!page && !page.hidden && !page.inert &&
+            !document.querySelector(".browser").getClientRects().length &&
+            !document.querySelector(".browser .backtest-page");
+        })()`));
+      await button("Backtest", ".broker-row");
+      await waitFor(
+        reportReady,
+        "dedicated backtest page with native view detached",
+      );
+      await ui.eval(`(() => {
+        const work = document.querySelector(".work");
+        window.backtestRunningLayout = null;
+        const observer = new MutationObserver(() => {
+          if (work.dataset.backtestScreen !== "running") return;
+          const rect = document.querySelector("[data-viewport]").getBoundingClientRect();
+          window.backtestRunningLayout = {
+            width: rect.width, height: rect.height,
+            reportHidden: document.querySelector("[data-backtest-report]").hidden,
+            analysisHidden: !document.querySelector(".analysis"),
+            headerVisible: !!document.querySelector(".backtest-run-header")?.getClientRects().length,
+          };
+          observer.disconnect();
+        });
+        observer.observe(work, {attributes:true,attributeFilter:["data-backtest-screen"]});
+        return true;
+      })()`);
+      await button("Run report only", "[data-backtest-report]");
+      await waitFor(
+        async () =>
+          (await reportReady()) &&
+          (await ui.eval(
+            `document.querySelector("[data-backtest-report]").innerText.includes("FAILED · Saved report:")`,
+          )),
+        "failed attempt returns to the dedicated report page with TXT diagnostic",
+      );
+      const runningLayout = await ui.eval("window.backtestRunningLayout");
+      assert.ok(runningLayout, "chart workspace shown during history request");
+      assert.ok(
+        runningLayout.height > original.height,
+        "report and toolbar do not consume chart height during read",
+      );
+      assert.ok(
+        runningLayout.width >= original.width - 2,
+        "full chart width restored",
+      );
+      assert.equal(runningLayout.reportHidden, true);
+      assert.equal(runningLayout.analysisHidden, true);
+      assert.equal(runningLayout.headerVisible, true);
+      const reportRoot = join(profile, "backtest-reports");
+      const runs = await readdir(reportRoot);
+      assert.equal(runs.length, 1);
+      const diagnostic = await readFile(
+        join(reportRoot, runs[0], "report.txt"),
+        "utf8",
+      );
+      assert.match(diagnostic, /Status: FAILED/);
+      assert.match(diagnostic, /chart-safety.*failed.*chart-safety-order/);
+      assert.doesNotMatch(diagnostic, /STRATEGY SUMMARY/);
+      await button("Back to chart", "[data-backtest-report]");
+      await waitFor(async () => {
+        const view = (await state()).window.viewport;
+        return (
+          view &&
+          view.width === original.width &&
+          view.height === original.height
+        );
+      }, "normal chart layout restored after leaving report");
+      await button("Backtest", ".broker-row");
+      await waitFor(reportReady, "backtest report reopened");
+      assert.ok(
+        await ui.eval(
+          `document.querySelector("[data-backtest-report]").innerText.includes("FAILED · Saved report:")`,
+        ),
+        "previous report retained without rerunning or clearing markings",
+      );
+      await button("Back to chart", "[data-backtest-report]");
+      await waitFor(
+        async () => !!(await state()).window.viewport,
+        "chart reattached",
+      );
       await setOverlay("none");
       await call(request);
     } finally {

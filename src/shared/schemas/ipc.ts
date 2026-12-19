@@ -222,6 +222,7 @@ export type Result =
       chartBacktest?: import("../research/toolbar-backtest").BacktestReport;
       backtestFiles?: import("../research/toolbar-backtest").BacktestFiles;
       backtestFileIssue?: string;
+      layoutAck?: { revision: number; viewport: Rect | null; active: string | null };
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;

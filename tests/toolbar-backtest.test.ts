@@ -470,6 +470,7 @@ it("renders all quick backtest periods alongside custom dates without launching 
       stopPoints: 8,
       send,
       onClose: vi.fn(),
+      runOnChart: send,
     }),
   );
   for (const label of [
@@ -486,5 +487,8 @@ it("renders all quick backtest periods alongside custom dates without launching 
   expect(markup).toContain("Run Backtest");
   expect(markup).toContain("Run report only");
   expect(markup).toContain("Open reports folder");
+  expect(markup).toContain("Back to chart");
+  expect(markup).toContain('class="backtest-page"');
+  expect(markup).not.toContain("toolbar-backtest");
   expect(send).not.toHaveBeenCalled();
 });

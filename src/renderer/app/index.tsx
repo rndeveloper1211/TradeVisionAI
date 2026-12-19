@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { Provider, useDispatch, useSelector } from "react-redux";
 import {
@@ -55,6 +61,12 @@ function App() {
   const [intent, setIntent] = useState<ChainIntent>();
   const [overlay, setOverlay] = useState<Overlay>();
   const [algoState, setAlgoState] = useState("");
+  const [backtestBusy, setBacktestBusy] = useState(false);
+  const backtestLock = useRef(false);
+  const lockBacktest = useCallback((busy: boolean) => {
+    backtestLock.current = busy;
+    setBacktestBusy(busy);
+  }, []);
   const [page, setPage] = useState<Page>("Trading Browser"),
     [clock, setClock] = useState(Date.now()),
     [connection, setConnection] = useState("");
@@ -111,6 +123,7 @@ function App() {
     };
   }, [dispatch]);
   const go = (next: Page) => {
+    if (backtestLock.current) return;
     setPage(next);
     setConnection("");
   };
@@ -120,6 +133,7 @@ function App() {
   useEffect(() => {
     const toggleNavigation = (event: KeyboardEvent) => {
       if (
+        backtestBusy ||
         navCollapsed === undefined ||
         fullscreen ||
         event.defaultPrevented ||
@@ -146,7 +160,7 @@ function App() {
     };
     window.addEventListener("keydown", toggleNavigation);
     return () => window.removeEventListener("keydown", toggleNavigation);
-  }, [navCollapsed, fullscreen, send]);
+  }, [navCollapsed, fullscreen, send, backtestBusy]);
   if (!state)
     return (
       <div className="loading-app" role="status">
@@ -197,6 +211,7 @@ function App() {
               <button
                 key={title}
                 onClick={() => go(title)}
+                disabled={backtestBusy}
                 data-algo={
                   title === "Paper Trading" && algoState
                     ? algoState === "Confirm entry"
@@ -221,6 +236,7 @@ function App() {
             <Button
               variant="ghost"
               className="nav-toggle"
+              disabled={backtestBusy}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               onClick={() =>
@@ -282,6 +298,7 @@ function App() {
             send={send}
             settings={() => go("Chart Scanner")}
             premium={() => go("Backtesting")}
+            onBacktestBusy={lockBacktest}
           />
         ) : page === "Option Chain" ? (
           <OptionChain

@@ -1,14 +1,35 @@
-.toolbar-backtest {
-  flex: 0 0 auto;
-  max-height: min(42vh, 440px);
+.backtest-screen {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--tv-border);
-  background: var(--tv-card);
-  font-size: 12px;
+  background: var(--tv-background);
+}
+.backtest-screen[hidden] {
+  display: none;
+}
+.backtest-page {
+  padding: 20px 24px 24px;
+  min-width: 0;
+  font-size: 13px;
   line-height: 1.45;
 }
-.toolbar-backtest header,
+.backtest-page .backtest-settings,
+.backtest-page .backtest-scroll {
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.backtest-page details {
+  margin-top: 14px;
+}
+.backtest-page .page-head h1 {
+  margin-bottom: 4px;
+}
+
+.backtest-page header,
 .backtest-controls {
   display: flex;
   align-items: center;
@@ -16,61 +37,81 @@
   flex-wrap: wrap;
   margin-bottom: 5px;
 }
-.toolbar-backtest header {
+.backtest-page header {
   justify-content: space-between;
 }
-.toolbar-backtest fieldset {
+.backtest-page fieldset {
   border: 0;
   padding: 0;
   margin: 0;
 }
-.toolbar-backtest label {
+.backtest-page label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-.toolbar-backtest input[type="date"],
-.toolbar-backtest select {
+.backtest-page input[type="date"],
+.backtest-page select {
   color: var(--tv-text);
   background: var(--tv-card);
   border: 1px solid var(--tv-border);
   border-radius: 4px;
   padding: 4px;
 }
-.toolbar-backtest p {
+.backtest-page p {
   color: var(--tv-muted);
   margin: 5px 0;
 }
-.toolbar-backtest .backtest-warning {
+.backtest-page .backtest-warning {
   color: var(--tv-warning);
 }
 .backtest-scroll {
   overflow-x: auto;
 }
-.toolbar-backtest table {
+.backtest-page table {
   width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.toolbar-backtest th,
-.toolbar-backtest td {
+.backtest-page th,
+.backtest-page td {
   text-align: right;
-  padding: 4px 8px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--tv-border);
 }
-.toolbar-backtest th:first-child,
-.toolbar-backtest td:first-child {
+.backtest-page th:first-child,
+.backtest-page td:first-child {
   text-align: left;
 }
-.toolbar-backtest .backtest-target {
+.backtest-page .backtest-target {
   color: var(--tv-accent);
 }
-.toolbar-backtest .backtest-stop {
+.backtest-page .backtest-stop {
   color: #bb3446;
 }
-.toolbar-backtest summary {
+.backtest-page summary {
   cursor: pointer;
   padding: 4px 0;
+  font-weight: 600;
+}
+
+.work[data-backtest-screen="report"] > :not(.backtest-screen) {
+  display: none;
+}
+.work[data-backtest-screen="running"] > .workspace-tools,
+.work[data-backtest-screen="running"] > .telemetry,
+.work[data-backtest-screen="running"] .browser > :not(.viewport) {
+  display: none;
+}
+.backtest-run-header {
+  display: flex;
+  align-items: center;
+  flex: 0 0 34px;
+  padding: 0 12px;
+  border: 1px solid var(--tv-border);
+  border-radius: 6px;
+  color: var(--tv-primary);
+  background: var(--tv-card);
   font-weight: 600;
 }
