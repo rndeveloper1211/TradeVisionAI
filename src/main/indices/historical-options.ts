@@ -17,6 +17,8 @@ import {
 } from "../../shared/research/option-backtest";
 import {
   historyBars,
+  locallyLimited,
+  session,
   historyResponse,
   marketRequest,
 } from "../browser/indstocks";
@@ -165,10 +167,262 @@ export function expiredExpiryWindows(
   }
 }
 
+export function failureReason(status: number, body: unknown) {
+  const { error_type, message, debug_info } =
+    z
+      .object({
+        error_type: z.string().optional(),
+        message: z.string().optional(),
+        debug_info: z.string().optional(),
+      })
+      .safeParse(body).data ?? {};
+  // Never forward arbitrary upstream text (including reflected credentials).
+  const hint = [message, debug_info].join(" ");
+  if (status === 429) return "Rate limit reached. Retry after cooldown.";
+  if (/token (?:has |is )?expired|expired (?:access )?token/i.test(hint))
+    return "Expired token. Reconnect with a fresh token.";
+  if (/revoked/i.test(hint)) return "Revoked credential. Reconnect.";
+  if (/invalid (?:access )?token|token (?:is )?invalid/i.test(hint))
+    return "Invalid token. Check the raw access token.";
+  if (error_type === "TokenException")
+    return "TokenException. Invalid, expired or revoked token. Reconnect.";
+  if (
+    error_type === "UserException" ||
+    /permission denied|not onboarded|not activated|insufficient permissions/i.test(
+      hint,
+    )
+  )
+    return "Account access restricted. Check segment activation with INDmoney.";
+  if (error_type === "InputException" || status === 400 || status === 422)
+    return /invalid scrip codes/i.test(hint)
+      ? "Invalid scrip codes. Check segment and instrument ID."
+      : "Request rejected. Check parameters, dates and identifiers.";
+  if (status === 404 || status === 405 || error_type === "NotFoundException")
+    return "Endpoint or resource unavailable. Check path and instrument support.";
+  if (status === 401 || status === 403)
+    return "Rejection reason unknown. Test profile and endpoint separately.";
+  return "Provider error. Retry or contact INDstocks with endpoint and status.";
+}
+type Health = import("../../shared/schemas/ipc").PremiumDiagnostics;
+type Get = (path: string, query: Record<string, string>) => Promise<unknown>;
+const parsed = <T>(schema: z.ZodType<T>, data: unknown, error: string): T => {
+  const result = schema.safeParse(data);
+  if (!result.success) throw new PremiumHistoryError(error);
+  return result.data;
+};
+async function catalog(
+  get: Get,
+  index: Index,
+  expiry: string,
+  isExpired: boolean,
+) {
+  const common = { underlying: underlying[index], segment: "DERIVATIVE" };
+  let rows: z.infer<typeof contractSchema>[];
+  if (isExpired) {
+    rows = parsed(
+      expiredResponse,
+      await get("instruments/expired/contracts", {
+        ...common,
+        expiry,
+        instrument_type: "OPTIDX",
+      }),
+      "Invalid expired contract catalog.",
+    ).data;
+  } else {
+    rows = [];
+    let count: number | undefined;
+    for (let page = 1; page <= 40; page++) {
+      const data = parsed(
+        liveResponse,
+        await get("instruments/search", {
+          ...common,
+          expiry,
+          instrument_type: "OPTIDX",
+          page: String(page),
+          page_size: "100",
+        }),
+        "Invalid current contract catalog.",
+      ).data;
+      if (
+        data.page !== page ||
+        data.page_size !== 100 ||
+        (count !== undefined && count !== data.count)
+      )
+        throw new PremiumHistoryError(
+          "Current option catalog changed while paging.",
+        );
+      count = data.count;
+      rows.push(...data.instruments);
+      if (rows.length === count) break;
+      if (!data.instruments.length || rows.length > count)
+        throw new PremiumHistoryError("Incomplete current option catalog.");
+    }
+    if (rows.length !== count)
+      throw new PremiumHistoryError("Incomplete current option catalog.");
+  }
+  return validateOptionContracts(rows, index, expiry, isExpired);
+}
 /** Run-scoped, GET-only provider. No token cache, order APIs or filesystem. */
 export class HistoricalOptionService {
   private calls = 0;
-  constructor(private request: typeof fetch = fetch) {}
+  private status = "";
+  constructor(
+    private request: typeof fetch = fetch,
+    private progress: (message: string) => void = () => {},
+    private invalidate: () => void = () => {},
+  ) {}
+  async profile(token: string, valid: () => boolean, health: Health) {
+    health.verified = false;
+    const data = await this.json(token, "/user/profile", {}, valid);
+    const result = z
+      .object({
+        status: z.literal("success"),
+        data: z.object({
+          user_id: z.string().min(1),
+          is_nse_fno_onboarded: z.boolean().optional(),
+          is_bse_fno_onboarded: z.boolean().optional(),
+        }),
+      })
+      .safeParse(data);
+    if (!result.success)
+      throw new PremiumHistoryError(this.status + " Invalid profile response.");
+    health.verified = true;
+    const flags = result.data.data;
+    const summary =
+      this.status +
+      " Verified. NSE F&O " +
+      (flags.is_nse_fno_onboarded ?? "unknown") +
+      ", BSE F&O " +
+      (flags.is_bse_fno_onboarded ?? "unknown");
+    health.checks.profile = summary;
+    return summary;
+  }
+  async diagnose(
+    token: string,
+    valid: () => boolean,
+    health: Health,
+    now: number,
+    resolveId: () => Promise<string>,
+  ) {
+    const get: Get = (path, query) => this.json(token, path, query, valid);
+    const check = async <T>(
+      key: keyof Health["checks"],
+      fn: () => Promise<[T, string]>,
+    ) => {
+      if (!valid()) throw new HistoricalSessionChanged();
+      this.status = "";
+      try {
+        const [value, detail] = await fn();
+        health.checks[key] = this.status + " " + detail;
+        return value;
+      } catch (e) {
+        health.checks[key] =
+          e instanceof PremiumHistoryError
+            ? (e.message.startsWith("/") ? "" : this.status + " ") + e.message
+            : "Instrument lookup or connection failed.";
+        return undefined;
+      }
+    };
+    await check("profile", async () => {
+      const summary = await this.profile(token, valid, health);
+      return [true, summary.slice(this.status.length + 1)];
+    });
+    const today = sessionDate(now);
+    let open = dayOpen(now);
+    while (open + 22500 > now - 2 || session(open).weekend) open -= 86400;
+    const read = async (key: string, start: number, expired = false) => {
+      const raw = await get(
+        expired ? "historical/expired/1minute" : "historical/1minute",
+        {
+          [expired ? "trading-symbols" : "scrip-codes"]: key,
+          ...(expired ? { segment: "NFO" } : {}),
+          start_time: String(start * 1000),
+          end_time: String((start + 22500) * 1000),
+        },
+      );
+      const parsed = historyResponse.safeParse(raw);
+      const bars = parsed.success
+        ? historyBars(parsed.data.data[key], start + 22500)?.filter(
+            (b) => b.time >= start,
+          )
+        : undefined;
+      if (!bars?.length)
+        throw new PremiumHistoryError(
+          "No valid 1m candles for " + key + " on " + sessionDate(start),
+        );
+      return bars;
+    };
+    const spot = await check<number>("index", async () => {
+      const key = "NIDX_" + (await resolveId());
+      const bars = await read(key, open);
+      return [
+        bars.at(-1)!.close,
+        key + " " + sessionDate(open) + " · " + bars.length + " bars",
+      ];
+    });
+    const common = { underlying: "NIFTY", segment: "DERIVATIVE" };
+    for (const expired of [false, true]) {
+      const expiry = await check<string>(
+        expired ? "expiredExpiry" : "currentExpiry",
+        async () => {
+          const window = expiredExpiryWindows(today, today, today)[0]!;
+          const raw = await get(
+            expired ? "instruments/expired/expiries" : "instruments/expiries",
+            expired ? { ...common, ...window } : common,
+          );
+          const list = expiryResponse.safeParse(raw);
+          const date = list.success
+            ? list.data.data
+                .sort()
+                .filter((d) =>
+                  expired ? d < today && d >= window.expiry_from : d >= today,
+                )
+                .at(expired ? -1 : 0)
+            : undefined;
+          if (!date) throw new PremiumHistoryError("No valid matching expiry.");
+          return [date, date];
+        },
+      );
+      if (!expiry) continue;
+      const leg = await check<HistoricalContract>(
+        expired ? "expiredContracts" : "currentContracts",
+        async () => {
+          const rows = await catalog(get, "NIFTY 50", expiry, expired);
+          const calls = rows
+            .filter((c) => c.side === "CE")
+            .sort((a, b) => a.strike - b.strike);
+          if (!calls.length)
+            throw new PremiumHistoryError("No calls in catalog.");
+          const contract = spot
+            ? calls.reduce((a, b) =>
+                Math.abs(a.strike - spot) < Math.abs(b.strike - spot) ? a : b,
+              )
+            : calls[Math.floor(calls.length / 2)]!;
+          return [
+            contract,
+            rows.length +
+              " contracts · " +
+              contract.symbol +
+              " · lot " +
+              contract.lotSize,
+          ];
+        },
+      );
+      if (!leg) continue;
+      await check(expired ? "expiredCandles" : "currentCandles", async () => {
+        const key = expired ? leg.symbol : "NFO_" + leg.securityId;
+        const start = expired
+          ? dayOpen(Date.parse(expiry) / 1000 + 36000)
+          : open;
+        const bars = await read(key, start, expired);
+        return [
+          true,
+          key + " " + sessionDate(start) + " · " + bars.length + " bars",
+        ];
+      });
+    }
+  }
+
   private async json(
     token: string,
     path: string,
@@ -183,31 +437,57 @@ export class HistoricalOptionService {
       throw new PremiumHistoryError(
         "Premium history request budget reached; choose a shorter range.",
       );
-    const url = new URL("https://api.indstocks.com/market/" + path);
+    const url = new URL(
+      "https://api.indstocks.com" +
+        (path.startsWith("/") ? path : "/market/" + path),
+    );
+    this.progress(
+      (path.includes("historical")
+        ? "Loading candles"
+        : path.includes("profile")
+          ? "Checking account"
+          : "Discovering contracts") +
+        " · " +
+        this.calls +
+        " · " +
+        url.pathname,
+    );
     url.search = new URLSearchParams(query).toString();
     let r: Response;
     try {
       r = await marketRequest(this.request, url, token);
     } catch {
       throw new PremiumHistoryError(
-        "INDstocks historical option request timed out or disconnected.",
+        url.pathname + " timed out or disconnected. No HTTP response.",
       );
     }
     if (!valid())
       throw new HistoricalSessionChanged(
         "INDstocks session changed; retry the backtest.",
       );
-    if (!r.ok)
+    if (locallyLimited(r))
       throw new PremiumHistoryError(
-        r.status === 429
-          ? "INDstocks rate limit reached. Retry later."
-          : r.status === 401 || r.status === 403
-            ? "INDstocks token or historical option permissions rejected."
-            : "INDstocks historical option data unavailable (HTTP " +
-              r.status +
-              ").",
+        url.pathname + " local rate limit. Wait before retrying.",
       );
+    this.status = url.pathname + " HTTP " + r.status;
     const data: unknown = await r.json().catch(() => undefined);
+    const envelope = z
+      .object({
+        success: z.boolean().optional(),
+        status: z.string().optional(),
+        error_type: z.string().optional(),
+      })
+      .safeParse(data).data;
+    if (!r.ok || envelope?.success === false || envelope?.status === "error") {
+      const reason = failureReason(r.status, data);
+      if (
+        envelope?.error_type === "TokenException" ||
+        reason.includes("token") ||
+        reason.startsWith("Revoked")
+      )
+        this.invalidate();
+      throw new PremiumHistoryError(this.status + " · " + reason);
+    }
     if (!valid())
       throw new HistoricalSessionChanged(
         "INDstocks session changed; retry the backtest.",
@@ -275,15 +555,6 @@ export class HistoricalOptionService {
     }
     const common = { underlying: underlying[index], segment: "DERIVATIVE" };
     const segment = prefix(index) === "NIDX" ? "NFO" : "BFO";
-    const parsed = <T>(
-      schema: z.ZodType<T>,
-      data: unknown,
-      error: string,
-    ): T => {
-      const result = schema.safeParse(data);
-      if (!result.success) throw new PremiumHistoryError(error);
-      return result.data;
-    };
     const get = (path: string, query: Record<string, string>) =>
       this.json(token, path, query, valid);
     const catalogs = new Map<string, HistoricalContract[]>();
@@ -335,54 +606,7 @@ export class HistoricalOptionService {
         }
         let contracts = catalogs.get(expiry);
         if (!contracts) {
-          let rows: z.infer<typeof contractSchema>[];
-          if (isExpired) {
-            rows = parsed(
-              expiredResponse,
-              await get("instruments/expired/contracts", {
-                ...common,
-                expiry,
-                instrument_type: "OPTIDX",
-              }),
-              "Invalid expired contract catalog.",
-            ).data;
-          } else {
-            rows = [];
-            let count: number | undefined;
-            for (let page = 1; page <= 40; page++) {
-              const data = parsed(
-                liveResponse,
-                await get("instruments/search", {
-                  ...common,
-                  expiry,
-                  instrument_type: "OPTIDX",
-                  page: String(page),
-                  page_size: "100",
-                }),
-                "Invalid current contract catalog.",
-              ).data;
-              if (
-                data.page !== page ||
-                data.page_size !== 100 ||
-                (count !== undefined && count !== data.count)
-              )
-                throw new PremiumHistoryError(
-                  "Current option catalog changed while paging.",
-                );
-              count = data.count;
-              rows.push(...data.instruments);
-              if (rows.length === count) break;
-              if (!data.instruments.length || rows.length > count)
-                throw new PremiumHistoryError(
-                  "Incomplete current option catalog.",
-                );
-            }
-            if (rows.length !== count)
-              throw new PremiumHistoryError(
-                "Incomplete current option catalog.",
-              );
-          }
-          contracts = validateOptionContracts(rows, index, expiry, isExpired);
+          contracts = await catalog(get, index, expiry, isExpired);
           catalogs.set(expiry, contracts);
         }
         const groups = new Map<
@@ -429,6 +653,14 @@ export class HistoricalOptionService {
           );
           for (const key of batch) {
             const group = groups.get(key)!;
+            if (!Object.hasOwn(response.data, key)) {
+              for (const { i } of group.rows)
+                trades[i] = {
+                  ...trades[i]!,
+                  reason: "Provider omitted premium series for " + key,
+                };
+              continue;
+            }
             const candles: Bar[] = (
               historyBars(response.data[key], end) ?? []
             ).filter((b) => b.time >= open && b.time < end);

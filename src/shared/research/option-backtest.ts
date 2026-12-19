@@ -31,6 +31,8 @@ export type PremiumTrade = Settlement & {
   stop?: number;
   target?: number;
   entryTime?: number;
+  entryCandle?: Candle;
+  outcomeCandle?: Candle;
   quantity?: number;
   riskInr?: number;
   netInr?: number;
@@ -150,6 +152,8 @@ export function replayPremiumTrade(
     outcome: result.outcome,
     barTime: result.barTime,
     entryTime: signal.confirmed,
+    entryCandle: first,
+    outcomeCandle: relevant.find((bar) => bar.time === result.barTime),
     entry: rupees(entry),
     stop: rupees(stop),
     target: rupees(target),

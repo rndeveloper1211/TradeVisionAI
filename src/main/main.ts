@@ -554,13 +554,17 @@ async function run() {
   });
   let plotting = false;
   async function handle(command: Command): Promise<Result> {
+    if (command.type === "premiumDiagnostics")
+      return { ok: true, diagnostics: await indexScanner.diagnostics(command.test) };
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
       case "chartBacktest": {
         if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
+        const option = command.mode === "option-premium" && !command.clear;
+        if (option) await indexScanner.verifyPremiumSession();
+        if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
         plotting = true;
         const started = Date.now();
-        const option = command.mode === "option-premium" && !command.clear;
         const effective = command.mode && !command.clear
           ? { ...command, risk: command.risk ?? settings.backtestRisk, draw: option ? false : command.draw }
           : command;

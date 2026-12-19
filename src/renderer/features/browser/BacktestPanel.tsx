@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { Send } from "../../services/desktop";
 import type { ChartBacktestRequest } from "../../../shared/research/request";
@@ -70,6 +70,67 @@ export function BacktestPanel({
   const [riskMessage, setRiskMessage] = useState("");
   const [savingRisk, setSavingRisk] = useState(false);
   const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const [health, setHealth] =
+    useState<import("../../../shared/schemas/ipc").PremiumDiagnostics>();
+  const [connecting, setConnecting] = useState(false);
+  const blocked =
+    mode === "option-premium" &&
+    (!health?.verified || health.testing || connecting);
+  useEffect(() => {
+    if (mode !== "option-premium") return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const result = await send({ type: "premiumDiagnostics", test: false });
+        if (active) setHealth(result.ok ? result.diagnostics : undefined);
+      } catch {
+        if (active) setHealth(undefined);
+      }
+    };
+    void poll();
+    const timer = setInterval(
+      () => void poll(),
+      busy || connecting ? 500 : 3000,
+    );
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [mode, send, busy, connecting]);
+  async function connect(action: "connect" | "disconnect" | "test") {
+    setConnecting(true);
+    setError("");
+    try {
+      if (action !== "test") {
+        const token = input.current?.value.trim() ?? "";
+        if (input.current) input.current.value = "";
+        if (action === "connect" && (!token || /\s/.test(token))) {
+          setError("Enter the raw access token without a Bearer prefix.");
+          return;
+        }
+        const result = await send(
+          action === "connect"
+            ? { type: "indexConnect", token }
+            : { type: "indexAction", action: "disconnect" },
+        );
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+      }
+      const response = await send({
+        type: "premiumDiagnostics",
+        test: action !== "disconnect",
+      });
+      if (response.ok) setHealth(response.diagnostics);
+      else setError(response.error);
+    } catch {
+      setError("Could not check INDmoney. Retry the connection.");
+    } finally {
+      setConnecting(false);
+    }
+  }
   const running = useRef(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<BacktestReport>();
@@ -90,7 +151,7 @@ export function BacktestPanel({
   );
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
   async function run(range = { from, to }, clear = false, plot = draw) {
-    if (running.current || savingRisk) return;
+    if (running.current || savingRisk || (!clear && blocked)) return;
     running.current = true;
     setBusy(true);
     setError("");
@@ -215,6 +276,84 @@ export function BacktestPanel({
           </Button>
         </div>
       </header>
+      {mode === "option-premium" && (
+        <section aria-label="INDmoney connection">
+          <div className="backtest-controls">
+            <strong>
+              INDmoney ·{" "}
+              {health?.verified
+                ? "Connected"
+                : health?.connected
+                  ? "Unverified"
+                  : "Disconnected"}
+            </strong>
+            <input
+              type="password"
+              ref={input}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="INDmoney API token"
+              placeholder="Access token"
+              disabled={busy || connecting}
+            />
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || connecting}
+              onClick={() => void connect("connect")}
+            >
+              Connect
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || !health?.connected}
+              onClick={() => void connect("disconnect")}
+            >
+              Disconnect
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || connecting || !health?.connected}
+              onClick={() => void connect("test")}
+            >
+              Test Historical API
+            </Button>
+          </div>
+          <div role="status">{health?.progress}</div>
+          {health?.connected && (
+            <details open>
+              <summary>NIFTY API checks · shared Index Scanner session</summary>
+              <div>
+                {health.checks.profile ??
+                  "Test the API to verify authentication."}
+              </div>
+              <div>Index · {health.checks.index ?? "Unchecked"}</div>
+              <div>
+                Current options ·{" "}
+                {[
+                  health.checks.currentExpiry,
+                  health.checks.currentContracts,
+                  health.checks.currentCandles,
+                ]
+                  .map((v) => v ?? "Unchecked")
+                  .join(" | ")}
+              </div>
+              <div>
+                Expired options ·{" "}
+                {[
+                  health.checks.expiredExpiry,
+                  health.checks.expiredContracts,
+                  health.checks.expiredCandles,
+                ]
+                  .map((v) => v ?? "Unchecked")
+                  .join(" | ")}
+              </div>
+            </details>
+          )}
+        </section>
+      )}
       <form
         className="backtest-settings"
         onSubmit={(event) => {
@@ -246,7 +385,7 @@ export function BacktestPanel({
             <select
               aria-label="Backtest period"
               value={preset}
-              disabled={busy || savingRisk || !layers.length}
+              disabled={blocked || busy || savingRisk || !layers.length}
               onChange={(e) =>
                 choosePreset(e.target.value as BacktestPreset | "custom" | "")
               }
@@ -297,13 +436,13 @@ export function BacktestPanel({
             type="submit"
             variant="primary"
             size="small"
-            disabled={busy || savingRisk || !layers.length}
+            disabled={blocked || busy || savingRisk || !layers.length}
           >
             {busy ? "Working…" : "Run Backtest"}
           </Button>
           <Button
             size="small"
-            disabled={busy || savingRisk || !layers.length}
+            disabled={blocked || busy || savingRisk || !layers.length}
             onClick={() => {
               setDraw(false);
               void run(undefined, false, false);
@@ -706,7 +845,14 @@ export function BacktestPanel({
                       "Exit candle IST",
                       "Exit",
                       premium ? "Premium points" : "Index points",
-                      ...(premium ? ["Net INR", "Data note"] : []),
+                      ...(premium
+                        ? [
+                            "Net INR",
+                            "Data note",
+                            "1m entry OHLC",
+                            "1m outcome OHLC",
+                          ]
+                        : []),
                     ].map((h) => (
                       <th key={h}>{h}</th>
                     ))}
@@ -777,6 +923,15 @@ export function BacktestPanel({
                           <>
                             <td>{fmt(t.netInr)}</td>
                             <td>{t.reason ?? "—"}</td>
+                            {[t.entryCandle, t.outcomeCandle].map((bar, i) => (
+                              <td key={i}>
+                                {bar
+                                  ? [bar.open, bar.high, bar.low, bar.close]
+                                      .map(fmt)
+                                      .join(" / ")
+                                  : "—"}
+                              </td>
+                            ))}
                           </>
                         )}
                       </tr>

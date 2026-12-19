@@ -83,6 +83,13 @@ export function historyBars(raw: unknown, asOf: number, step = 60) {
 }
 
 // Share the data quota across the browser watch and index scanner.
+const localLimits = new WeakSet<Response>();
+export const locallyLimited = (response: Response) => localLimits.has(response);
+function localRateLimit() {
+  const response = new Response(null, { status: 429 });
+  localLimits.add(response);
+  return response;
+}
 let nextSlot = 0;
 let blockedUntil = 0;
 export async function marketRequest(
@@ -92,13 +99,11 @@ export async function marketRequest(
 ) {
   const now = performance.now();
   const slot = Math.max(now, nextSlot);
-  if (now < blockedUntil || slot - now > 2000)
-    return new Response(null, { status: 429 });
+  if (now < blockedUntil || slot - now > 2000) return localRateLimit();
   nextSlot = slot + 260;
   if (slot > now)
     await new Promise((resolve) => setTimeout(resolve, slot - now));
-  if (performance.now() < blockedUntil)
-    return new Response(null, { status: 429 });
+  if (performance.now() < blockedUntil) return localRateLimit();
   const response = await request(url, {
     headers: { Authorization: token },
     redirect: "error",

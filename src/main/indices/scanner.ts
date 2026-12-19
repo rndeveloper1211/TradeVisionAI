@@ -238,17 +238,82 @@ export class IndexScanner {
     return this.revision;
   }
   private options = new OptionService();
+  private health = this.emptyHealth();
+  private emptyHealth(): import("../../shared/schemas/ipc").PremiumDiagnostics {
+    return {
+      connected: false,
+      verified: false,
+      testing: false,
+      progress: "",
+      checks: {},
+    };
+  }
+  async diagnostics(test: boolean) {
+    const health = this.health,
+      token = this.token;
+    const valid = () => health === this.health;
+    if (test && token && !health.testing) {
+      health.testing = true;
+      health.checks = {};
+      try {
+        await new HistoricalOptionService(
+          fetch,
+          (message) => (health.progress = message),
+          () => (health.verified = false),
+        ).diagnose(token, valid, health, seconds(), () =>
+          this.options.indexHistoryId(token, "NIFTY 50", seconds()),
+        );
+      } finally {
+        health.testing = false;
+        health.progress = "";
+      }
+    }
+    return this.health;
+  }
+  async verifyPremiumSession() {
+    const health = this.health;
+    if (!health.verified || health.testing || !this.token)
+      throw Error("Connect INDmoney and test the historical API first.");
+    try {
+      await new HistoricalOptionService().profile(
+        this.token,
+        () => health === this.health,
+        health,
+      );
+      if (this.health !== health) throw Error("Session changed. Test again.");
+    } catch (e) {
+      health.checks.profile =
+        e instanceof Error ? e.message : "Profile verification failed.";
+      throw e;
+    }
+  }
   async historicalPremiumBacktest(
     spot: BacktestReport,
     risk: BacktestRisk,
     layers: TradeLayer[],
     now = seconds(),
   ) {
-    const token = this.token, generation = this.revision;
-    return new HistoricalOptionService().run(
-      token, identifyIndex(spot.instrument), spot, risk, layers, now,
-      () => generation === this.revision && token === this.token,
-    );
+    const token = this.token,
+      generation = this.revision;
+    const health = this.health;
+    if (!health.verified) throw Error("Verify INDmoney before replay.");
+    return new HistoricalOptionService(
+      fetch,
+      (message) => (health.progress = message),
+      () => (health.verified = false),
+    )
+      .run(
+        token,
+        identifyIndex(spot.instrument),
+        spot,
+        risk,
+        layers,
+        now,
+        () => generation === this.revision && token === this.token,
+      )
+      .finally(() => {
+        health.progress = "";
+      });
   }
   async instrumentList(now = seconds()) {
     const token = this.token,
@@ -405,6 +470,7 @@ export class IndexScanner {
   dispose() {
     this.options = new OptionService();
     this.token = "";
+    this.health = this.emptyHealth();
     this.socket.close();
     this.researchWatch.clear();
     this.revision++;
@@ -448,6 +514,7 @@ export class IndexScanner {
     } else if (cmd.type === "indexConnect") {
       this.dispose();
       this.token = cmd.token;
+      this.health.connected = true;
       this.feed = new HistoryFeed();
       this.bars.clear();
       this.rows.clear();
