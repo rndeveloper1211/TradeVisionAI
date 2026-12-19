@@ -27,6 +27,25 @@ export function pastedToken(value: string) {
   return raw;
 }
 
+// Diagnostic hint only, after a broker rejection. Never authenticate from JWT claims.
+function rejectedTokenHint(token: string) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !token.startsWith("eyJ")) return "";
+  try {
+    const payload: unknown = JSON.parse(
+      Buffer.from(parts[1]!, "base64url").toString("utf8"),
+    );
+    const claim = z
+      .object({ exp: z.number().int().positive() })
+      .safeParse(payload);
+    if (claim.success && claim.data.exp <= Math.floor(Date.now() / 1000))
+      return " The token's unverified expiry timestamp has passed. Generate a new dashboard token.";
+  } catch {
+    // Do not include parser errors or token fragments in reports.
+  }
+  return "";
+}
+
 function audit(label: string, endpoint: string, query: string) {
   return {
     label,
@@ -105,6 +124,10 @@ export class Broker {
         envelope?.status === "error"
       ) {
         row.reason = failureReason(row.http, raw);
+        if (path === "profile" && envelope?.error_type === "TokenException")
+          row.reason +=
+            rejectedTokenHint(this.token) ||
+            " Use the latest dashboard access token without a Bearer prefix.";
         if (
           row.http === 429 ||
           envelope?.error_type === "TokenException" ||

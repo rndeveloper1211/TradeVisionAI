@@ -121,6 +121,33 @@ it("undoes wrapped JWT paste formatting without merging arbitrary credentials", 
   expect(pastedToken("eyJabc.def.ghi eyJabc.def.ghi")).toContain(" ");
   expect(pastedToken("two values")).toContain(" ");
 });
+it("adds an expiry hint only to rejected profiles without exposing claims", async () => {
+  const request = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ error_type: "TokenException" }, { status: 401 }),
+    );
+  try {
+    for (const exp of [1, 4102444800]) {
+      const encoded = Buffer.from(
+        JSON.stringify({ exp, private: "confidential" }),
+      ).toString("base64url");
+      const broker = new Broker(["eyJfixture", encoded, "fixture"].join("."));
+      await broker.authenticate();
+      expect(broker.verified).toBe(false);
+      expect(broker.rows[0]?.http).toBe(401);
+      expect(broker.rows[0]?.reason.includes("timestamp has passed")).toBe(
+        exp === 1,
+      );
+      expect(JSON.stringify(broker.rows)).not.toContain(encoded);
+      expect(JSON.stringify(broker.rows)).not.toContain("confidential");
+      broker.clear();
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    request.mockRestore();
+  }
+});
 it("offline discovery cannot make a network call", async () => {
   const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error());
   try {
