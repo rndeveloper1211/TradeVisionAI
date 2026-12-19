@@ -5,7 +5,9 @@ import type {
   Request,
 } from "../../shared/research/request";
 import {
+  backtestBatches,
   backtestRange,
+  dateOpen,
   outcomeText,
   sessionDate,
   settleSetup,
@@ -27,7 +29,8 @@ import {
 } from "./viewport-history";
 import { palette, signalLayer } from "./chart-presentation";
 import { overlay } from "./research";
-import type { Mark } from "./five-minute-patterns";
+import { chartWindow, type Mark } from "./five-minute-patterns";
+import { chartAccess } from "./daily-levels";
 
 type Series = Awaited<ReturnType<typeof readVerifiedChart>>;
 const SESSION = 22500;
@@ -171,6 +174,48 @@ export function backtestPlan(
   return { marks, report };
 }
 
+type ChartAnchor = Awaited<ReturnType<Capture["verify"]>>;
+type Identity = { symbol: string; resolution: string; description: string };
+
+async function activeIdentity(
+  capture: Capture,
+  anchor: ChartAnchor,
+): Promise<Identity> {
+  const samePage = (v: ChartAnchor) =>
+    v.source === "angel-one" &&
+    v.current.tab.id === anchor.current.tab.id &&
+    v.wc === anchor.wc &&
+    v.url === anchor.url;
+  const active = await capture.verify();
+  if (!samePage(active))
+    throw Error("Chart changed during backtest. Retry on a single chart.");
+  const raw = await active.wc.executeJavaScript(
+    "((access,read)=>{const view=read(access);const {chart}=access();return {symbol:view.symbol,resolution:view.resolution,description:chart.symbolExt()?.description??''}})(" +
+      chartAccess.toString() +
+      "," +
+      chartWindow.toString() +
+      ")",
+  );
+  const after = await capture.verify();
+  // Capture versions also change on a layout/region reset. Require a stable
+  // identity probe, but do not equate a harmless reset between batches with
+  // a different instrument. Every candle read has its own version guard.
+  if (!samePage(after) || active.version !== after.version)
+    throw Error("Chart changed during backtest. Retry on a single chart.");
+  if (
+    typeof raw?.symbol !== "string" ||
+    !raw.symbol ||
+    !["1", "5"].includes(raw.resolution) ||
+    typeof raw.description !== "string"
+  )
+    throw Error("Select a regular 1m or 5m chart.");
+  return {
+    symbol: raw.symbol,
+    resolution: raw.resolution,
+    description: raw.description,
+  };
+}
+
 export async function runChartBacktest(
   req: ChartBacktestRequest,
   capture: Capture,
@@ -182,26 +227,98 @@ export async function runChartBacktest(
   try {
     await overlay(capture, req.tab, [], undefined, undefined, "backtest");
     if (req.clear) return;
-    const range = backtestRange(req.from, req.to);
-    if (range.from >= Date.now() / 1000)
+    const now = Date.now() / 1000;
+    const batches = backtestBatches(req.from, req.to, now);
+    if (dateOpen(req.from) >= now)
       throw Error("The requested session has not started.");
-    const series = await readVerifiedChart(capture, null, false, true, range);
-    if (series.tab !== req.tab) throw Error("Chart tab changed.");
-    const { report, marks } = backtestPlan(req, series);
-    if (marks.length) {
+    if (!req.layers.length) throw Error("Select at least one entry strategy.");
+    const identity = await activeIdentity(capture, chart);
+    const ensureSame = async () => {
+      const current = await activeIdentity(capture, chart);
+      if (
+        current.symbol !== identity.symbol ||
+        current.resolution !== identity.resolution
+      )
+        throw Error(
+          "Instrument or timeframe changed during backtest. No mixed-chart report was produced.",
+        );
+    };
+    const report: BacktestReport = {
+      symbol: identity.symbol,
+      instrument: identity.description || identity.symbol,
+      resolution: identity.resolution,
+      from: req.from,
+      to: req.to,
+      coverage: [],
+      trades: [],
+      stats: [],
+      markers: 0,
+    };
+    let lastPlan: { report: BacktestReport; marks: Mark[] } | undefined;
+    let lastSeries: Series | undefined;
+    // Sequential navigation; every batch retains the reader's six-day warm-up,
+    // candle caps and independent reconciliation. Count only selected dates.
+    for (const [i, batch] of batches.entries()) {
+      const last = i === batches.length - 1;
+      const range = backtestRange(batch.from, batch.to, now);
+      await ensureSame();
+      let series: Series;
       try {
-        if (Date.now() / 1000 - series.asOf > 35)
+        series = await readVerifiedChart(capture, null, false, true, range);
+      } catch (error) {
+        if (batches.length === 1) throw error;
+        // A chart/identity change aborts rather than merging unrelated histories.
+        await ensureSame();
+        for (let open = range.from; open < range.to; open += DAY) {
+          report.coverage.push({
+            date: sessionDate(open),
+            status:
+              open + SESSION > now - 2
+                ? "unfinished"
+                : [0, 6].includes(new Date(open * 1000).getUTCDay())
+                  ? "weekend"
+                  : "read-error",
+          });
+        }
+        continue;
+      }
+      if (
+        series.tab !== req.tab ||
+        series.symbol !== identity.symbol ||
+        series.view.resolution !== identity.resolution
+      )
+        throw Error(
+          "Chart changed during backtest. No mixed-chart report was produced.",
+        );
+      await ensureSame();
+      // Long reports draw only the final batch to bound native shape creation.
+      const plan = backtestPlan(
+        { ...req, ...batch, draw: req.draw && last },
+        series,
+      );
+      report.coverage.push(...plan.report.coverage);
+      report.trades.push(...plan.report.trades);
+      if (last) {
+        lastPlan = plan;
+        lastSeries = series;
+      }
+    }
+    report.stats = summarizeTrades(report.trades, req.layers);
+    report.markerIssue = lastPlan?.report.markerIssue;
+    if (lastPlan?.marks.length && lastSeries) {
+      try {
+        if (Date.now() / 1000 - lastSeries.asOf > 35)
           throw Error("Backtest snapshot expired before drawing.");
         await overlay(
           capture,
           req.tab,
-          marks,
-          series.symbol,
-          Number(series.view.resolution),
+          lastPlan.marks,
+          lastSeries.symbol,
+          Number(lastSeries.view.resolution),
           "backtest",
-          series.view,
+          lastSeries.view,
         );
-        report.markers = marks.length;
+        report.markers = lastPlan.marks.length;
       } catch {
         await overlay(
           capture,
@@ -214,6 +331,13 @@ export async function runChartBacktest(
         report.markerIssue =
           "Results calculated; chart markings could not be verified. Reload the selected date range and retry.";
       }
+    }
+    if (req.draw && batches.length > 1) {
+      const last = batches.at(-1)!;
+      const note = report.markers
+        ? `Chart markings cover only the final batch (${last.from} → ${last.to}); the report covers all verified dates.`
+        : "No final-batch markings were drawn. Select a shorter date range to plot its outcomes.";
+      report.markerIssue = [report.markerIssue, note].filter(Boolean).join(" ");
     }
     return report;
   } catch (error) {

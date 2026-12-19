@@ -1,6 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BacktestPanel } from "../src/renderer/features/browser/BacktestPanel";
 import {
+  backtestBatches,
   backtestRange,
+  presetRange,
+  sessionDate,
   dateOpen,
   settleSetup,
   summarizeTrades,
@@ -396,4 +402,87 @@ it("plots a mirrored short ORB with identical results when drawings are disabled
     marks: [],
   });
   expect(() => backtestRange(req.to, req.from, series.asOf)).toThrow();
+});
+
+it("quick periods use the latest completed IST weekday rather than an intraday or weekend date", () => {
+  const fridayClose = Date.parse("2026-12-18T15:30:02+05:30") / 1000;
+  expect(presetRange("7d", fridayClose - 1)).toEqual({
+    from: "2026-12-11",
+    to: "2026-12-17",
+  });
+  const saturday = Date.parse("2026-12-19T20:00:00+05:30") / 1000;
+  expect(presetRange("7d", saturday)).toEqual({
+    from: "2026-12-12",
+    to: "2026-12-18",
+  });
+  expect(presetRange("30d", saturday)).toEqual({
+    from: "2026-11-19",
+    to: "2026-12-18",
+  });
+  expect(presetRange("90d", saturday)).toEqual({
+    from: "2026-09-20",
+    to: "2026-12-18",
+  });
+  expect(presetRange("6m", saturday)).toEqual({
+    from: "2026-06-19",
+    to: "2026-12-18",
+  });
+  expect(presetRange("1y", saturday)).toEqual({
+    from: "2025-12-19",
+    to: "2026-12-18",
+  });
+});
+
+it("partitions a leap year into 30-day reads with no overlap, gaps or future dates", () => {
+  const clock = Date.parse("2024-12-31T16:00:00+05:30") / 1000;
+  const period = presetRange("1y", clock);
+  expect(period).toEqual({ from: "2024-01-01", to: "2024-12-31" });
+  const batches = backtestBatches(period.from, period.to, clock);
+  expect(batches).toHaveLength(13);
+  expect(batches[0]).toEqual({ from: "2024-01-01", to: "2024-01-30" });
+  expect(batches.at(-1)).toEqual({ from: "2024-12-26", to: "2024-12-31" });
+  const all = batches.flatMap(({ from, to }) => {
+    const range = backtestRange(from, to, clock);
+    const days: string[] = [];
+    for (let t = range.from; t < range.to; t += 86400)
+      days.push(sessionDate(t));
+    return days;
+  });
+  expect(all).toEqual(
+    Array.from({ length: 366 }, (_, i) =>
+      sessionDate(dateOpen(period.from) + i * 86400),
+    ),
+  );
+  expect(() => backtestBatches("2023-12-31", period.to, clock)).toThrow(/366/);
+  expect(() => backtestBatches(period.from, "2025-01-01", clock)).toThrow();
+  expect(() => backtestBatches("2024-02-30", period.to, clock)).toThrow();
+  expect(() => backtestBatches(period.to, period.from, clock)).toThrow();
+  expect(backtestBatches(period.to, period.to, clock)).toEqual([
+    { from: period.to, to: period.to },
+  ]);
+});
+
+it("renders all quick backtest periods alongside custom dates without launching an unsolicited report", () => {
+  const send = vi.fn();
+  const markup = renderToStaticMarkup(
+    createElement(BacktestPanel, {
+      tab: "tab",
+      stopPoints: 8,
+      send,
+      onClose: vi.fn(),
+    }),
+  );
+  for (const label of [
+    "Last 7 days",
+    "Last 30 days",
+    "Last 90 days",
+    "Last 6 months",
+    "Last 1 year",
+    "Custom range",
+  ])
+    expect(markup).toContain(label);
+  expect(markup).toContain('aria-label="Backtest period"');
+  expect(markup).toContain('aria-label="Backtest from date"');
+  expect(markup).toContain("Run Backtest");
+  expect(send).not.toHaveBeenCalled();
 });

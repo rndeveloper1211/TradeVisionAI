@@ -1060,3 +1060,226 @@ it("real verification refuses the local synthetic route and does not inspect the
   expect((await verifyAngel(capture, 8)).status).toBe("FAIL");
   expect(executeJavaScript).not.toHaveBeenCalled();
 });
+
+it.each([1, 5])(
+  "combines a multi-batch %im backtest once per date and plots only the final batch",
+  async (minutes) => {
+    const { runChartBacktest } = await import(
+      "../src/main/browser/toolbar-backtest"
+    );
+    const { sessionDate } = await import(
+      "../src/shared/research/toolbar-backtest"
+    );
+    // The two middle sessions are on opposite sides of a batch boundary;
+    // preceding sessions can also appear as warm-up in the following export.
+    const dates = [0, 29, 32, 60].map((d) => start + d * 86400);
+    const tape = dates.flatMap((open, day) =>
+      Array.from({ length: 375 / minutes }, (_, i) => {
+        const j = Math.floor((i * minutes) / 5);
+        const loss = day === 2;
+        return {
+          time: open + i * minutes * 60,
+          open: j === 4 ? 104 : 100,
+          high: j === 3 ? 105 : j === 4 ? (loss ? 106 : 120) : 102,
+          low: j === 3 ? 100 : j === 4 ? (loss ? 97 : 103) : 98,
+          close: j === 3 ? 104 : j === 4 ? (loss ? 98 : 115) : 100,
+        };
+      }),
+    );
+    const { capture, chart, shapes, labels } = fixture(0, {
+      bars: tape,
+      candles: tape,
+      time: start + 100 * 86400,
+    });
+    chart.resolution = () => String(minutes);
+    let visible = { from: start, to: start + 22500 };
+    chart.getVisibleRange = () => visible;
+    const navigate = vi.fn(async (v: typeof visible) => {
+      visible = v;
+    });
+    const exportData = chart.exportData;
+    Object.assign(chart, {
+      setVisibleRange: navigate,
+      exportData: (range: typeof visible) => {
+        const raw = exportData();
+        return {
+          ...raw,
+          data: raw.data.filter(([t]) => t! >= range.from && t! <= range.to),
+        };
+      },
+    });
+    shapes.set("user", [{ time: start, price: 999 }]);
+    const result = await runChartBacktest(
+      {
+        type: "chartBacktest",
+        tab: "tab",
+        from: sessionDate(start),
+        to: sessionDate(dates[3]!),
+        layers: ["orb"],
+        draw: true,
+      },
+      capture,
+    );
+    expect(navigate).toHaveBeenCalledTimes(3);
+    expect(result?.coverage).toHaveLength(61);
+    expect(new Set(result?.coverage.map((d) => d.date)).size).toBe(61);
+    expect(
+      result?.coverage
+        .filter((d) => d.status === "verified")
+        .map((d) => d.date),
+    ).toEqual(dates.map(sessionDate));
+    expect(result?.trades).toHaveLength(4);
+    expect(result?.stats[0]).toMatchObject({
+      setups: 4,
+      target: 3,
+      stop: 1,
+      wins: 3,
+      losses: 1,
+      winRate: 75,
+      netPoints: 39,
+    });
+    expect(result?.markers).toBe(2);
+    expect(result?.markerIssue).toContain("final batch");
+    expect(
+      [...labels.values()].filter((t) => t.endsWith("TARGET HIT")),
+    ).toHaveLength(1);
+    expect(
+      [...shapes.entries()]
+        .filter(([id]) => id !== "user")
+        .flatMap(([, pts]) => pts)
+        .every((p) => p.time >= dates[3]!),
+    ).toBe(true);
+    expect(shapes.has("user")).toBe(true);
+  },
+);
+
+it("marks a failed history batch as excluded, retains verified results from other batches, and rejects an instrument change", async () => {
+  const { runChartBacktest } = await import(
+    "../src/main/browser/toolbar-backtest"
+  );
+  const { sessionDate } = await import(
+    "../src/shared/research/toolbar-backtest"
+  );
+  const dates = [start, start + 60 * 86400];
+  const tape = dates.flatMap((open) =>
+    Array.from({ length: 75 }, (_, i) => ({
+      time: open + i * 300,
+      open: i === 4 ? 104 : 100,
+      high: i === 3 ? 105 : i === 4 ? 120 : 102,
+      low: i === 3 ? 100 : i === 4 ? 103 : 98,
+      close: i === 3 ? 104 : i === 4 ? 115 : 100,
+    })),
+  );
+  const { capture, chart, shapes } = fixture(0, {
+    bars: tape,
+    candles: tape,
+    time: start + 100 * 86400,
+  });
+  let visible = { from: start, to: start + 22500 };
+  chart.getVisibleRange = () => visible;
+  const navigate = vi.fn(async (v: typeof visible) => {
+    if (v.from === start + 30 * 86400) throw Error("History unavailable");
+    visible = v;
+  });
+  Object.assign(chart, { setVisibleRange: navigate });
+  const request = {
+    type: "chartBacktest" as const,
+    tab: "tab",
+    from: sessionDate(start),
+    to: sessionDate(dates[1]!),
+    layers: ["orb" as const],
+    draw: false,
+  };
+  const result = await runChartBacktest(request, capture);
+  expect(result?.coverage).toHaveLength(61);
+  expect(
+    result?.coverage.find((d) => d.date === sessionDate(start + 32 * 86400))
+      ?.status,
+  ).toBe("read-error");
+  expect(result?.trades).toHaveLength(2);
+  expect(result?.stats[0]).toMatchObject({
+    setups: 2,
+    target: 2,
+    netPoints: 30,
+  });
+  expect(shapes.size).toBe(0);
+  navigate.mockImplementation(async (v) => {
+    visible = v;
+    if (v.from === start + 30 * 86400) chart.symbol = () => "different-index";
+  });
+  await expect(runChartBacktest(request, capture)).rejects.toThrow(
+    /changed during backtest/i,
+  );
+  expect(shapes.size).toBe(0);
+});
+
+it("runs all 13 batches for a full leap-year report larger than the single-export candle cap", async () => {
+  const { runChartBacktest } = await import(
+    "../src/main/browser/toolbar-backtest"
+  );
+  const { dateOpen, presetRange } = await import(
+    "../src/shared/research/toolbar-backtest"
+  );
+  const clock = Date.parse("2024-12-31T16:00:00+05:30") / 1000;
+  const period = presetRange("1y", clock);
+  const dates = Array.from(
+    { length: 366 },
+    (_, i) => dateOpen(period.from) + i * 86400,
+  ).filter((t) => ![0, 6].includes(new Date(t * 1000).getUTCDay()));
+  const tape = dates.flatMap((open) =>
+    Array.from({ length: 75 }, (_, i) => ({
+      time: open + i * 300,
+      open: i === 4 ? 104 : 100,
+      high: i === 3 ? 105 : i === 4 ? 120 : 102,
+      low: i === 3 ? 100 : i === 4 ? 103 : 98,
+      close: i === 3 ? 104 : i === 4 ? 115 : 100,
+    })),
+  );
+  expect(tape.length).toBeGreaterThan(15000);
+  const { capture, chart, shapes } = fixture(0, {
+    bars: tape,
+    candles: tape,
+    time: clock,
+  });
+  let visible = { from: dateOpen(period.to), to: clock };
+  chart.getVisibleRange = () => visible;
+  const navigate = vi.fn(async (v: typeof visible) => {
+    visible = v;
+  });
+  const schema = chart.exportData().schema;
+  Object.assign(chart, {
+    setVisibleRange: navigate,
+    exportData: (range: typeof visible) => ({
+      schema,
+      data: tape
+        .filter((b) => b.time >= range.from && b.time <= range.to)
+        .map((b) => [b.time, b.high, b.low, b.close, b.open]),
+    }),
+  });
+  const result = await runChartBacktest(
+    {
+      type: "chartBacktest",
+      tab: "tab",
+      ...period,
+      layers: ["orb"],
+      draw: false,
+    },
+    capture,
+  );
+  expect(navigate).toHaveBeenCalledTimes(13);
+  expect(result?.coverage).toHaveLength(366);
+  expect(result?.coverage.filter((d) => d.status === "verified")).toHaveLength(
+    dates.length,
+  );
+  expect(
+    result?.coverage.every((d) => ["verified", "weekend"].includes(d.status)),
+  ).toBe(true);
+  expect(result?.stats[0]).toMatchObject({
+    setups: dates.length,
+    target: dates.length,
+    winRate: 100,
+    netPoints: dates.length * 15,
+  });
+  expect(result?.trades).toHaveLength(dates.length);
+  expect(shapes.size).toBe(0);
+}, 20000);
