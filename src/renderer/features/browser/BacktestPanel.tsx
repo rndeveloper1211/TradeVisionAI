@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { Send } from "../../services/desktop";
 import {
-  backtestRange,
+  backtestBatches,
+  backtestPresets,
+  presetRange,
+  type BacktestPreset,
   outcomeText,
   sessionDate,
   tradeStrategies,
@@ -20,6 +23,7 @@ const timestamp = (time: number | undefined) =>
         timeZone: "Asia/Kolkata",
         day: "2-digit",
         month: "short",
+        year: "numeric",
         hour: "2-digit",
         minute: "2-digit",
         hourCycle: "h23",
@@ -37,32 +41,54 @@ export function BacktestPanel({
   onClose: () => void;
 }) {
   const today = sessionDate(Date.now() / 1000);
-  const [from, setFrom] = useState(() =>
-    sessionDate(Date.now() / 1000 - 6 * 86400),
-  );
-  const [to, setTo] = useState(today);
+  const [from, setFrom] = useState(() => presetRange("7d").from);
+  const [to, setTo] = useState(() => presetRange("7d").to);
+  const [preset, setPreset] = useState<BacktestPreset | "custom" | "">("");
   const [layers, setLayers] = useState<TradeLayer[]>(() =>
     tradeStrategies.map(([key]) => key),
   );
   const [draw, setDraw] = useState(true);
   const [busy, setBusy] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const [busyHeight, setBusyHeight] = useState<number>();
+  const running = useRef(false);
+  const [batchCount, setBatchCount] = useState(0);
   const [error, setError] = useState("");
   const [report, setReport] = useState<BacktestReport>();
   const [filter, setFilter] = useState("all");
-  async function run(clear = false, close = false) {
+  const [dateFilter, setDateFilter] = useState("all");
+  const [page, setPage] = useState(0);
+  const pageSize = 100;
+  const filteredTrades = useMemo(
+    () =>
+      (report?.trades ?? []).filter(
+        (t) =>
+          (filter === "all" || t.strategy === filter) &&
+          (dateFilter === "all" || sessionDate(t.confirmed - 1) === dateFilter),
+      ),
+    [report, filter, dateFilter],
+  );
+  const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
+  async function run(range = { from, to }, clear = false, close = false) {
+    if (running.current) return;
+    running.current = true;
+    // Preserve the Electron chart viewport while replacing an old report with
+    // progress text. A layout resize invalidates an in-flight verified read.
+    setBusyHeight(panel.current?.getBoundingClientRect().height);
     setBusy(true);
+    setBatchCount(0);
     setError("");
     try {
       if (!clear) {
-        backtestRange(from, to);
-        if (!layers.length) throw Error("Select at least one entry strategy.");
         setReport(undefined);
+        if (!layers.length) throw Error("Select at least one entry strategy.");
+        setBatchCount(backtestBatches(range.from, range.to).length);
       }
       const result = await send({
         type: "chartBacktest",
         tab,
-        from: clear ? today : from,
-        to: clear ? today : to,
+        from: clear ? today : range.from,
+        to: clear ? today : range.to,
         layers,
         stopPoints,
         draw,
@@ -80,12 +106,25 @@ export function BacktestPanel({
         if (!result.chartBacktest) throw Error("Backtest result unavailable.");
         setReport(result.chartBacktest);
         setFilter("all");
+        setDateFilter("all");
+        setPage(0);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Backtest failed.");
     } finally {
+      running.current = false;
+      setBusyHeight(undefined);
       setBusy(false);
+      setBatchCount(0);
     }
+  }
+  function choosePreset(value: BacktestPreset | "custom" | "") {
+    setPreset(value);
+    if (!value || value === "custom") return;
+    const range = presetRange(value);
+    setFrom(range.from);
+    setTo(range.to);
+    void run(range);
   }
   const count =
     report?.coverage.filter((d) => d.status === "verified").length ?? 0;
@@ -95,13 +134,20 @@ export function BacktestPanel({
     ) ?? [];
   const total = report?.stats.reduce((sum, s) => sum + s.setups, 0) ?? 0;
   return (
-    <section className="toolbar-backtest" aria-label="Strategy backtest">
+    <section
+      ref={panel}
+      className="toolbar-backtest"
+      aria-label="Strategy backtest"
+      style={
+        busyHeight ? { height: busyHeight, boxSizing: "border-box" } : undefined
+      }
+    >
       <header>
         <strong>Strategy Backtest · Paper only</strong>
         <Button
           size="small"
           disabled={busy}
-          onClick={() => void run(true, true)}
+          onClick={() => void run(undefined, true, true)}
         >
           Close
         </Button>
@@ -114,6 +160,27 @@ export function BacktestPanel({
       >
         <div className="backtest-controls">
           <label>
+            Period{" "}
+            <select
+              aria-label="Backtest period"
+              value={preset}
+              disabled={busy || !layers.length}
+              onChange={(e) =>
+                choosePreset(e.target.value as BacktestPreset | "custom" | "")
+              }
+            >
+              <option value="" disabled>
+                Choose period
+              </option>
+              {backtestPresets.map(({ id, label }) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+              <option value="custom">Custom range</option>
+            </select>
+          </label>
+          <label>
             From{" "}
             <input
               aria-label="Backtest from date"
@@ -122,7 +189,10 @@ export function BacktestPanel({
               max={to || today}
               required
               disabled={busy}
-              onChange={(e) => setFrom(e.target.value)}
+              onChange={(e) => {
+                setPreset("custom");
+                setFrom(e.target.value);
+              }}
             />
           </label>
           <label>
@@ -135,7 +205,10 @@ export function BacktestPanel({
               max={today}
               required
               disabled={busy}
-              onChange={(e) => setTo(e.target.value)}
+              onChange={(e) => {
+                setPreset("custom");
+                setTo(e.target.value);
+              }}
             />
           </label>
           <Button
@@ -159,7 +232,7 @@ export function BacktestPanel({
             size="small"
             type="button"
             disabled={busy}
-            onClick={() => void run(true)}
+            onClick={() => void run(undefined, true)}
           >
             Clear markings
           </Button>
@@ -184,11 +257,19 @@ export function BacktestPanel({
         </fieldset>
       </form>
       <p>
-        Current Angel One 1m/5m chart · up to 30 calendar days (IST). Runs on
-        completed, reconciled sessions only; navigates to the selected dates.
-        Toolbar auto-updates paused while open. Daily Levels and S/R are
-        reference-only.
+        Current Angel One 1m/5m chart · up to 366 calendar days (IST). Presets
+        run automatically through the last completed weekday. Custom dates use
+        Run Backtest. Only completed, reconciled sessions count. Toolbar
+        auto-updates paused while open. Daily Levels and S/R are reference-only.
+        Long reports plot outcomes for the final batch only.
       </p>
+      {busy && batchCount > 0 && (
+        <p role="status">
+          Reading and verifying {batchCount} date{" "}
+          {batchCount === 1 ? "batch" : "batches"}. Keep the same chart,
+          timeframe and window visible until the report completes.
+        </p>
+      )}
       {error && (
         <p role="alert" className="backtest-warning">
           {error}
@@ -279,7 +360,9 @@ export function BacktestPanel({
                       <td>
                         {d.status === "no-data"
                           ? "No data / possible holiday"
-                          : d.status}
+                          : d.status === "read-error"
+                            ? "Read failed · not counted"
+                            : d.status}
                       </td>
                     </tr>
                   ))}
@@ -293,14 +376,59 @@ export function BacktestPanel({
               Strategy{" "}
               <select
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                  setFilter(e.target.value);
+                  setPage(0);
+                }}
               >
                 <option value="all">All</option>
                 {report.stats.map((s) => (
                   <option key={s.strategy}>{s.strategy}</option>
                 ))}
               </select>
+            </label>{" "}
+            <label>
+              Date{" "}
+              <select
+                aria-label="Trade details date"
+                value={dateFilter}
+                onChange={(e) => {
+                  setDateFilter(e.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="all">All dates</option>
+                {report.coverage
+                  .filter((d) => d.status === "verified")
+                  .map((d) => (
+                    <option key={d.date}>{d.date}</option>
+                  ))}
+              </select>
             </label>
+            <div className="backtest-controls">
+              <span>
+                {filteredTrades.length ? page * pageSize + 1 : 0}–
+                {Math.min((page + 1) * pageSize, filteredTrades.length)} of{" "}
+                {filteredTrades.length} trades
+              </span>
+              <Button
+                size="small"
+                disabled={page === 0}
+                onClick={() => setPage((p) => p - 1)}
+              >
+                Previous
+              </Button>
+              <span>
+                Page {page + 1} / {pageCount}
+              </span>
+              <Button
+                size="small"
+                disabled={page + 1 >= pageCount}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
             <div className="backtest-scroll">
               <table>
                 <thead>
@@ -322,8 +450,8 @@ export function BacktestPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.trades
-                    .filter((t) => filter === "all" || t.strategy === filter)
+                  {filteredTrades
+                    .slice(page * pageSize, (page + 1) * pageSize)
                     .map((t) => (
                       <tr key={t.strategy + "/" + t.confirmed}>
                         <td>{t.strategy}</td>

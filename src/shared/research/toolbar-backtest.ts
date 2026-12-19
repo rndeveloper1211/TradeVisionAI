@@ -59,7 +59,8 @@ export type Coverage = {
     | "mismatch"
     | "no-data"
     | "weekend"
-    | "unfinished";
+    | "unfinished"
+    | "read-error";
 };
 export type BacktestReport = {
   symbol: string;
@@ -88,23 +89,83 @@ export function dateOpen(date: string) {
 }
 export const sessionDate = (time: number) =>
   new Date((time + 19800) * 1000).toISOString().slice(0, 10);
-export function backtestRange(
-  from: string,
-  to: string,
-  now = Date.now() / 1000,
-) {
+const DAY = 86400;
+const BATCH_DAYS = 30;
+const REPORT_DAYS = 366;
+
+function checkedRange(from: string, to: string, now: number, days: number) {
   const start = dateOpen(from),
     end = dateOpen(to);
   if (
     start <= 0 ||
     end < start ||
-    end - start > 29 * 86400 ||
+    end - start > (days - 1) * DAY ||
     end > dayOpen(now)
   )
     throw Error(
-      "Choose an inclusive range of 1–30 calendar days, not in the future (IST).",
+      `Choose an inclusive range of 1–${days} calendar days, not in the future (IST).`,
     );
   return { from: start, to: end + 22500 };
+}
+
+// A single chart export stays bounded by its original 30-day limit.
+export function backtestRange(
+  from: string,
+  to: string,
+  now = Date.now() / 1000,
+) {
+  return checkedRange(from, to, now, BATCH_DAYS);
+}
+
+// Larger reports partition dates, never increase the chart export candle cap.
+export function backtestBatches(
+  from: string,
+  to: string,
+  now = Date.now() / 1000,
+) {
+  const range = checkedRange(from, to, now, REPORT_DAYS);
+  const batches: { from: string; to: string }[] = [];
+  for (let open = range.from; open < range.to; open += BATCH_DAYS * DAY)
+    batches.push({
+      from: sessionDate(open),
+      to: sessionDate(
+        Math.min(open + (BATCH_DAYS - 1) * DAY, range.to - 22500),
+      ),
+    });
+  return batches;
+}
+
+export const backtestPresets = [
+  { id: "7d", label: "Last 7 days", days: 7 },
+  { id: "30d", label: "Last 30 days", days: 30 },
+  { id: "90d", label: "Last 90 days", days: 90 },
+  { id: "6m", label: "Last 6 months", months: 6 },
+  { id: "1y", label: "Last 1 year", months: 12 },
+] as const;
+export type BacktestPreset = (typeof backtestPresets)[number]["id"];
+
+export function presetRange(id: BacktestPreset, now = Date.now() / 1000) {
+  const preset = backtestPresets.find((p) => p.id === id);
+  if (!preset) throw Error("Choose a backtest period.");
+  // End at the latest completed regular weekday, in IST. No holiday guesses.
+  let end = dayOpen(now);
+  if (now < end + 22502) end -= DAY;
+  while ([0, 6].includes(new Date(end * 1000).getUTCDay())) end -= DAY;
+  let from: string;
+  if ("days" in preset) from = sessionDate(end - (preset.days - 1) * DAY);
+  else {
+    // Calendar months, with month-end clamping. Work from the exclusive end
+    // date so a full calendar year contains 365 or 366 inclusive days.
+    const next = new Date((end + DAY) * 1000);
+    const day = next.getUTCDate();
+    next.setUTCDate(1);
+    next.setUTCMonth(next.getUTCMonth() - preset.months);
+    const last = new Date(next);
+    last.setUTCMonth(last.getUTCMonth() + 1, 0);
+    next.setUTCDate(Math.min(day, last.getUTCDate()));
+    from = next.toISOString().slice(0, 10);
+  }
+  return { from, to: sessionDate(end) };
 }
 
 // The entry is an idealized confirmation-close reference, not a real fill.
