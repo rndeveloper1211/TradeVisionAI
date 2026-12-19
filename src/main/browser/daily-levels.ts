@@ -88,6 +88,7 @@ export type DrawingGroup =
   | "research"
   | "history"
   | "backtest"
+  | "smoke"
   | "levels"
   | "orb"
   | "fvg"
@@ -225,7 +226,10 @@ export function chartAccess() {
         resolution: string;
         key: string;
         layer: DrawingGroup;
-        group?: Exclude<DrawingGroup, "research" | "history" | "backtest">;
+        group?: Exclude<
+          DrawingGroup,
+          "research" | "history" | "backtest" | "smoke"
+        >;
         current: boolean;
       }
     >

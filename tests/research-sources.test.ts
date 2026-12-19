@@ -201,7 +201,8 @@ function fixture(difference = 0, data = { candles, bars, time }) {
     verify: async () => ({
       wc,
       source: "angel-one",
-      current: { tab: { id: "tab" } },
+      current: { tab: { id: "tab" }, adapter: { fixture: false } },
+      url: "https://www.angelone.in/trade/tradeone/chart",
       proof: {},
     }),
   } as unknown as Capture;
@@ -988,4 +989,74 @@ it("runs an explicit date-range backtest independent of the old viewport and cle
   ).toHaveLength(2);
   await runChartBacktest({ ...request, clear: true }, capture);
   expect([...shapes.keys()]).toEqual(["user"]);
+});
+
+it("real-chart verification smoke path requests recent completed history, verifies target/SL geometry and clears only temporary drawings (mock broker)", async () => {
+  const { verifyAngel, readyAngelChart } = await import(
+    "../src/main/browser/angel-verification"
+  );
+  const dates = [0, 1, 4, 5, 6].map((d) => start + d * 86400);
+  const tape = dates.flatMap((open, d) =>
+    Array.from({ length: 75 }, (_, i) => ({
+      time: open + i * 300,
+      open: i === 4 ? 104 : 100,
+      high: i === 3 ? 105 : i === 4 ? (d === 0 ? 106 : 120) : 102,
+      low: i === 3 ? 100 : i === 4 ? (d === 0 ? 97 : 103) : 98,
+      close: i === 3 ? 104 : i === 4 ? (d === 0 ? 98 : 115) : 100,
+    })),
+  );
+  const now = dates.at(-1)! + 22502;
+  const { capture, chart, shapes, labels } = fixture(0, {
+    bars: tape,
+    candles: tape,
+    time: now,
+  });
+  let visible = { from: dates.at(-1)!, to: now };
+  chart.getVisibleRange = () => visible;
+  const navigate = vi.fn(async (v: { from: number; to: number }) => {
+    visible = v;
+  });
+  Object.assign(chart, { setVisibleRange: navigate });
+  shapes.set("user", [{ time: start, price: 999 }]);
+  expect(await readyAngelChart(capture)).toBe(true);
+  const result = await verifyAngel(capture, 8, now);
+  expect(navigate).toHaveBeenCalledWith(
+    { from: start, to: dates.at(-1)! + 22500 },
+    { rejectByTimeout: 10000 },
+  );
+  expect(result.status).toBe("PASS");
+  expect(result.coverage?.filter((d) => d.status === "verified")).toHaveLength(
+    5,
+  );
+  expect(result.checks).toContainEqual(
+    expect.objectContaining({ name: "Target hit marking", status: "PASS" }),
+  );
+  expect(result.checks).toContainEqual(
+    expect.objectContaining({ name: "Stop loss hit marking", status: "PASS" }),
+  );
+  expect(result.checks).toContainEqual(
+    expect.objectContaining({
+      name: "Temporary drawing cleanup",
+      status: "PASS",
+    }),
+  );
+  expect([...labels.values()]).toEqual([]);
+  expect([...shapes.keys()]).toEqual(["user"]);
+});
+it("real verification refuses the local synthetic route and does not inspect the chart", async () => {
+  const { verifyAngel, readyAngelChart } = await import(
+    "../src/main/browser/angel-verification"
+  );
+  const executeJavaScript = vi.fn();
+  const capture = {
+    verify: async () => ({
+      source: "angel-one",
+      url: "tradevision-chart://local/chart",
+      current: { adapter: { fixture: true } },
+      wc: { executeJavaScript },
+    }),
+  } as unknown as Capture;
+  expect(await readyAngelChart(capture)).toBe(false);
+  expect((await verifyAngel(capture, 8)).status).toBe("FAIL");
+  expect(executeJavaScript).not.toHaveBeenCalled();
 });

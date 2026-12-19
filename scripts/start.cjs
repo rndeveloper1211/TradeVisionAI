@@ -6,7 +6,11 @@ delete env.TV_DESKTOP_TEST_PROFILE;
 delete env.TV_DESKTOP_BROKER_FIXTURES;
 delete env.TV_DESKTOP_RUNNER_PID;
 const args = ["."];
-if (process.argv.includes("--angel-one")) args.push("--angel-one");
+if (process.argv.includes("--angel-one")) {
+  args.push("--angel-one");
+  if (process.argv.includes("--verify-angel-one"))
+    args.push("--verify-angel-one");
+}
 const child = spawn(require("electron"), args, { env, stdio: "inherit" });
 child.on("error", (error) => {
   console.error(error.message);

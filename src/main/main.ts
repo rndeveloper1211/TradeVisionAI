@@ -1,5 +1,7 @@
 import { IndexScanner } from "./indices/scanner";
-import { isAngelChart, launchMode, startPage, watchRunner } from "./launch";
+import { isAngelChart, launchMode, realVerificationRequested, startPage, watchRunner } from "./launch";
+import { readyAngelChart, verifyAngel, recentCompletedRange, type AngelVerification } from "./browser/angel-verification";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { research, plotStructure } from "./browser/research";
@@ -86,6 +88,7 @@ const mode = launchMode(
   app.getPath("userData"),
 );
 const testProfile = mode.profile;
+const realVerification = realVerificationRequested(app.isPackaged, process.argv, mode);
 if (testProfile) {
   app.setPath("userData", testProfile);
   watchRunner(process.ppid, () => app.exit(0));
@@ -1123,9 +1126,117 @@ async function run() {
   }
   if (settings.scanner.storage.enabled)
     void enqueue(() => history.prune()).catch(report);
+  if (realVerification && !fixtureBrokerSession && !testProfile) {
+    // Use the normal authenticated partition. No debugger port, synthetic
+    // fixture, credentials, chart capture or scanner operation is requested.
+    let completed = false;
+    const failure = (detail: string): AngelVerification => ({
+      status: "FAIL",
+      range: recentCompletedRange(Date.now() / 1000),
+      checks: [{ name: "Real chart verification", status: "FAIL", detail }],
+    });
+    const finish = (result: AngelVerification) => {
+      if (completed) return;
+      completed = true;
+      const code =
+        result.status === "PASS" ? 0 : result.status === "PARTIAL" ? 2 : 1;
+      writeFileSync(
+        1,
+        "\nREAL_ANGEL_ONE_VERIFICATION\n" +
+          JSON.stringify(result, null, 2) +
+          "\n",
+      );
+      // Normal window close releases the chart and flushes workspace settings.
+      // Exit with the verification status only in this explicit mode.
+      if (win.isDestroyed()) {
+        app.exit(code);
+        return;
+      }
+      win.once("closed", () => app.exit(code));
+      win.close();
+    };
+    win.once("closed", () => {
+      if (!completed)
+        finish(
+          failure("The verification window was closed before completion."),
+        );
+    });
+    async function runRealCheck() {
+      console.info(
+        "[Angel One] Real chart verification: keep the app visible; select NIFTY or another supported spot index, 1m/5m. Sign in yourself if needed.",
+      );
+      const deadline = Date.now() + 180000;
+      while (!completed && Date.now() < deadline) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const ready = await Promise.race([
+            readyAngelChart(capture).catch(() => false),
+            new Promise<false>((_, reject) => {
+              timer = setTimeout(
+                () => reject(Error("Chart readiness probe timed out.")),
+                8000,
+              );
+            }),
+          ]);
+          if (ready) {
+            if (plotting) {
+              await delay(1000);
+              continue;
+            }
+            plotting = true;
+            console.info(
+              "[Angel One] Live chart detected. Verifying completed historical sessions and temporary native drawings.",
+            );
+            let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const result = await Promise.race([
+                verifyAngel(capture, settings.trading.stop),
+                new Promise<AngelVerification>((resolve) => {
+                  deadlineTimer = setTimeout(
+                    () =>
+                      resolve(
+                        failure(
+                          "Broker/chart verification exceeded 120 seconds.",
+                        ),
+                      ),
+                    120000,
+                  );
+                }),
+              ]);
+              finish(result);
+            } finally {
+              clearTimeout(deadlineTimer);
+              plotting = false;
+            }
+            return;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+        await delay(1500);
+      }
+      if (!completed)
+        finish(
+          failure(
+            "No logged-in regular 1m/5m Angel One spot chart was ready within 180 seconds.",
+          ),
+        );
+    }
+    void runRealCheck().catch(() =>
+      finish(
+        failure(
+          "Verification could not complete. Retry with the actual chart visible.",
+        ),
+      ),
+    );
+  }
 }
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
+if (!app.requestSingleInstanceLock()) {
+  if (realVerification) {
+    console.error("Close all existing TradeVision AI windows, then retry test:angel-one. Your existing normal browser session is reused.");
+    app.exit(1);
+  } else app.quit();
+} else {
   app.on("second-instance", (_event, argv) => {
     if (!testProfile && argv.includes("--angel-one")) {
       if (requestAngel) requestAngel();
@@ -1141,6 +1252,11 @@ else {
     .whenReady()
     .then(run)
     .catch((caught) => {
+      if (realVerification) {
+        console.error("Real Angel One verification could not start. Close existing windows and retry.");
+        app.exit(1);
+        return;
+      }
       if (testProfile) {
         console.error(caught);
         app.exit(1);
