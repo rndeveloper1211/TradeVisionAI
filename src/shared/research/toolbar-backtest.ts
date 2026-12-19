@@ -1,5 +1,7 @@
 import { dayOpen, type Candle } from "../chart-strategies";
 import type { Signal } from "./engine";
+import type { BacktestRisk } from "./backtest-risk";
+import type { PremiumBacktestResult } from "./option-backtest";
 
 export const tradeStrategies = [
   ["orb", "15m ORB"],
@@ -33,8 +35,10 @@ export type Settlement = {
   exit?: number;
   points?: number;
 };
-export type BacktestTrade = Settlement &
-  Pick<Signal, "strategy" | "confirmed" | "side" | "entry" | "stop" | "target">;
+export type BacktestTrade = Settlement & { signalSpot?: number } & Pick<
+    Signal,
+    "strategy" | "confirmed" | "side" | "entry" | "stop" | "target"
+  >;
 export type StrategyStats = {
   strategy: TradeStrategy;
   setups: number;
@@ -73,6 +77,8 @@ export type BacktestReport = {
   trades: BacktestTrade[];
   markers: number;
   markerIssue?: string;
+  risk?: BacktestRisk;
+  premium?: PremiumBacktestResult;
 };
 
 export type BacktestFileStatus =
@@ -239,7 +245,7 @@ export function settleSetup(
 }
 
 export function summarizeTrades(
-  trades: readonly BacktestTrade[],
+  trades: readonly Pick<BacktestTrade, "strategy" | "outcome" | "points">[],
   layers: readonly TradeLayer[],
 ): StrategyStats[] {
   return tradeStrategies

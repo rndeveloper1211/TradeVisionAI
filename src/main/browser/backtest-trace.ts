@@ -8,7 +8,8 @@ export type BacktestStage =
   | "clear-markings"
   | "history-read"
   | "reconciliation"
-  | "plot-markings";
+  | "plot-markings"
+  | "premium-history";
 export type Batch = { from: string; to: string };
 export type TraceCounts = {
   chartCandles?: number;

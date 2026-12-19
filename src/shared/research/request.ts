@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { indices, type Index } from "../indices";
 import { parameters } from "./config";
+import { backtestModeSchema, backtestRiskSchema } from "./backtest-risk";
 import type { Run } from "./engine";
 import type { compareBars, Candle } from "../chart-strategies";
 const toolbarLayer = z.enum([
@@ -61,6 +62,8 @@ export type ChartHistoryReport = {
 export const chartBacktestRequest = z
   .object({
     type: z.literal("chartBacktest"),
+    mode: backtestModeSchema.optional(),
+    risk: backtestRiskSchema.optional(),
     tab: z.string().uuid().optional(),
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

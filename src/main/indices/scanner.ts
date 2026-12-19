@@ -1,3 +1,7 @@
+import { HistoricalOptionService } from "./historical-options";
+import type { BacktestReport, TradeLayer } from "../../shared/research/toolbar-backtest";
+import type { BacktestRisk } from "../../shared/research/backtest-risk";
+import { identifyIndex } from "../browser/angel-series";
 import {
   dateIST,
   type PremiumBar,
@@ -234,6 +238,18 @@ export class IndexScanner {
     return this.revision;
   }
   private options = new OptionService();
+  async historicalPremiumBacktest(
+    spot: BacktestReport,
+    risk: BacktestRisk,
+    layers: TradeLayer[],
+    now = seconds(),
+  ) {
+    const token = this.token, generation = this.revision;
+    return new HistoricalOptionService().run(
+      token, identifyIndex(spot.instrument), spot, risk, layers, now,
+      () => generation === this.revision && token === this.token,
+    );
+  }
   async instrumentList(now = seconds()) {
     const token = this.token,
       service = this.options;

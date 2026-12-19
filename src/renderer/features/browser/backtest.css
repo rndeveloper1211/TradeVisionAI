@@ -115,3 +115,15 @@
   background: var(--tv-card);
   font-weight: 600;
 }
+.backtest-page input[type="number"] {
+  color: var(--tv-text);
+  background: var(--tv-card);
+  border: 1px solid var(--tv-border);
+  border-radius: 4px;
+  padding: 4px;
+  width: 88px;
+}
+.backtest-page .backtest-risk {
+  border-top: 1px solid var(--tv-border);
+  padding-top: 8px;
+}

@@ -109,14 +109,29 @@ export function backtestPlan(
         dayOpen(s.confirmed - 1) !== open
       )
         continue;
-      const result = settleSetup(s, bars, step, open + SESSION);
+      // Index R:R is a backtest-only override; never mutate toolbar signals.
+      const target =
+        req.mode === "index" && req.risk
+          ? Math.round(
+              (s.entry +
+                s.side * Math.abs(s.entry - s.stop) * req.risk.rewardRisk) *
+                100,
+            ) / 100
+          : s.target;
+      const result = settleSetup({ ...s, target }, bars, step, open + SESSION);
       const trade: BacktestTrade = {
         strategy: s.strategy,
         confirmed: s.confirmed,
         side: s.side,
         entry: s.entry,
         stop: s.stop,
-        target: s.target,
+        target,
+        ...(req.mode === "option-premium"
+          ? {
+              signalSpot: bars.find((b) => b.time === s.confirmed - step)
+                ?.close,
+            }
+          : {}),
         ...result,
       };
       trades.push(trade);
@@ -163,6 +178,7 @@ export function backtestPlan(
     stats: summarizeTrades(trades, req.layers),
     trades,
     markers: 0,
+    ...(req.risk ? { risk: req.risk } : {}),
   };
   if (!series.reference)
     report.markerIssue =
@@ -277,6 +293,7 @@ export async function runChartBacktest(
     trades: [],
     stats: [],
     markers: 0,
+    ...(req.risk ? { risk: req.risk } : {}),
   };
   let lastPlan: { report: BacktestReport; marks: Mark[] } | undefined;
   let lastSeries: Series | undefined;

@@ -7,7 +7,7 @@ import { dailySchema } from "../shared/daily-trade";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
 import { runChartBacktest } from "./browser/toolbar-backtest";
-import type { BacktestTraceEntry } from "./browser/backtest-trace";
+import { traceStep, type BacktestTraceEntry } from "./browser/backtest-trace";
 import { saveBacktestRun } from "./storage/backtest-reports";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
@@ -560,13 +560,17 @@ async function run() {
         if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
         plotting = true;
         const started = Date.now();
+        const option = command.mode === "option-premium" && !command.clear;
+        const effective = command.mode && !command.clear
+          ? { ...command, risk: command.risk ?? settings.backtestRisk, draw: option ? false : command.draw }
+          : command;
         const trace: BacktestTraceEntry[] = [];
         const save = async (chartBacktest?: Awaited<ReturnType<typeof runChartBacktest>>) => {
           if (command.clear) return {};
           try {
             const backtestFiles = await saveBacktestRun(
               join(app.getPath("userData"), "backtest-reports"),
-              { request: command, started, finished: Date.now(), trace, report: chartBacktest },
+              { request: effective, started, finished: Date.now(), trace, report: chartBacktest },
             );
             return { backtestFiles, backtestFileIssue: backtestFiles.issue };
           } catch {
@@ -574,7 +578,15 @@ async function run() {
           }
         };
         try {
-          const chartBacktest = await runChartBacktest(command, capture, entry => trace.push(entry));
+          const chartBacktest = await runChartBacktest(effective, capture, entry => trace.push(entry));
+          if (option && chartBacktest) {
+            chartBacktest.premium = await traceStep(entry => trace.push(entry), "premium-history",
+              () => indexScanner.historicalPremiumBacktest(chartBacktest, effective.risk ?? settings.backtestRisk, command.layers),
+              undefined, result => ({
+                verifiedSessions: result.coverage.filter(day => day.status === "verified").length,
+                trades: result.trades.filter(row => row.points !== undefined).length,
+              }));
+          }
           return { ok: true, chartBacktest, ...await save(chartBacktest) };
         } catch (caught) {
           report(caught);

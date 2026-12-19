@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { defaultZoom } from "../constants/workspace";
 import { strategies } from "../constants/catalog";
+import {
+  backtestRiskSchema,
+  defaultBacktestRisk,
+} from "../research/backtest-risk";
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const positive = z.number().finite().positive();
 const shortcut = z.string().regex(/^F(?:[1-9]|1[0-2])$/);
@@ -61,6 +65,7 @@ export const settingsSchema = z.object({
     stop: positive,
     capital: positive,
   }),
+  backtestRisk: backtestRiskSchema.default(defaultBacktestRisk),
   strategies: z.object(
     Object.fromEntries(strategies.map((name) => [name, strategy])) as Record<
       (typeof strategies)[number],
@@ -96,6 +101,7 @@ export const defaults: Settings = {
     stop: 8,
     capital: 25000,
   },
+  backtestRisk: defaultBacktestRisk,
   strategies: Object.fromEntries(
     strategies.map((name) => [name, { enabled: false, parameters: {} }]),
   ) as Settings["strategies"],
