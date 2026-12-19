@@ -345,3 +345,55 @@ it.each([1, 5] as const)(
     }
   },
 );
+
+it.each([60, 300])(
+  "settles SHORT dual touches by opening evidence only at %is",
+  (interval) => {
+    const short = { ...s, side: -1 as const, stop: 105, target: 90 };
+    const run = (price: number) =>
+      settleSetup(
+        short,
+        [bar(s.confirmed, price, 110, 85, 100)],
+        interval,
+        end,
+      );
+    expect(run(100)).toEqual({ outcome: "ambiguous", barTime: s.confirmed });
+    expect(run(108)).toMatchObject({ outcome: "stop", exit: 108, points: -8 });
+    expect(run(87)).toMatchObject({ outcome: "target", exit: 87, points: 13 });
+  },
+);
+
+it("plots a mirrored short ORB with identical results when drawings are disabled", () => {
+  const bars = orbDay(open).map((b) => ({
+    time: b.time,
+    open: 200 - b.open,
+    high: 200 - b.low,
+    low: 200 - b.high,
+    close: 200 - b.close,
+  }));
+  const data = { ...series, bars, reference: bars.map((b) => ({ ...b })) };
+  const request = { ...req, to: req.from };
+  const { report, marks } = backtestPlan(request, data);
+  expect(report.trades).toEqual([
+    expect.objectContaining({
+      strategy: "15m ORB",
+      side: -1,
+      entry: 96,
+      stop: 102,
+      target: 81,
+      outcome: "target",
+      points: 15,
+    }),
+  ]);
+  expect(marks).toContainEqual(
+    expect.objectContaining({
+      shape: "arrow_down",
+      points: [{ time: open + 3 * step, price: 96 }],
+    }),
+  );
+  expect(backtestPlan({ ...request, draw: false }, data)).toEqual({
+    report,
+    marks: [],
+  });
+  expect(() => backtestRange(req.to, req.from, series.asOf)).toThrow();
+});

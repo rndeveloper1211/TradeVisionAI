@@ -334,3 +334,44 @@ it("does not reuse a quote for ambiguous exchange tokens or unsupported instrume
   expect(stream.ticks.size).toBe(0);
   stream.close();
 });
+
+it("backs off after disconnect, resubscribes once and ignores detached socket events", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now * 1000);
+  const socket = () =>
+    Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: vi.fn(),
+      terminate: vi.fn(),
+    });
+  const first = socket(),
+    second = socket();
+  const create = vi.fn().mockReturnValueOnce(first).mockReturnValue(second);
+  const stream = new Stream(create);
+  const c = mapped();
+  const sync = (t: number) => stream.sync("fixture", c, ["NIFTY 50"], t);
+  const message = JSON.stringify({
+    mode: "quote",
+    instrument: "NIDX:11",
+    timestamp: now * 1000,
+    data: { close: 101 },
+  });
+  sync(now);
+  first.emit("message", message);
+  expect(stream.ticks.size).toBe(1);
+  first.emit("close");
+  expect(stream.status).toBe("Disconnected");
+  expect(stream.ticks.size + stream.developing.size).toBe(0);
+  sync(now + 1);
+  expect(create).toHaveBeenCalledOnce();
+  sync(now + 2);
+  sync(now + 3);
+  expect(second.send).toHaveBeenCalledOnce();
+  first.emit("message", message);
+  first.emit("error", new Error("late"));
+  expect(stream.status).toBe("Connected");
+  expect(stream.ticks.size).toBe(0);
+  second.emit("message", message);
+  expect(stream.ticks.get("NIFTY 50")?.price).toBe(101);
+  stream.close();
+});

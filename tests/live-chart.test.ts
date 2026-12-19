@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { liveKeys, liveWindow } from "../src/main/browser/live-chart";
 import type { chartAccess } from "../src/main/browser/daily-levels";
 
@@ -67,4 +67,74 @@ it("does not classify an earlier viewport on the current session as latest when 
   expect(
     liveKeys({ ...view, to: now - 60, last: 0, prices: [] }, now).latestVisible,
   ).toBe(true);
+});
+
+it.each([1, 3, 5, 15, 30, 60])(
+  "settles the final %im export at 15:30 IST after the feed delay",
+  async (minutes) => {
+    const end = open + 22500;
+    const step = minutes * 60;
+    const last = open + Math.floor(22499 / step) * step;
+    const resolution = String(minutes);
+    let scale = 1;
+    const access = (() => ({
+      chart: {
+        symbol: () => view.symbol,
+        resolution: () => resolution,
+        exportData: async () => ({
+          schema: [
+            { type: "time" },
+            ...["open", "high", "low", "close"].map((plotTitle) => ({
+              sourceType: "series",
+              plotTitle,
+            })),
+          ],
+          data: [[last * scale, 100, 103, 99, 101]],
+        }),
+      },
+    })) as unknown as typeof chartAccess;
+    const read = () =>
+      liveWindow(access, () => ({ ...view, resolution, to: end }));
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue((end + 1) * 1000);
+      expect((await read()).last).toBe(0);
+      clock.mockReturnValue((end + 2) * 1000);
+      const result = await read();
+      expect(result.last).toBe(last);
+      scale = 1000;
+      expect(await read()).toEqual(result);
+      expect(liveKeys(result, end + 2)).toMatchObject({
+        feed: "Closed",
+        candle: { time: end, close: 101 },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it.each([
+  { last: open + 1, prices: [100, 101, 99, 100] },
+  { last: open, prices: [100, 99, 98, 101] },
+])("rejects off-grid or impossible live OHLC", (row) => {
+  const keys = liveKeys({ ...view, ...row }, open + 80);
+  expect(keys.feed).toBe("Waiting");
+  expect(keys.candle).toBeUndefined();
+});
+
+it("does not expose weekend prices as a session candle", () => {
+  const saturday = open + 4 * 86400;
+  expect(
+    liveKeys(
+      {
+        ...view,
+        from: saturday,
+        to: saturday + 80,
+        last: saturday,
+        prices: [100, 101, 99, 100],
+      },
+      saturday + 80,
+    ).candle,
+  ).toBeUndefined();
 });
