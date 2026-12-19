@@ -1,0 +1,347 @@
+import { expect, it } from "vitest";
+import {
+  backtestRange,
+  dateOpen,
+  settleSetup,
+  summarizeTrades,
+  type BacktestTrade,
+} from "../src/shared/research/toolbar-backtest";
+import { backtestPlan } from "../src/main/browser/toolbar-backtest";
+import type {
+  ChartBacktestRequest,
+  Request,
+} from "../src/shared/research/request";
+import { chartSetups } from "../src/main/browser/strategy-adapter";
+import { evaluate, modules } from "../src/shared/research/engine";
+import { defaults } from "../src/shared/research/config";
+import { dayOpen, type Candle } from "../src/shared/chart-strategies";
+import { drawings } from "../src/main/browser/research";
+
+const open = dateOpen("2025-01-02"),
+  step = 300,
+  end = open + 22500;
+const s = {
+  strategy: "15m ORB",
+  confirmed: open + 4 * step,
+  side: 1 as const,
+  entry: 100,
+  stop: 95,
+  target: 110,
+};
+const bar = (
+  time: number,
+  open = 100,
+  high = 103,
+  low = 98,
+  close = 101,
+): Candle => ({ time, open, high, low, close });
+
+it("uses strict inclusive IST dates and bounds range", () => {
+  expect(open).toBe(Date.parse("2025-01-02T09:15:00+05:30") / 1000);
+  expect(backtestRange("2025-01-02", "2025-01-02", end)).toEqual({
+    from: open,
+    to: end,
+  });
+  expect(() => backtestRange("2025-02-30", "2025-03-02", end)).toThrow();
+  expect(() => backtestRange("2024-11-01", "2025-01-02", end)).toThrow();
+  expect(() => backtestRange("2025-01-03", "2025-01-03", end)).toThrow();
+});
+it("never settles the confirmation candle or a developing candle, and refuses gaps before a hit", () => {
+  const confirm = bar(s.confirmed - step, 100, 120, 90, 100);
+  const hit = bar(s.confirmed, 100, 110, 98, 105);
+  expect(settleSetup(s, [confirm, hit], step, s.confirmed + step - 1)).toEqual({
+    outcome: "active",
+    barTime: undefined,
+  });
+  expect(settleSetup(s, [confirm, hit], step, s.confirmed + step)).toEqual({
+    outcome: "target",
+    barTime: s.confirmed,
+    exit: 110,
+    points: 10,
+  });
+  expect(
+    settleSetup(
+      s,
+      [bar(s.confirmed + step, 100, 112, 98, 106)],
+      step,
+      s.confirmed + 2 * step,
+    ).outcome,
+  ).toBe("unavailable");
+});
+it("detects long and short stops and first hits without optimistic double touches", () => {
+  expect(
+    settleSetup(s, [bar(s.confirmed, 100, 110, 95, 101)], step, end),
+  ).toEqual({ outcome: "ambiguous", barTime: s.confirmed });
+  expect(
+    settleSetup(
+      s,
+      [
+        bar(s.confirmed, 100, 105, 95, 99),
+        bar(s.confirmed + step, 100, 112, 98, 110),
+      ],
+      step,
+      end,
+    ),
+  ).toEqual({ outcome: "stop", barTime: s.confirmed, exit: 95, points: -5 });
+  const short = { ...s, side: -1 as const, target: 90, stop: 105 };
+  expect(
+    settleSetup(short, [bar(s.confirmed, 100, 104, 89, 91)], step, end),
+  ).toEqual({ outcome: "target", barTime: s.confirmed, exit: 90, points: 10 });
+  expect(
+    settleSetup(short, [bar(s.confirmed, 100, 105, 90, 99)], step, end).outcome,
+  ).toBe("ambiguous");
+});
+it("uses the candle open when a gap establishes the first exit", () => {
+  expect(
+    settleSetup(s, [bar(s.confirmed, 93, 112, 92, 104)], step, end),
+  ).toEqual({ outcome: "stop", barTime: s.confirmed, exit: 93, points: -7 });
+  expect(
+    settleSetup(s, [bar(s.confirmed, 112, 115, 94, 100)], step, end),
+  ).toEqual({ outcome: "target", barTime: s.confirmed, exit: 112, points: 12 });
+});
+it("respects scalp cutoff, EOD, and never uses the next session", () => {
+  const scalp = { ...s, strategy: "Morning Scalp", confirmed: open + 100 * 60 };
+  const next = bar(open + 105 * 60, 100, 115, 98, 110);
+  expect(settleSetup(scalp, [bar(scalp.confirmed), next], step, end)).toEqual({
+    outcome: "expired",
+    barTime: scalp.confirmed,
+    exit: 101,
+    points: 1,
+  });
+  expect(
+    settleSetup(
+      { ...s, confirmed: end },
+      [bar(open + 86400, 100, 111, 98, 110)],
+      step,
+      end,
+    ).outcome,
+  ).toBe("no-entry");
+  expect(
+    settleSetup(
+      { ...s, confirmed: end - step },
+      [bar(end - step), bar(open + 86400, 100, 115, 98, 110)],
+      step,
+      end,
+    ),
+  ).toEqual({ outcome: "expired", barTime: end - step, exit: 101, points: 1 });
+});
+it("calculates net points and resolved win rate per strategy, excluding ambiguous and unavailable", () => {
+  const trades: BacktestTrade[] = [
+    { ...s, outcome: "target", points: 10 },
+    { ...s, outcome: "stop", points: -5 },
+    { ...s, outcome: "expired", points: 0 },
+    { ...s, outcome: "ambiguous" },
+    { ...s, outcome: "unavailable" },
+    { ...s, strategy: "FVG", outcome: "ambiguous" },
+  ];
+  const [orb, fvg] = summarizeTrades(trades, ["orb", "fvg"]);
+  expect(orb).toMatchObject({
+    setups: 5,
+    target: 1,
+    stop: 1,
+    expired: 1,
+    ambiguous: 1,
+    unavailable: 1,
+    wins: 1,
+    losses: 1,
+    breakeven: 1,
+    netPoints: 5,
+  });
+  expect(orb?.winRate).toBeCloseTo(100 / 3);
+  expect(fvg).toMatchObject({
+    setups: 1,
+    ambiguous: 1,
+    netPoints: null,
+    winRate: null,
+  });
+});
+const orbDay = (
+  start: number,
+  mode: "target" | "ambiguous" | "stop" = "target",
+) => {
+  const rows = Array.from({ length: 75 }, (_, i) =>
+    bar(start + i * step, 100, 102, 98, 100),
+  );
+  rows[3] = bar(start + 3 * step, 100, 105, 100, 104);
+  rows[4] =
+    mode === "target"
+      ? bar(start + 4 * step, 104, 120, 103, 115)
+      : mode === "ambiguous"
+        ? bar(start + 4 * step, 104, 119, 98, 110)
+        : bar(start + 4 * step, 104, 106, 97, 98);
+  return rows;
+};
+const friday = open + 86400,
+  monday = open + 4 * 86400,
+  tuesday = open + 5 * 86400;
+const tape = [
+  ...orbDay(open),
+  ...orbDay(friday, "ambiguous"),
+  ...orbDay(monday).slice(0, -1),
+  ...orbDay(tuesday),
+];
+const reference = tape.map((b) =>
+  b.time === tuesday + step ? { ...b, high: b.high + 1 } : b,
+);
+const series: Parameters<typeof backtestPlan>[1] = {
+  symbol: "NIFTY",
+  description: "NIFTY",
+  view: { resolution: "5", from: open, to: tuesday + 22500 },
+  bars: tape,
+  reference,
+  minutes: undefined,
+  developing: undefined,
+  comparison: undefined,
+  legend: undefined,
+  asOf: tuesday + 22502,
+  tab: "tab",
+};
+const req: ChartBacktestRequest = {
+  type: "chartBacktest",
+  from: "2025-01-02",
+  to: "2025-01-07",
+  layers: ["orb"],
+  tab: "tab",
+  draw: true,
+};
+it("counts only selected dates with independently complete matched candles and anchors actual exit labels", () => {
+  const { marks, report } = backtestPlan(req, series);
+  expect(report.coverage.map((d) => d.status)).toEqual([
+    "verified",
+    "verified",
+    "weekend",
+    "weekend",
+    "incomplete",
+    "mismatch",
+  ]);
+  expect(report.stats[0]).toMatchObject({
+    setups: 2,
+    target: 1,
+    ambiguous: 1,
+    netPoints: 15,
+    winRate: 100,
+  });
+  expect(report.trades.map((t) => t.outcome)).toEqual(["target", "ambiguous"]);
+  expect(marks).toContainEqual(
+    expect.objectContaining({
+      text: "15m ORB · TARGET HIT",
+      points: [{ time: open + 4 * step, price: 119 }],
+    }),
+  );
+  expect(marks).toContainEqual(
+    expect.objectContaining({
+      text: "15m ORB · AMBIGUOUS",
+      points: [{ time: friday + 4 * step, price: 110 }],
+    }),
+  );
+  expect(
+    marks.every((m) => [open, friday].includes(dayOpen(m.points[0]!.time))),
+  ).toBe(true);
+  const single = backtestPlan(
+    { ...req, from: "2025-01-03", to: "2025-01-03", draw: false },
+    series,
+  );
+  expect(single.report.stats[0]).toMatchObject({
+    setups: 1,
+    ambiguous: 1,
+    netPoints: null,
+  });
+  expect(single.marks).toEqual([]);
+  const partial = backtestPlan(
+    { ...req, from: "2025-01-02", to: "2025-01-02" },
+    { ...series, asOf: open + 3600 },
+  );
+  expect(partial.report.coverage[0]?.status).toBe("unfinished");
+  expect(partial.report.trades).toEqual([]);
+});
+it("historical target/SL annotations use the same settlement as the backtest and retain causal setups", () => {
+  const q: Request = {
+    type: "research",
+    mode: "Angel One",
+    follow: true,
+    indices: ["NIFTY 50"],
+    selected: [modules[0]!.name],
+    settings: defaults,
+    toolbar: true,
+    draw: true,
+    layers: ["orb"],
+    showHistory: true,
+  };
+  const bars = orbDay(open);
+  const full = evaluate(bars, end, defaults, q.selected, 5);
+  chartSetups(full, q);
+  for (let i = 1; i <= bars.length; i++) {
+    const clock = open + i * step;
+    const prefix = evaluate(bars, clock, defaults, q.selected, 5);
+    chartSetups(prefix, q);
+    expect(prefix.signals).toEqual(
+      full.signals.filter((sig) => sig.confirmed <= clock),
+    );
+  }
+  expect(drawings(full, q, true, undefined, true, true)).toContainEqual(
+    expect.objectContaining({
+      text: "15m ORB · TARGET HIT",
+      points: [{ time: open + 4 * step, price: 119 }],
+    }),
+  );
+});
+
+it.each([1, 5] as const)(
+  "matches closed-prefix toolbar detection for all five strategies on %im",
+  (minutes) => {
+    const step = minutes * 60;
+    const rows = Array.from({ length: 375 / minutes }, (_, i) =>
+      bar(open + i * step, 100, 101, 99, 100),
+    );
+    const add = (i: number, ohlc: number[]) => {
+      rows[i] = bar(open + i * step, ohlc[0], ohlc[1], ohlc[2], ohlc[3]);
+    };
+    const offset = minutes === 1 ? 16 : 0;
+    [
+      [100, 101, 99, 100],
+      [100, 107, 100, 106],
+      [106, 109, 104, 108],
+      [108, 109, 102, 105],
+      [105, 111, 104, 110],
+      [110, 122, 105, 120],
+      [120, 126, 118, 125],
+    ].forEach((v, i) => add(offset + i, v));
+    const big = minutes === 1 ? 40 : 30,
+      sweep = minutes === 1 ? 55 : 45;
+    add(big, [100, 104, 99.8, 103.9]);
+    add(big + 1, [103.9, 106, 100, 105]);
+    add(big + 2, [105, 121, 104, 120]);
+    add(sweep, [100, 100.8, 97, 100.5]);
+    add(sweep + 1, [100.5, 106, 100, 105]);
+    add(sweep + 2, [105, 107, 96, 98]);
+    const settings = { ...defaults, primary: minutes };
+    const req: Request = {
+      type: "research",
+      mode: "Angel One",
+      follow: true,
+      indices: ["NIFTY 50"],
+      selected: [modules[0]!.name],
+      settings,
+      toolbar: true,
+      draw: true,
+      layers: ["orb", "bigbar", "fvg", "sweep", "scalp"],
+    };
+    const full = evaluate(rows, end, settings, req.selected, minutes);
+    chartSetups(full, req);
+    expect([...new Set(full.signals.map((s) => s.strategy))].sort()).toEqual([
+      "15m ORB",
+      "Big Bar",
+      "FVG",
+      "Liquidity Sweep",
+      "Morning Scalp",
+    ]);
+    for (let i = 1; i <= rows.length; i++) {
+      const clock = open + i * step;
+      const prior = evaluate(rows, clock, settings, req.selected, minutes);
+      chartSetups(prior, req);
+      expect(prior.signals, "prefix " + i).toEqual(
+        full.signals.filter((s) => s.confirmed <= clock),
+      );
+    }
+  },
+);

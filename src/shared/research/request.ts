@@ -58,6 +58,19 @@ export type ChartHistoryReport = {
   compact?: boolean;
   issue?: string;
 };
+export const chartBacktestRequest = z
+  .object({
+    type: z.literal("chartBacktest"),
+    tab: z.string().uuid().optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    layers: z.array(z.enum(["orb", "bigbar", "sweep", "fvg", "scalp"])).max(5),
+    stopPoints: z.number().positive().max(100000).optional(),
+    draw: z.boolean(),
+    clear: z.boolean().optional(),
+  })
+  .strict();
+export type ChartBacktestRequest = z.infer<typeof chartBacktestRequest>;
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
   historical?: boolean;

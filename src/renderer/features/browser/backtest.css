@@ -1,0 +1,76 @@
+.toolbar-backtest {
+  flex: 0 0 auto;
+  max-height: min(42vh, 440px);
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tv-border);
+  background: var(--tv-card);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.toolbar-backtest header,
+.backtest-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.toolbar-backtest header {
+  justify-content: space-between;
+}
+.toolbar-backtest fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.toolbar-backtest label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.toolbar-backtest input[type="date"],
+.toolbar-backtest select {
+  color: var(--tv-text);
+  background: var(--tv-card);
+  border: 1px solid var(--tv-border);
+  border-radius: 4px;
+  padding: 4px;
+}
+.toolbar-backtest p {
+  color: var(--tv-muted);
+  margin: 5px 0;
+}
+.toolbar-backtest .backtest-warning {
+  color: var(--tv-warning);
+}
+.backtest-scroll {
+  overflow-x: auto;
+}
+.toolbar-backtest table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar-backtest th,
+.toolbar-backtest td {
+  text-align: right;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--tv-border);
+}
+.toolbar-backtest th:first-child,
+.toolbar-backtest td:first-child {
+  text-align: left;
+}
+.toolbar-backtest .backtest-target {
+  color: var(--tv-accent);
+}
+.toolbar-backtest .backtest-stop {
+  color: #bb3446;
+}
+.toolbar-backtest summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-weight: 600;
+}

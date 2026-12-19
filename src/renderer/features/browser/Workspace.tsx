@@ -1,4 +1,5 @@
 import { Candle, IndWatch } from "./IndWatch";
+import { BacktestPanel } from "./BacktestPanel";
 import type { CandleFeed } from "../../../shared/schemas/ipc";
 import {
   useEffect,
@@ -79,8 +80,10 @@ function LiveControls({
   id,
   state,
   send,
+  backtesting,
 }: {
   id: string;
+  backtesting: boolean;
   state: State;
   send: Send;
 }) {
@@ -138,6 +141,13 @@ function LiveControls({
     controls.previousSession = previousSession;
   }, [controls, selection, hybrid, showHistory, previousSession]);
   useEffect(() => {
+    if (backtesting) {
+      keys.current = {};
+      history.key = undefined;
+      setBar(undefined);
+      setFeed("Backtest · Toolbar updates paused");
+      return;
+    }
     if (loading) {
       keys.current = {};
       history.key = undefined;
@@ -507,6 +517,7 @@ function LiveControls({
   }, [
     enabled,
     loading,
+    backtesting,
     send,
     watch,
     hybrid,
@@ -539,7 +550,7 @@ function LiveControls({
     <>
       <Button
         size="small"
-        disabled={changing || loading || drawing}
+        disabled={backtesting || changing || loading || drawing}
         title="Reload the current Angel One index or CE/PE chart and show the latest session"
         onClick={async () => {
           setChanging(true);
@@ -562,7 +573,7 @@ function LiveControls({
       <select
         aria-label="Chart strategy source"
         value={hybrid ? "Hybrid" : "Angel One"}
-        disabled={!!enabled.length}
+        disabled={backtesting || !!enabled.length}
         onChange={(e) => {
           keys.current = {};
           setHybrid(e.target.value === "Hybrid");
@@ -575,6 +586,7 @@ function LiveControls({
         size="small"
         variant="primary"
         disabled={
+          backtesting ||
           changing ||
           loading ||
           (enabled.length === allLayers.length && !hidden.length)
@@ -588,7 +600,7 @@ function LiveControls({
         <Button
           size="small"
           aria-pressed={previousSession}
-          disabled={loading || changing}
+          disabled={backtesting || loading || changing}
           title="Plot all verified loaded trading sessions in the visible chart range; scroll or zoom to review older history"
           onClick={() => setPreviousSession((value) => !value)}
         >
@@ -599,7 +611,7 @@ function LiveControls({
         <Button
           size="small"
           aria-pressed={showHistory}
-          disabled={loading || changing}
+          disabled={backtesting || loading || changing}
           title="Latest session: active vs past references. Visible older sessions: compact per strategy vs every confirmed setup (zoom in when crowded)."
           onClick={() => setShowHistory((value) => !value)}
         >
@@ -609,7 +621,7 @@ function LiveControls({
       {!enabled.length && !watch && (
         <Button
           size="small"
-          disabled={loading}
+          disabled={backtesting || loading}
           onClick={() => {
             setFeed("Checking");
             setBar(undefined);
@@ -627,7 +639,7 @@ function LiveControls({
         <>
           <Button
             size="small"
-            disabled={changing}
+            disabled={backtesting || changing}
             onClick={() => {
               setWatch(false);
               setBar(undefined);
@@ -664,7 +676,7 @@ function LiveControls({
           <div key={group} style={{ display: "flex", alignItems: "center" }}>
             <Button
               size="small"
-              disabled={changing || loading}
+              disabled={backtesting || changing || loading}
               aria-pressed={on}
               title={hint}
               style={
@@ -683,7 +695,7 @@ function LiveControls({
               {status}
             </Button>
             <Icon
-              disabled={!on || changing || loading}
+              disabled={!on || backtesting || changing || loading}
               label={(visible ? "Hide " : "Show ") + label}
               onClick={() =>
                 applySelection({
@@ -758,6 +770,8 @@ export function Workspace({
 }) {
   const active = state.tabs.find((t) => t.id === state.active);
   const [indOpen, setIndOpen] = useState(false);
+  const [backtestTab, setBacktestTab] = useState<string>();
+  const backtesting = active?.url === chartUrl && active.id === backtestTab;
   const prefs = state.workspace;
   const full = state.window.fullscreen;
   const panelVisible = prefs.analysisVisible && !full;
@@ -1228,9 +1242,21 @@ export function Workspace({
               <SlidersHorizontal size={13} /> Settings
             </Button>
             {active?.url === chartUrl && (
+              <Button
+                size="small"
+                variant={backtesting ? "primary" : undefined}
+                aria-expanded={backtesting}
+                disabled={backtesting || active.loading}
+                onClick={() => setBacktestTab(active.id)}
+              >
+                Backtest
+              </Button>
+            )}
+            {active?.url === chartUrl && (
               <LiveControls
                 key={active.id}
                 id={active.id}
+                backtesting={backtesting}
                 state={state}
                 send={send}
               />
@@ -1286,6 +1312,15 @@ export function Workspace({
               Custom Chart
             </Button>
           </div>
+          {backtesting && active && (
+            <BacktestPanel
+              key={active.id}
+              tab={active.id}
+              stopPoints={state.settings.trading.stop}
+              send={send}
+              onClose={() => setBacktestTab(undefined)}
+            />
+          )}
           {indOpen && <IndWatch send={send} close={() => setIndOpen(false)} />}
           <div className="viewport" ref={area} data-viewport>
             {!active?.url && (

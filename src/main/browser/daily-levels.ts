@@ -87,6 +87,7 @@ type Chart = {
 export type DrawingGroup =
   | "research"
   | "history"
+  | "backtest"
   | "levels"
   | "orb"
   | "fvg"
@@ -130,7 +131,7 @@ export function setDrawingVisibility(
     const text = drawing.getProperties?.()?.text ?? "";
     const record = fvg.get(shape.id);
     const current =
-      (record?.layer === "history"
+      (record?.layer === "history" || record?.layer === "backtest"
         ? group === record.group
         : researchOnly
           ? record?.layer === "research" && group === record.group
@@ -224,7 +225,7 @@ export function chartAccess() {
         resolution: string;
         key: string;
         layer: DrawingGroup;
-        group?: Exclude<DrawingGroup, "research" | "history">;
+        group?: Exclude<DrawingGroup, "research" | "history" | "backtest">;
         current: boolean;
       }
     >

@@ -933,3 +933,59 @@ it("hides and restores one historical strategy layer without touching user or si
   expect(await toggle("orb", false, false)).toBe(1);
   expect([...visibility.values()]).toEqual([true, false, true]);
 });
+
+it("runs an explicit date-range backtest independent of the old viewport and clears only owned outcome marks", async () => {
+  const dates = [0, 1, 4].map((d) => start + d * 86400);
+  const tape = dates.flatMap((open) =>
+    Array.from({ length: 75 }, (_, i) => ({
+      time: open + i * 300,
+      open: i === 4 ? 104 : 100,
+      high: i === 3 ? 105 : i === 4 ? 120 : 102,
+      low: i === 3 ? 100 : i === 4 ? 103 : 98,
+      close: i === 3 ? 104 : i === 4 ? 115 : 100,
+    })),
+  );
+  const { capture, chart, shapes, labels } = fixture(0, {
+    bars: tape,
+    candles: tape,
+    time: start + 40 * 86400,
+  });
+  const { runChartBacktest } = await import(
+    "../src/main/browser/toolbar-backtest"
+  );
+  let visible = { from: dates[2]!, to: dates[2]! + 22500 };
+  chart.getVisibleRange = () => visible;
+  const navigate = vi.fn(async (v: { from: number; to: number }) => {
+    visible = v;
+  });
+  Object.assign(chart, { setVisibleRange: navigate });
+  shapes.set("user", [{ time: start, price: 999 }]);
+  const request = {
+    type: "chartBacktest" as const,
+    tab: "tab",
+    from: "2025-01-02",
+    to: "2025-01-03",
+    layers: ["orb" as const],
+    draw: true,
+  };
+  const report = await runChartBacktest(request, capture);
+  expect(navigate).toHaveBeenCalledWith(
+    { from: start, to: dates[1]! + 22500 },
+    { rejectByTimeout: 10000 },
+  );
+  expect(report?.coverage.map((d) => d.status)).toEqual([
+    "verified",
+    "verified",
+  ]);
+  expect(report?.stats[0]).toMatchObject({
+    setups: 2,
+    target: 2,
+    netPoints: 30,
+  });
+  expect(report?.markers).toBe(4);
+  expect(
+    [...labels.values()].filter((t) => t.endsWith("TARGET HIT")),
+  ).toHaveLength(2);
+  await runChartBacktest({ ...request, clear: true }, capture);
+  expect([...shapes.keys()]).toEqual(["user"]);
+});

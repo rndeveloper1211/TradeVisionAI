@@ -18,6 +18,10 @@ import type {
   ToolbarLayer,
 } from "../../shared/research/request";
 import { marketStructure } from "../../shared/research/chart-structure";
+import {
+  settleSetup,
+  outcomeText,
+} from "../../shared/research/toolbar-backtest";
 import { session } from "./indstocks";
 import {
   compactMarks,
@@ -195,7 +199,13 @@ export function drawings(
   }
   const step = req.settings.primary * 60;
   const signals = run.signals.filter(
-    (v) => v.confirmed > dayOpen(last.time) && visible(signalLayer(v.strategy)),
+    (v) =>
+      v.confirmed > dayOpen(last.time) &&
+      visible(signalLayer(v.strategy)) &&
+      (!req.toolbar ||
+        req.showHistory ||
+        previous ||
+        settleSetup(v, run.today, step, last.time + step).outcome === "active"),
   );
   for (const s of req.toolbar
     ? toolbarSignals(
@@ -206,11 +216,17 @@ export function drawings(
       )
     : signals.slice(-5)) {
     const t = s.confirmed - step;
-    const outcome = signalOutcome(s, run.today);
+    const settlement = req.toolbar
+      ? settleSetup(s, run.today, step, last.time + step)
+      : undefined;
+    const outcome = settlement ? undefined : signalOutcome(s, run.today);
     const invalid =
       outcome &&
       (s.side === 1 ? outcome.low <= s.stop : outcome.high >= s.stop);
-    const end = Math.max(t, Math.min(last.time, outcome?.time ?? last.time));
+    const end = Math.max(
+      t,
+      Math.min(last.time, settlement?.barTime ?? outcome?.time ?? last.time),
+    );
     const group = signalLayer(s.strategy);
     const name =
       (previous ? "Historical ref · " : chartOnly ? "Chart-only ref · " : "") +
@@ -259,7 +275,23 @@ export function drawings(
         palette.target,
         group,
       );
-    if (invalid) label("Invalidated", end, s.stop, palette.stop, group);
+    if (settlement && (previous || req.showHistory)) {
+      label(
+        s.strategy + " · " + outcomeText[settlement.outcome],
+        settlement.barTime ?? t,
+        settlement.exit ??
+          (settlement.outcome === "ambiguous"
+            ? run.today.find((b) => b.time === settlement.barTime)?.close
+            : undefined) ??
+          s.entry,
+        settlement.outcome === "target"
+          ? palette.target
+          : settlement.outcome === "stop"
+            ? palette.stop
+            : palette.warning,
+        group,
+      );
+    } else if (invalid) label("Invalidated", end, s.stop, palette.stop, group);
   }
   return req.toolbar ? compactMarks(marks, run.bars, step, view) : marks;
 }
@@ -270,7 +302,7 @@ export async function overlay(
   marks: Mark[],
   symbol?: string,
   minutes?: number,
-  layer: "research" | "structure" | "history" = "research",
+  layer: "research" | "structure" | "history" | "backtest" = "research",
   view?: { from: number; to: number },
 ) {
   const current = await capture.verify();
