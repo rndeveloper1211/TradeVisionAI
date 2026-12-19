@@ -17,6 +17,7 @@ export type HistoricalContract = {
   strike: number;
   side: "CE" | "PE";
   lotSize: number;
+  lotSource?: "NSE expiry bhavcopy";
   securityId?: string;
   expired: boolean;
 };

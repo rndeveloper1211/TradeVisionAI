@@ -148,6 +148,22 @@ it("adds an expiry hint only to rejected profiles without exposing claims", asyn
     request.mockRestore();
   }
 });
+it("preserves the cause of a failed candle request across cached risk replays", async () => {
+  const request = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new DOMException("private", "TimeoutError"));
+  try {
+    const broker = new Broker("fixture");
+    const open = dateOpen("2026-12-18");
+    const bars = await broker.read("test", "NFO_123", open);
+    expect(broker.failureFor(bars)).toContain("timed out");
+    expect(await broker.read("again", "NFO_123", open)).toBe(bars);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(broker.rows)).not.toContain("private");
+  } finally {
+    request.mockRestore();
+  }
+});
 it("offline discovery cannot make a network call", async () => {
   const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error());
   try {

@@ -67,8 +67,8 @@ const now = Math.floor(Date.now() / 1000),
   today = sessionDate(now);
 const fixed = { from: "2026-12-12", to: "2026-12-18" };
 const notes = [
-  "# INDmoney-only paper verification",
-  "No verified Angel One candle export supplied. No hybrid comparison.",
+  "# INDmoney-only candle replay",
+  "No verified Angel One candle export supplied. No hybrid comparison. Expired NIFTY lot metadata may come from NSE. See lotSource in trade-details.csv.",
   "Independent setups may overlap. No portfolio return. Blank metrics are undefined. Drawdown and losing streaks require non-overlapping trades. Fewer than 30 resolved trades are flagged as small samples.",
   "Times are Unix seconds. Baseline is one historical lot, 10 premium points, 1:2, zero costs. Sensitivity uses illustrative INR 40 round trip and/or 0.50 points per side. Index stops follow toolbar defaults. 15m and 30m settlement unsupported.",
 ];
@@ -103,7 +103,7 @@ async function resolve(
   if (!contract) return missing("No verified ATM contract");
   const key = past ? contract.symbol : "NFO_" + contract.securityId;
   const bars = await b.read("Replay " + contract.symbol, key, open, !!past);
-  return { contract, bars };
+  return { contract, bars, reason: b.failureFor(bars) };
 }
 function evidence(c?: Candle) {
   return c ? [c.time, c.open, c.high, c.low, c.close].join(" ") : "";
@@ -150,6 +150,7 @@ async function run(
       valid: bars.length,
       missing: weekend ? 0 : 375 / minutes - bars.length,
       setups: setups.length,
+      reason: b.failureFor(bars),
     });
     for (const s of setups) {
       const source = await resolve(b, s, open, datesOk);
@@ -232,6 +233,7 @@ async function run(
         strike: c?.strike,
         side: c?.side,
         lot: c?.lotSize,
+        lotSource: c ? (c.lotSource ?? "INDstocks") : undefined,
         quantity: p?.quantity,
         entry: t.entry,
         stop: t.stop,
@@ -256,7 +258,13 @@ async function run(
   for (const risk of risks) {
     const trades = inputs.map(({ s, source }) =>
       source.contract
-        ? replayPremiumTrade(s, source.contract, source.bars, risk)
+        ? source.reason
+          ? {
+              ...premiumBase(s),
+              contract: source.contract,
+              reason: source.reason,
+            }
+          : replayPremiumTrade(s, source.contract, source.bars, risk)
         : {
             ...premiumBase(s),
             ...(s.confirmed >= premiumCutoff(s)
@@ -327,8 +335,29 @@ async function main() {
   const b = new Broker(offline ? "" : pastedToken(buf.toString("utf8")) || " ");
   buf.fill(0);
   let result = "NOT TESTED";
+  let reported = 0;
+  function checkpoint() {
+    for (const row of b.rows.slice(reported)) {
+      const sanitized = {
+        ...row,
+        http: row.http || null,
+        ms: row.status === "NOT TESTED" ? null : row.ms,
+      };
+      csv("api-verification.csv", sanitized);
+      appendFileSync(
+        file("api-verification.txt"),
+        JSON.stringify(sanitized) + "\n",
+      );
+    }
+    reported = b.rows.length;
+    writeFileSync(
+      file("final-backtest-report.md"),
+      [notes[0], "Run in progress", ...notes.slice(1)].join("\n\n") + "\n",
+    );
+  }
   try {
     await b.probe(dateOpen(fixed.to), today);
+    checkpoint();
     if (!offline) {
       result = "FAIL";
       if (b.verified && b.ids.has("NIFTY 50") && !b.halted) {
@@ -340,13 +369,17 @@ async function main() {
           5,
           await b.dates(fixed.from, fixed.to, today),
         );
+        checkpoint();
         if (ok) {
           result = "PASS";
           for (const period of ["30d", "90d", "6m", "1y"] as const) {
             const { from, to } = presetRange(period, now);
             const dates = await b.dates(from, to, today);
             for (const m of [5, 1] as const)
-              if (!b.halted) await run(b, period, from, to, m, dates);
+              if (!b.halted) {
+                await run(b, period, from, to, m, dates);
+                checkpoint();
+              }
             if (b.halted) break;
           }
           if (b.rows.some((r) => r.status !== "PASS")) result = "PARTIAL";
@@ -369,24 +402,7 @@ async function main() {
           firstFailure.reason,
         ].join(" · "),
       );
-    for (const row of b.rows)
-      csv("api-verification.csv", {
-        ...row,
-        http: row.http || null,
-        ms: row.status === "NOT TESTED" ? null : row.ms,
-      });
-    writeFileSync(
-      file("api-verification.txt"),
-      b.rows
-        .map((r) =>
-          JSON.stringify({
-            ...r,
-            http: r.http || null,
-            ms: r.status === "NOT TESTED" ? null : r.ms,
-          }),
-        )
-        .join("\n"),
-    );
+    checkpoint();
     for (const name of [summary, comparison, frames, daily, details, coverage])
       if (!headers.has(name))
         writeFileSync(

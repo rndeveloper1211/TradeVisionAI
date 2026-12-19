@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { loadNiftyLots, type LotLoader } from "./nse-lots";
 import { dayOpen } from "../../shared/chart-strategies";
 import { prefix, type Index, type Bar } from "../../shared/indices";
 import {
@@ -48,9 +49,58 @@ const contractSchema = z.object({
     .regex(/^[1-9]\d{0,11}$/)
     .optional(),
 });
+// INDstocks can omit every expired lot size. Validate identifiers first and
+// use only the exact expiry, strike and side in the NSE expiry-day contract file.
+type ChainRow = z.infer<typeof chainRow>;
+const chainRow = contractSchema.partial({ lot_size: true });
+type Excluded = Pick<HistoricalContract, "strike" | "side">;
+type Chain = HistoricalContract[] & { excluded?: Excluded[] };
+async function settleCatalog(
+  rows: ChainRow[],
+  index: Index,
+  expiry: string,
+  expired: boolean,
+  loader: LotLoader,
+): Promise<Chain> {
+  if (!rows.length) throw new CatalogError("Empty contract catalog.");
+  const missing = rows.some((r) => r.lot_size === undefined);
+  if (!missing || !expired || index !== "NIFTY 50") {
+    const strict = z.array(contractSchema).safeParse(rows);
+    if (!strict.success)
+      throw new CatalogError(catalogIssues(strict.error, { data: rows }));
+    return validateOptionContracts(strict.data, index, expiry, expired);
+  }
+  const { lots } = await loader(expiry).catch(() => {
+    throw new PremiumHistoryError(
+      "NSE expiry-day lot metadata unavailable for " + expiry + ".",
+    );
+  });
+  const excluded: Excluded[] = [];
+  const matched: z.infer<typeof contractSchema>[] = [];
+  const recovered = new Set<string>();
+  for (const row of rows) {
+    if (row.expiry !== expiry)
+      throw new CatalogError("Expired option expiry mismatch.");
+    const lot = lots.get(row.strike_price + row.option_type);
+    if (lot === undefined) {
+      excluded.push({ strike: row.strike_price, side: row.option_type });
+      continue;
+    }
+    if (row.lot_size !== undefined && row.lot_size !== lot)
+      throw new CatalogError("Conflicting historical lot sizes.");
+    if (row.lot_size === undefined) recovered.add(row.trading_symbol);
+    matched.push(contractSchema.parse({ ...row, lot_size: lot }));
+  }
+  if (!matched.length) throw new CatalogError("No exact NSE lot matches.");
+  const contracts = validateOptionContracts(matched, index, expiry, true);
+  for (const c of contracts)
+    if (recovered.has(c.symbol)) c.lotSource = "NSE expiry bhavcopy";
+  return Object.assign(contracts, { excluded });
+}
+
 const expiredResponse = z.object({
   status: z.literal("success"),
-  data: z.array(contractSchema).max(4000),
+  data: z.array(chainRow).max(4000),
 });
 const liveResponse = z.object({
   status: z.literal("success"),
@@ -58,7 +108,7 @@ const liveResponse = z.object({
     count: z.number().int().min(0).max(4000),
     page: z.number().int().positive(),
     page_size: z.number().int().positive(),
-    instruments: z.array(contractSchema).max(100),
+    instruments: z.array(chainRow).max(100),
   }),
 });
 const months = [
@@ -133,7 +183,7 @@ export function validateOptionContracts(
 }
 
 export function chooseHistoricalContract(
-  contracts: readonly HistoricalContract[],
+  contracts: readonly HistoricalContract[] & { excluded?: readonly Excluded[] },
   signal: BacktestTrade,
 ) {
   const spot = signal.signalSpot;
@@ -150,9 +200,21 @@ export function chooseHistoricalContract(
     spot > eligible.at(-1)!.strike
   )
     return;
-  return eligible.reduce((a, b) =>
+  const selected = eligible.reduce((a, b) =>
     Math.abs(b.strike - spot) <= Math.abs(a.strike - spot) ? b : a,
   );
+  // A missing lot on the actual ATM leg must never shift entry to its neighbor.
+  if (
+    contracts.excluded?.some(
+      (c) =>
+        c.side === side &&
+        (Math.abs(c.strike - spot) < Math.abs(selected.strike - spot) ||
+          (Math.abs(c.strike - spot) === Math.abs(selected.strike - spot) &&
+            c.strike >= selected.strike)),
+    )
+  )
+    return;
+  return selected;
 }
 
 // The provider limits expired expiry queries to one year. Bound discovery to
@@ -278,16 +340,22 @@ export async function catalog(
   expiry: string,
   isExpired: boolean,
   onRejected?: (reason: string) => void,
+  loader: LotLoader = loadNiftyLots,
 ) {
   const common = {
     underlying: underlying[index],
     segment: "DERIVATIVE",
     instrument_type: "OPTIDX",
   };
-  const validate = (rows: z.infer<typeof contractSchema>[]) => {
-    if (!rows.length) throw new CatalogError("Empty contract catalog.");
-    return validateOptionContracts(rows, index, expiry, isExpired);
-  };
+  let cached: ReturnType<LotLoader> | undefined;
+  const validate = (rows: ChainRow[]) =>
+    settleCatalog(
+      rows,
+      index,
+      expiry,
+      isExpired,
+      (d) => (cached ??= loader(d)),
+    );
   if (isExpired) {
     const response = await get("instruments/expired/contracts", {
       ...common,
@@ -306,7 +374,7 @@ export async function catalog(
     try {
       if (!parsed.success)
         throw new CatalogError(catalogIssues(parsed.error, response));
-      return validate(parsed.data.data);
+      return await validate(parsed.data.data);
     } catch (e) {
       if (!(e instanceof CatalogError)) throw e;
       onRejected?.(e.message);
@@ -314,7 +382,7 @@ export async function catalog(
   }
   // The provider also supports paginated expired search. Fetch this expiry
   // independently, with no modern IDs or cross-catalog mixing.
-  const rows: z.infer<typeof contractSchema>[] = [];
+  const rows: ChainRow[] = [];
   let count: number | undefined;
   for (let page = 1; page <= 40; page++) {
     const raw = await get(

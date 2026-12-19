@@ -12,6 +12,7 @@ import {
   failureReason,
   expiredExpiryWindows,
 } from "../src/main/indices/historical-options";
+import { loadNiftyLots, archivePath } from "../src/main/indices/nse-lots";
 import { underlying } from "../src/main/indices/chain";
 import { indices, prefix } from "../src/shared/indices";
 import { sessionDate, dateOpen } from "../src/shared/research/toolbar-backtest";
@@ -70,6 +71,10 @@ export class Broker {
   ids = new Map<string, string>();
   chains = new Map<string, HistoricalContract[]>();
   candles = new Map<string, Candle[]>();
+  private candleFailures = new WeakMap<Candle[], string>();
+  failureFor(bars: Candle[]) {
+    return this.candleFailures.get(bars);
+  }
   old: string[] = [];
   live: string[] = [];
   verified = false;
@@ -226,6 +231,9 @@ export class Broker {
         else if (r.missing) r.reason = "Incomplete session";
       },
     );
+    const attempt = this.rows.at(-1);
+    if (!bars.length && attempt?.reason)
+      this.candleFailures.set(bars, attempt.reason);
     this.candles.set(cache, bars);
     return bars;
   }
@@ -257,6 +265,7 @@ export class Broker {
     if (cached) return cached;
     let rows: HistoricalContract[] = [];
     const first = this.rows.length;
+    let active: ReturnType<typeof audit> | undefined;
     try {
       rows = await catalog(
         async (path, q) => {
@@ -270,6 +279,7 @@ export class Broker {
             path,
             q,
             (raw, r) => {
+              active = r;
               data = raw;
               const list = (raw as { data: unknown }).data;
               r.records = Array.isArray(list)
@@ -285,13 +295,41 @@ export class Broker {
         expiry,
         isOld,
         (reason) => {
-          const rejected = this.rows.at(-1)!;
+          const rejected = active!;
           rejected.status = "FAIL";
           rejected.reason = reason;
         },
+        async (date) => {
+          const r = audit(
+            "NSE historical lot metadata",
+            "https://nsearchives.nseindia.com" + archivePath(date),
+            "",
+          );
+          this.rows.push(r);
+          const start = performance.now();
+          try {
+            const result = await loadNiftyLots(
+              date,
+              (status) => (r.http = status),
+            );
+            r.records = result.rows;
+            r.detail = result.lots.size + " NIFTY option lots for " + date;
+            r.status = "PASS";
+            return result;
+          } catch {
+            r.status = "FAIL";
+            r.reason = "NSE archive unavailable or invalid";
+            throw Error(r.reason);
+          } finally {
+            r.ms = Math.round(performance.now() - start);
+          }
+        },
       );
+      if (active && rows.some((c) => c.lotSource))
+        active.detail =
+          rows.length + " verified contracts after exact NSE lot matching";
     } catch (error) {
-      const r = this.rows.slice(first).at(-1);
+      const r = active ?? this.rows.slice(first).at(-1);
       if (r?.status === "PASS") {
         r.status = "FAIL";
         r.reason =
