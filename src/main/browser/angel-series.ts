@@ -17,6 +17,7 @@ async function readSeries(
   windowInfo: typeof chartWindow,
   primary: number | null,
   lower: boolean,
+  viewport = false,
 ) {
   const view = windowInfo(access);
   const { chart, feed, symbol } = access();
@@ -27,7 +28,22 @@ async function readSeries(
   const description = chart.symbolExt()?.description ?? "";
   if (!chart.exportData) throw Error("Named chart series unavailable.");
   const to = Math.floor(Date.now() / 1000);
-  const from = Math.floor((to + 19800) / 86400) * 86400 + 13500 - 6 * 86400;
+  const open = (t: number) => Math.floor((t + 19800) / 86400) * 86400 + 13500;
+  const minutesPerBar = Number(view.resolution);
+  const perDay = Math.ceil(375 / minutesPerBar);
+  const warmupDays = viewport ? Math.max(6, 2 * Math.ceil(30 / perDay) + 2) : 6;
+  const from = (viewport ? open(view.from) : open(to)) - warmupDays * 86400;
+  const until = viewport ? Math.min(to, open(view.to) + 22500) : to;
+  if (
+    viewport &&
+    (minutesPerBar > 375 ||
+      until <= from ||
+      open(view.to) - open(view.from) > 180 * 86400 ||
+      Math.ceil((until - from) / 86400) * perDay > 15000)
+  )
+    throw Error(
+      "Zoom in: viewport history supports up to 180 calendar days and 15,000 candles including warm-up.",
+    );
   let exportTimer: ReturnType<typeof setTimeout> | undefined;
   const { schema, data } = await Promise.race([
     chart.exportData({
@@ -35,7 +51,7 @@ async function readSeries(
       includeSeries: true,
       includedStudies: [],
       from,
-      to,
+      to: until,
     }),
     new Promise<never>((_, reject) => {
       exportTimer = setTimeout(
@@ -58,7 +74,9 @@ async function readSeries(
     const [time, open, high, low, close, volume] = positions.map((i) => r[i]);
     return { time, open, high, low, close, volume: volume ?? undefined };
   });
-  const history = async (resolution: string, since: number) => {
+  if (viewport && bars.length > 15000)
+    throw Error("Zoom in: too many chart candles.");
+  const history = async (resolution: string, since: number, end = to) => {
     if (!feed?.getBars || !feed.resolveSymbol) return;
     return new Promise<typeof bars | undefined>((resolve) => {
       const timer = setTimeout(() => resolve(undefined), 10000);
@@ -75,9 +93,10 @@ async function readSeries(
               resolution,
               {
                 from: since,
-                to,
+                to: end,
                 countBack:
-                  (Math.ceil((to - since) / 86400) * 375) / Number(resolution),
+                  Math.ceil((end - since) / 86400) *
+                  Math.ceil(375 / Number(resolution)),
                 firstDataRequest: false,
               },
               (rows) => {
@@ -92,7 +111,7 @@ async function readSeries(
                       close: b.close,
                       volume: b.volume,
                     }))
-                    .filter((b) => b.time >= since && b.time <= to),
+                    .filter((b) => b.time >= since && b.time <= end),
                 );
               },
               fail,
@@ -105,12 +124,54 @@ async function readSeries(
       );
     });
   };
-  const [reference, minutes] = await Promise.all([
-    history(view.resolution, from),
-    lower && view.resolution !== "1"
-      ? history("1", from + 6 * 86400)
-      : undefined,
-  ]);
+  let reference: typeof bars | undefined;
+  let minutes: typeof bars | undefined;
+  if (viewport) {
+    // Bound pages by candle count; fetch only chart-loaded date ranges.
+    // An unavailable page does not masquerade as verified candles.
+    const ranges: [number, number][] = [];
+    const page = Math.max(1, Math.min(30, Math.floor(2500 / perDay))) * 86400;
+    for (let cursor = from; cursor < until; cursor += page) {
+      const end = Math.min(cursor + page, until);
+      if (
+        bars.some((b) => {
+          const t = b.time! > 1e11 ? b.time! / 1000 : b.time!;
+          return t >= cursor && t < end;
+        })
+      )
+        ranges.push([cursor, end]);
+    }
+    reference = [];
+    let answered = false;
+    for (let i = 0; i < ranges.length; i += 2) {
+      if (Date.now() / 1000 - to > 20)
+        throw Error("Viewport history timed out. Zoom in and retry.");
+      const pages = await Promise.all(
+        ranges.slice(i, i + 2).map(([a, b]) => history(view.resolution, a, b)),
+      );
+      for (const rows of pages)
+        if (rows) {
+          answered = true;
+          reference.push(...rows);
+        }
+      if (reference.length > 15000)
+        throw Error("Zoom in: too many broker candles.");
+    }
+    if (!answered) reference = undefined;
+    const current = windowInfo(access);
+    if (
+      open(current.from) !== open(view.from) ||
+      open(current.to) !== open(view.to)
+    )
+      throw Error("Chart viewport changed. Retry history.");
+  } else {
+    [reference, minutes] = await Promise.all([
+      history(view.resolution, from),
+      lower && view.resolution !== "1"
+        ? history("1", from + 6 * 86400)
+        : undefined,
+    ]);
+  }
   if (
     chart.symbol() !== symbol ||
     chart.resolution?.() !== view.resolution ||
@@ -118,7 +179,17 @@ async function readSeries(
     access().symbol !== symbol
   )
     throw Error("Chart changed during read.");
-  return { symbol, description, view, bars, reference, minutes, from, to };
+  return {
+    symbol,
+    description,
+    view,
+    bars,
+    reference,
+    minutes,
+    from,
+    to,
+    until,
+  };
 }
 const candle = z.object({
   time: z.number(),
@@ -145,6 +216,11 @@ const series = z.object({
   minutes: z.array(candle).max(375).optional(),
   from: z.number().int(),
   to: z.number().int(),
+  until: z.number().int().optional(),
+});
+const viewportSeries = series.extend({
+  bars: z.array(candle).max(15000),
+  reference: z.array(candle).max(15000).optional(),
 });
 
 // Angel export and its datafeed can return seconds or milliseconds, exact
@@ -156,15 +232,19 @@ export function normalizeAngelBars(
   clock: number,
   step: number,
   source: string,
+  allowShortClose = false,
 ) {
   const byTime = new Map<number, Candle>();
   for (const row of rows) {
     const time = row.time > 1e11 ? row.time / 1000 : row.time;
     if (!Number.isSafeInteger(time) || time <= 0)
       throw Error(`${source}: invalid candle timestamp`);
-    if (time < from || time + step > clock - 2) continue;
-    const start = dayOpen(time),
-      delta = time - start;
+    const start = dayOpen(time);
+    const close = allowShortClose
+      ? Math.min(time + step, start + 22500)
+      : time + step;
+    if (time < from || close > clock - 2) continue;
+    const delta = time - start;
     if (
       delta < 0 ||
       delta >= 22500 ||
@@ -176,7 +256,7 @@ export function normalizeAngelBars(
         .toISOString()
         .slice(0, 16)
         .replace("T", " ") + " IST";
-    if (delta % step || delta + step > 22500)
+    if (delta % step || (!allowShortClose && delta + step > 22500))
       throw Error(`${source}: off-grid candle at ${stamp}`);
     if (
       prices.some((key) => !Number.isFinite(row[key]) || row[key] <= 0) ||
@@ -202,7 +282,9 @@ export function normalizeAngelBars(
           : undefined,
     });
   }
-  return validateBars([...byTime.values()], clock - 2, step);
+  return allowShortClose
+    ? [...byTime.values()].sort((a, b) => a.time - b.time)
+    : validateBars([...byTime.values()], clock - 2, step);
 }
 export function identifyIndex(name: string) {
   const normalized = name.toUpperCase().replace(/[ -]/g, "");
@@ -222,6 +304,7 @@ export async function readVerifiedChart(
   capture: Capture,
   primary: number | null,
   lower: boolean,
+  viewport = false,
 ) {
   const live = await capture.verify(undefined, false, true);
   if (live.source !== "angel-one")
@@ -237,14 +320,16 @@ export async function readVerifiedChart(
       primary +
       "," +
       lower +
+      "," +
+      viewport +
       ")",
   );
-  const data = series.parse(raw);
+  const data = (viewport ? viewportSeries : series).parse(raw);
   const after = await capture.verify();
   if (
     after.wc !== live.wc ||
     after.version !== live.version ||
-    Math.abs(data.to - Date.now() / 1000) > 18
+    Math.abs(data.to - Date.now() / 1000) > (viewport ? 32 : 18)
   )
     throw Error("Chart changed or response expired.");
   const step = Number(data.view.resolution) * 60;
@@ -253,21 +338,26 @@ export async function readVerifiedChart(
     ...b,
     time: b.time > 1e11 ? b.time / 1000 : b.time,
   }));
+  const within = (b: Candle) =>
+    !viewport ||
+    (b.time > 1e11 ? b.time / 1000 : b.time) < (data.until ?? data.to);
   const bars = normalizeAngelBars(
-    chartRows,
+    chartRows.filter(within),
     data.from,
     data.to,
     step,
     "Angel chart export",
+    viewport,
   );
   const reference =
     data.reference &&
     normalizeAngelBars(
-      data.reference,
+      data.reference.filter(within),
       data.from,
       data.to,
       step,
       "Angel broker history",
+      viewport,
     );
   const volumes = new Map(reference?.map((b) => [b.time, b.volume]));
   for (const b of bars) if (b.volume !== volumes.get(b.time)) delete b.volume;
@@ -291,6 +381,7 @@ export async function readVerifiedChart(
     symbol: data.symbol,
     view: data.view,
     bars,
+    reference,
     minutes,
     developing: chartRows.find(
       (b) =>

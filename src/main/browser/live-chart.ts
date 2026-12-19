@@ -118,6 +118,9 @@ export function liveKeys(
   // Allow the feed a short settlement delay. Historical views do not tick.
   const elapsed = Math.max(0, Math.min(22500, now - open - 2));
   const today = to >= open && from < open + 22500;
+  const completed =
+    elapsed === 22500 ? Math.ceil(elapsed / step) : Math.floor(elapsed / step);
+  const latestExpected = open + Math.max(0, completed - 1) * step;
   const viewport = [
     symbol,
     resolution,
@@ -142,6 +145,16 @@ export function liveKeys(
     symbol,
     resolution,
     candle,
+    historyRange: JSON.stringify([
+      symbol,
+      resolution,
+      Math.floor((from + 19800) / 86400),
+      Math.floor((to + 19800) / 86400),
+    ]),
+    historyClose: today
+      ? JSON.stringify([day, tick(step), last, ...prices])
+      : "historical",
+    latestVisible: today && to >= Math.max(last, latestExpected),
     feed:
       to < open
         ? "History"

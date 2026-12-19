@@ -664,33 +664,53 @@ function emaPaths(
 
 // Runs inside the chart document. Reconcile only this symbol's temporary strategy layer.
 export async function syncLayer(
-  layer: "fvg" | "research" | "structure" | PriceMode,
+  layer: "fvg" | "research" | "history" | "structure" | PriceMode,
   access: typeof chartAccess,
   marks: Mark[],
   symbol: string,
   resolution: string,
+  viewport?: { from: number; to: number },
 ) {
   const { chart, fvg } = access();
-  const check = () => {
+  const verifyGeometry =
+    layer === "research" || layer === "structure" || layer === "history";
+  const check = (checkView = true) => {
     if (
       chart.symbol() !== symbol ||
       chart.resolution?.() !== resolution ||
       chart.chartType?.() !== 1
     )
       throw Error("Chart changed. Retry chart scan.");
+    if (checkView && viewport) {
+      const current = chart.getVisibleRange?.();
+      const day = (t: number) => Math.floor((t + 19800) / 86400);
+      if (
+        !current ||
+        day(current.from) !== day(viewport.from) ||
+        day(Math.min(current.to, Math.floor(Date.now() / 1000))) !==
+          day(viewport.to)
+      )
+        throw Error("Chart viewport changed. Retry history.");
+    }
   };
   check();
-  if (layer === "research" || layer === "structure") {
+  if (verifyGeometry) {
     const registry = fvg as typeof fvg & {
       watch?: number;
       structureWatch?: number;
+      historyWatch?: number;
     };
-    const timer = layer === "research" ? "watch" : "structureWatch";
+    const timer =
+      layer === "research"
+        ? "watch"
+        : layer === "history"
+          ? "historyWatch"
+          : "structureWatch";
     window.clearInterval(registry[timer]);
     if (marks.length) {
       registry[timer] = window.setInterval(() => {
         try {
-          check();
+          check(false);
           if (access().symbol === symbol) return;
         } catch {
           // A replaced chart frame may already have released its drawings.
@@ -717,9 +737,7 @@ export async function syncLayer(
       m.hideText,
       m.group,
       m.points,
-      m.shape === "path" || layer === "research" || layer === "structure"
-        ? m.text
-        : undefined,
+      m.shape === "path" || verifyGeometry ? m.text : undefined,
     ]);
   const aligned = (id: string, mark: Mark) => {
     const actual = chart.getShapeById(id).getPoints();
@@ -747,7 +765,7 @@ export async function syncLayer(
     if (
       mark &&
       !existing.has(record.key) &&
-      ((layer !== "research" && layer !== "structure") || aligned(id, mark))
+      (!verifyGeometry || aligned(id, mark))
     ) {
       record.current = true;
       existing.add(record.key);
@@ -779,9 +797,7 @@ export async function syncLayer(
     const { points, shape, direction } = mark;
     const up = direction === "bullish";
     const id =
-      shape === "path" ||
-      (shape === "trend_line" &&
-        (layer === "research" || layer === "structure"))
+      shape === "path" || (shape === "trend_line" && verifyGeometry)
         ? await chart.createMultipointShape?.(points, {
             shape,
             text: "",
@@ -851,7 +867,7 @@ export async function syncLayer(
     check();
     const actual = chart.getShapeById(id).getPoints();
     if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
-    if ((layer === "research" || layer === "structure") && !aligned(id, mark)) {
+    if (verifyGeometry && !aligned(id, mark)) {
       chart.getShapeById(id).setProperties?.({ visible: false });
       fvg.get(id)!.key = "misaligned";
       throw Error("Chart drawing coordinates do not match the reference.");

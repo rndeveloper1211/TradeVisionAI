@@ -58,3 +58,13 @@ it("leaves old dates untouched until panned", () => {
     liveKeys(view, now).orb,
   );
 });
+
+it("does not classify an earlier viewport on the current session as latest when the tail export is unavailable", () => {
+  const now = open + 3600 + 2;
+  expect(liveKeys({ ...view, last: 0, prices: [] }, now).latestVisible).toBe(
+    false,
+  );
+  expect(
+    liveKeys({ ...view, to: now - 60, last: 0, prices: [] }, now).latestVisible,
+  ).toBe(true);
+});

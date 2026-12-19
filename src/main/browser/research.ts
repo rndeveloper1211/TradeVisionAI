@@ -36,6 +36,7 @@ export function drawings(
   chartOnly = false,
   view?: { from: number; to: number },
   previous = false,
+  viewportHistory?: boolean,
 ) {
   const marks: Mark[] = [];
   const last = run.today.at(-1);
@@ -62,11 +63,13 @@ export function drawings(
     });
   if (previous)
     label(
-      "Previous session " +
+      (viewportHistory !== undefined ? "History " : "Previous session ") +
         new Date((dayOpen(last.time) + 19800) * 1000)
           .toISOString()
           .slice(0, 10) +
-        " · historical refs" +
+        (viewportHistory !== undefined
+          ? " · Angel One refs"
+          : " · historical refs") +
         (chartOnly ? " · Hybrid unverified" : ""),
       last.time,
       last.high,
@@ -139,8 +142,10 @@ export function drawings(
     (z) => z.high === z.low || z.name === "ORB" || z.name === "PDH / PDL",
   );
   for (const z of [
-    ...other.filter((z) => !levels.includes(z)).slice(-20),
-    ...levels.slice(-15),
+    ...other
+      .filter((z) => !levels.includes(z))
+      .slice(viewportHistory ? 0 : -20),
+    ...levels.slice(viewportHistory ? 0 : -15),
     ...structure,
   ]) {
     const color = zoneColor(z.name);
@@ -197,7 +202,7 @@ export function drawings(
         signals,
         run.today,
         !!req.showHistory || previous,
-        previous,
+        viewportHistory ? "all" : previous,
       )
     : signals.slice(-5)) {
     const t = s.confirmed - step;
@@ -259,19 +264,20 @@ export function drawings(
   return req.toolbar ? compactMarks(marks, run.bars, step, view) : marks;
 }
 // The chart owns the time/price transform. Keep these IDs separate from user drawings.
-async function overlay(
+export async function overlay(
   capture: Capture,
   tab: string | undefined,
   marks: Mark[],
   symbol?: string,
   minutes?: number,
-  layer: "research" | "structure" = "research",
+  layer: "research" | "structure" | "history" = "research",
+  view?: { from: number; to: number },
 ) {
   const current = await capture.verify();
   if (current.source !== "angel-one" || current.current.tab.id !== tab)
     throw Error("Chart tab changed.");
   const script =
-    "(async (access,sync,marks,symbol,resolution,layer)=>{const {chart}=access();return sync(layer,access,marks,symbol??chart.symbol(),resolution??chart.resolution())})";
+    "(async (access,sync,marks,symbol,resolution,layer,view)=>{const {chart}=access();return sync(layer,access,marks,symbol??chart.symbol(),resolution??chart.resolution(),view)})";
   await current.wc.executeJavaScript(
     script +
       "(" +
@@ -286,6 +292,8 @@ async function overlay(
       JSON.stringify(minutes ? String(minutes) : null) +
       "," +
       JSON.stringify(layer) +
+      "," +
+      JSON.stringify(view ?? null) +
       ")",
   );
 }
