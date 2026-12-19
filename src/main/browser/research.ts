@@ -310,7 +310,13 @@ export async function overlay(
     | "smoke" = "research",
   view?: { from: number; to: number },
 ) {
-  const current = await capture.verify();
+  const nativeBacktest = layer === "backtest";
+  const current = await capture.verify(
+    undefined,
+    nativeBacktest,
+    false,
+    nativeBacktest,
+  );
   if (current.source !== "angel-one" || current.current.tab.id !== tab)
     throw Error("Chart tab changed.");
   const script =

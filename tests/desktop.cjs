@@ -1036,6 +1036,63 @@ async function brokerChecks(scratch) {
       "TradeOne passive legend, unknown overlay exclusion, and safe diagnostics passed.",
     );
   }
+  async function nativeBacktestGate(local) {
+    const setOverlay = (kind) =>
+      local.eval(
+        `document.querySelector('iframe').contentWindow.fixtureScreen(${JSON.stringify(kind)})`,
+      );
+    await call({ type: "clearRegion" });
+    await call({ type: "zoom", zoom: 0.6 });
+    await status("detected");
+    // Stub only the native chart drawing methods used by a backtest clear.
+    // The fixture has no broker account, trading functions or network data.
+    await local.eval(`(() => {
+      const chart = {
+        symbol: () => "NIFTY",
+        resolution: () => "5",
+        chartType: () => 1,
+        getAllShapes: () => [],
+        getShapeById: () => { throw Error("Unexpected drawing access"); },
+        createShape: () => { throw Error("Unexpected drawing creation"); },
+      };
+      window.tvWidget = {activeChart: () => chart};
+      return true;
+    })()`);
+    const request = {
+      type: "chartBacktest",
+      tab: (await state()).active,
+      from: "2025-01-02",
+      to: "2025-01-02",
+      layers: ["orb"],
+      draw: false,
+      clear: true,
+    };
+    try {
+      await call(request);
+      await setOverlay("order-launcher");
+      // Capture's strict pixel gate remains blocked, but native-only
+      // backtest operations may exclude a verified launcher rectangle.
+      await status("blocked");
+      assert.equal((await cmd({ type: "capture" })).ok, false);
+      assert.equal((await cmd(request)).ok, true, "native shortcut exclusion");
+      for (const screen of ["order-form-open", "order", "otp", "payment"]) {
+        await setOverlay(screen);
+        const result = await cmd(request);
+        assert.equal(result.ok, false, `native backtest blocks ${screen}`);
+        assert.equal((await state()).region, null);
+      }
+      await setOverlay("none");
+      await call(request);
+    } finally {
+      await setOverlay("none");
+      await local.eval("delete window.tvWidget");
+      await call({ type: "zoom", zoom: 0.85 });
+    }
+    await status("detected");
+    console.log(
+      "Native backtest shortcut exclusion and unchanged sensitive-screen guards passed.",
+    );
+  }
   for (const [label, url] of cases) {
     console.log("Checking offline broker fixture:", label);
     const local = await page(url);
@@ -1049,10 +1106,12 @@ async function brokerChecks(scratch) {
     if (label === "Angel One") {
       if (process.argv.includes("--overlay-only")) {
         await tradeOneOverlay(local);
+        await nativeBacktestGate(local);
         return;
       }
       await completeAngelChart(local);
       await tradeOneOverlay(local);
+      await nativeBacktestGate(local);
     }
     const baseline = (await state()).scan.total;
     await selectChart();

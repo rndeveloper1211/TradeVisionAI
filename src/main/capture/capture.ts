@@ -139,7 +139,12 @@ export class Capture {
       this.polling = false;
     }
   }
-  async verify(region?: Rect, diagnoseOverlay = false, readOhlc = false) {
+  async verify(
+    region?: Rect,
+    diagnoseOverlay = false,
+    readOhlc = false,
+    nativeBacktest = false,
+  ) {
     const current = this.browser.current,
       bounds = this.browser.bounds,
       version = this.version;
@@ -213,6 +218,7 @@ export class Capture {
             wc.getZoomFactor(),
             region,
             readOhlc,
+            nativeBacktest,
           ),
         },
       ]);
@@ -234,7 +240,7 @@ export class Capture {
         "The chart safety check could not read the page. Reload the chart and try again.",
       );
     const result = verified.data;
-    if (diagnoseOverlay) {
+    if (diagnoseOverlay && (!nativeBacktest || result.kind !== "ready")) {
       const overlay =
         result.kind === "ready" ? result.overlay : result.issue?.overlay;
       if (overlay) this.reportOverlay(overlay);

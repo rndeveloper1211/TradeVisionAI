@@ -334,8 +334,14 @@ export async function readVerifiedChart(
   lower: boolean,
   viewport = false,
   range?: { from: number; to: number },
+  nativeBacktest = false,
 ) {
-  const live = await capture.verify(undefined, false, true);
+  const live = await capture.verify(
+    undefined,
+    nativeBacktest,
+    !nativeBacktest,
+    nativeBacktest,
+  );
   if (live.source !== "angel-one")
     throw Error("Open the active Angel One chart.");
   const raw = await live.wc.executeJavaScript(
@@ -356,7 +362,12 @@ export async function readVerifiedChart(
       ")",
   );
   const data = (viewport ? viewportSeries : series).parse(raw);
-  const after = await capture.verify();
+  const after = await capture.verify(
+    undefined,
+    nativeBacktest,
+    false,
+    nativeBacktest,
+  );
   if (
     after.wc !== live.wc ||
     after.version !== live.version ||
