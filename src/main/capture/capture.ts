@@ -22,6 +22,7 @@ class CaptureGateError extends Error {
     readonly state: CaptureStatus["state"],
     detail: string,
     readonly boundary?: Rect,
+    readonly chartIssue?: RegionIssue,
   ) {
     super(detail);
   }
@@ -258,6 +259,7 @@ export class Capture {
         result.kind === "blocked" ? "blocked" : "selecting",
         regionMessage(result.issue),
         result.issue.boundary,
+        result.issue,
       );
     if (result.kind === "blocked")
       throw new CaptureGateError(

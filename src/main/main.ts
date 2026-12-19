@@ -7,6 +7,8 @@ import { dailySchema } from "../shared/daily-trade";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
 import { runChartBacktest } from "./browser/toolbar-backtest";
+import type { BacktestTraceEntry } from "./browser/backtest-trace";
+import { saveBacktestRun } from "./storage/backtest-reports";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
 import {
@@ -23,7 +25,7 @@ import {
   type IpcMainInvokeEvent,
   type Session,
 } from "electron";
-import { readFile, access, writeFile } from "node:fs/promises";
+import { readFile, access, writeFile, mkdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Browser } from "./browser/browser";
@@ -556,9 +558,36 @@ async function run() {
     switch (command.type) {
       case "chartBacktest": {
         if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
-        plotting=true;
-        try { return {ok:true,chartBacktest:await runChartBacktest(command,capture)}; }
-        finally {plotting=false;}
+        plotting = true;
+        const started = Date.now();
+        const trace: BacktestTraceEntry[] = [];
+        const save = async (chartBacktest?: Awaited<ReturnType<typeof runChartBacktest>>) => {
+          if (command.clear) return {};
+          try {
+            const backtestFiles = await saveBacktestRun(
+              join(app.getPath("userData"), "backtest-reports"),
+              { request: command, started, finished: Date.now(), trace, report: chartBacktest },
+            );
+            return { backtestFiles, backtestFileIssue: backtestFiles.issue };
+          } catch {
+            return { backtestFileIssue: "Could not save the local backtest report. Check app-profile disk permissions." };
+          }
+        };
+        try {
+          const chartBacktest = await runChartBacktest(command, capture, entry => trace.push(entry));
+          return { ok: true, chartBacktest, ...await save(chartBacktest) };
+        } catch (caught) {
+          report(caught);
+          return { ok: false, error, ...await save() };
+        } finally {
+          plotting = false;
+        }
+      }
+      case "openBacktestReports": {
+        const directory = join(app.getPath("userData"), "backtest-reports");
+        await mkdir(directory, { recursive: true });
+        if (await shell.openPath(directory)) throw Error("Could not open the backtest reports folder.");
+        return ok({ directory });
       }
       case "chartHistory": {
         if (plotting) throw Error("Chart scan in progress.");

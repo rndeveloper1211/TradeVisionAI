@@ -348,7 +348,9 @@ export async function readVerifiedChart(
     "(" +
       readSeries.toString() +
       ")(" +
-      chartAccess.toString() +
+      (nativeBacktest
+        ? "(()=>(" + chartAccess.toString() + ")(true))"
+        : chartAccess.toString()) +
       "," +
       chartWindow.toString() +
       "," +

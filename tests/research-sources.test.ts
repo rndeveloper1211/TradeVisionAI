@@ -1342,3 +1342,91 @@ it("fails before accessing native charts if the native gate detects an order tic
   expect(read).not.toHaveBeenCalled();
   expect(drawings).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "calculates verified report even when native drawing methods are unavailable (plot=%s)",
+  async (draw) => {
+    const { runChartBacktest } = await import(
+      "../src/main/browser/toolbar-backtest"
+    );
+    const { dateOpen } = await import(
+      "../src/shared/research/toolbar-backtest"
+    );
+    const open = dateOpen("2025-01-02");
+    const tape = Array.from({ length: 75 }, (_, i) => ({
+      time: open + i * 300,
+      open: i === 4 ? 104 : 100,
+      high: i === 3 ? 105 : i === 4 ? 120 : 102,
+      low: i === 3 ? 100 : i === 4 ? 103 : 98,
+      close: i === 3 ? 104 : i === 4 ? 115 : 100,
+    }));
+    const { capture, chart, shapes } = fixture(0, {
+      bars: tape,
+      candles: tape,
+      time: open + 22502,
+    });
+    shapes.set("manual", [{ time: open, price: 999 }]);
+    Object.assign(chart, {
+      createShape: undefined,
+      getAllShapes: undefined,
+      getShapeById: undefined,
+    });
+    const trace: import("../src/main/browser/backtest-trace").BacktestTraceEntry[] =
+      [];
+    const result = await runChartBacktest(
+      {
+        type: "chartBacktest",
+        tab: "tab",
+        from: "2025-01-02",
+        to: "2025-01-02",
+        layers: ["orb"],
+        draw,
+      },
+      capture,
+      (event) => trace.push(event),
+    );
+    expect(result?.coverage).toEqual([
+      { date: "2025-01-02", status: "verified" },
+    ]);
+    expect(result?.stats[0]).toMatchObject({
+      setups: 1,
+      target: 1,
+      netPoints: 15,
+    });
+    expect(result?.markers).toBe(0);
+    expect(shapes.has("manual")).toBe(true);
+    expect(
+      trace.find((e) => e.stage === "history-read" && e.status === "passed")
+        ?.counts,
+    ).toEqual({
+      chartCandles: 75,
+      brokerCandles: 75,
+      referenceAvailable: true,
+    });
+    expect(
+      trace.find((e) => e.stage === "reconciliation" && e.status === "passed")
+        ?.counts,
+    ).toEqual({
+      verifiedSessions: 1,
+      incompleteSessions: 0,
+      mismatchSessions: 0,
+      noDataSessions: 0,
+      trades: 1,
+    });
+    if (draw) {
+      expect(result?.markerIssue).toContain("markings could not be verified");
+      expect(
+        trace.some(
+          (e) => e.stage === "clear-markings" && e.status === "failed",
+        ),
+      ).toBe(true);
+    } else {
+      expect(
+        trace.some(
+          (e) => e.stage === "clear-markings" || e.stage === "plot-markings",
+        ),
+      ).toBe(false);
+      expect(result?.markerIssue).toBeUndefined();
+    }
+  },
+);

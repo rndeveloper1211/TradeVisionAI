@@ -484,5 +484,7 @@ it("renders all quick backtest periods alongside custom dates without launching 
   expect(markup).toContain('aria-label="Backtest period"');
   expect(markup).toContain('aria-label="Backtest from date"');
   expect(markup).toContain("Run Backtest");
+  expect(markup).toContain("Run report only");
+  expect(markup).toContain("Open reports folder");
   expect(send).not.toHaveBeenCalled();
 });

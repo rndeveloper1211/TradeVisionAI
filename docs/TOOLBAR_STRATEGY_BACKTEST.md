@@ -31,3 +31,20 @@ The 6-month backtest screenshot reported an order-control boundary at 60% zoom (
 The explicit failing backtest records an existing sanitized chart overlay diagnostic (tag, filtered class names, frame and viewport bounds; no page text, form values or credentials) in `chart-overlay-diagnostic.json` in the app profile, typically `%APPDATA%\tradevision-ai`. If the real chart still stops, share that diagnostic; do not disable the safety checks.
 
 Validation: 648/648 automated tests (50 files), typecheck, lint, production build and whitespace checks passed. Added 16 tests covering compact launcher evidence, fail-closed conditions, purpose isolation and stop-before-access behavior. Added a real Chromium DOM regression to the isolated desktop fixture at 60% zoom that checks pixel capture remains blocked, native operations can exclude the launcher, and order forms/panels/OTP/payment still block. Desktop and actual Angel One reproduction are pending: the execution environment has no usable Electron/Chromium binary. The launcher hypothesis must be confirmed on the user's authenticated Windows chart. No changes to strategy rules, dates, INDmoney, or daily paper lock. No credentials or orders are accessed.
+
+## Local retest files and report-only mode
+
+Choose the dates and strategies and click **Run report only** to calculate without clearing or creating native drawings. Alternatively, turn off Plot outcomes before using a preset. The same instrument identity, chart safety, data quality and closed-session reconciliation gates apply. Native candle export no longer requires drawing methods; if optional chart marking fails after reconciliation, the verified report is retained with an explicit marking note. Report-only mode leaves existing drawings untouched.
+
+Every accepted attempt automatically writes a new timestamped folder under the app profile's `backtest-reports` directory (normally `%APPDATA%\tradevision-ai\backtest-reports` on Windows). Use **Open reports folder** to find it. There is no upload.
+
+- `report.txt`: requested dates and settings, status, verified strategy totals when available, session coverage, and staged read/identity/reconciliation/drawing diagnostics including sanitized structural safety blockers and candle counts.
+- `strategy-summary.csv`: spreadsheet-ready per-strategy statistics with requested range and coverage context.
+- `trades.csv`: actual verified paper setups and outcomes, entry/stop/target and outcome times and points.
+- `coverage.csv`: verification status per requested date.
+
+COMPLETE means all eligible dates were verified (weekends excluded); PARTIAL means only verified dates contribute, with excluded dates listed. NO_VERIFIED_DATA and FAILED do not produce a performance table or a fabricated zero-return result. A rejected chart read produces a diagnostic text report even if no candles were accessible. A storage failure is reported separately from the calculation. Files contain no broker credentials, raw exception messages or raw page content. Reports are local files; delete them manually if no longer needed.
+
+The recurring Windows screenshot shows that the native chart safety gate still blocks the requested selection. The exact DOM element has not been identified; this update does not bypass the gate. Reproduce in report-only mode and inspect the saved report's chart-safety stage. If it fails there, share the sanitized diagnostic for a targeted investigation. Actual authenticated Windows chart-read and drawing verification remain necessary.
+
+Retest file verification: 655/655 automated tests (51 files), typecheck, lint, production build and whitespace checks passed. Seven additional tests cover sanitized failure diagnostics, local CSV/TXT output and formula escaping, no verified data, unique runs and an independent report calculation without a working native drawing API. The previous 648 tests continue to pass. The existing bundle-size warning remains non-blocking.

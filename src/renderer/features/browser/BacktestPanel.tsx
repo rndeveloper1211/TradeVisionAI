@@ -10,6 +10,7 @@ import {
   sessionDate,
   tradeStrategies,
   type BacktestReport,
+  type BacktestFiles,
   type TradeLayer,
 } from "../../../shared/research/toolbar-backtest";
 import "./backtest.css";
@@ -55,6 +56,8 @@ export function BacktestPanel({
   const [batchCount, setBatchCount] = useState(0);
   const [error, setError] = useState("");
   const [report, setReport] = useState<BacktestReport>();
+  const [files, setFiles] = useState<BacktestFiles>();
+  const [fileIssue, setFileIssue] = useState("");
   const [filter, setFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
   const [page, setPage] = useState(0);
@@ -69,7 +72,12 @@ export function BacktestPanel({
     [report, filter, dateFilter],
   );
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
-  async function run(range = { from, to }, clear = false, close = false) {
+  async function run(
+    range = { from, to },
+    clear = false,
+    close = false,
+    plot = draw,
+  ) {
     if (running.current) return;
     running.current = true;
     // Preserve the Electron chart viewport while replacing an old report with
@@ -81,6 +89,8 @@ export function BacktestPanel({
     try {
       if (!clear) {
         setReport(undefined);
+        setFiles(undefined);
+        setFileIssue("");
         if (!layers.length) throw Error("Select at least one entry strategy.");
         setBatchCount(backtestBatches(range.from, range.to).length);
       }
@@ -91,9 +101,13 @@ export function BacktestPanel({
         to: clear ? today : range.to,
         layers,
         stopPoints,
-        draw,
+        draw: plot,
         clear,
       });
+      if (!clear) {
+        setFiles(result.backtestFiles);
+        setFileIssue(result.backtestFileIssue ?? "");
+      }
       if (!result.ok) throw Error(result.error);
       if (clear) {
         setReport((previous) =>
@@ -117,6 +131,10 @@ export function BacktestPanel({
       setBusy(false);
       setBatchCount(0);
     }
+  }
+  async function openReports() {
+    const result = await send({ type: "openBacktestReports" });
+    if (!result.ok) setFileIssue(result.error);
   }
   function choosePreset(value: BacktestPreset | "custom" | "") {
     setPreset(value);
@@ -144,13 +162,22 @@ export function BacktestPanel({
     >
       <header>
         <strong>Strategy Backtest · Paper only</strong>
-        <Button
-          size="small"
-          disabled={busy}
-          onClick={() => void run(undefined, true, true)}
-        >
-          Close
-        </Button>
+        <div className="backtest-controls">
+          <Button
+            size="small"
+            disabled={busy}
+            onClick={() => void openReports()}
+          >
+            Open reports folder
+          </Button>
+          <Button
+            size="small"
+            disabled={busy}
+            onClick={() => void run(undefined, true, true)}
+          >
+            Close
+          </Button>
+        </div>
       </header>
       <form
         onSubmit={(event) => {
@@ -219,6 +246,16 @@ export function BacktestPanel({
           >
             {busy ? "Working…" : "Run Backtest"}
           </Button>
+          <Button
+            size="small"
+            disabled={busy || !layers.length}
+            onClick={() => {
+              setDraw(false);
+              void run(undefined, false, false, false);
+            }}
+          >
+            Run report only
+          </Button>
           <label>
             <input
               type="checkbox"
@@ -261,7 +298,9 @@ export function BacktestPanel({
         run automatically through the last completed weekday. Custom dates use
         Run Backtest. Only completed, reconciled sessions count. Toolbar
         auto-updates paused while open. Daily Levels and S/R are reference-only.
-        Long reports plot outcomes for the final batch only.
+        Long reports plot outcomes for the final batch only. Each run saves a
+        local text report; verified data also produces CSV tables. Report-only
+        mode reads data without creating or clearing chart markings.
       </p>
       {busy && batchCount > 0 && (
         <p role="status">
@@ -273,6 +312,19 @@ export function BacktestPanel({
       {error && (
         <p role="alert" className="backtest-warning">
           {error}
+        </p>
+      )}
+      {fileIssue && (
+        <p role="alert" className="backtest-warning">
+          {fileIssue}
+        </p>
+      )}
+      {files && (
+        <p role="status" style={{ overflowWrap: "anywhere" }}>
+          <b>{files.status} · Saved report:</b> {files.text}
+          {files.summary && " · strategy-summary.csv"}
+          {files.trades && " · trades.csv"}
+          {files.coverage && " · coverage.csv"}
         </p>
       )}
       {report && (
@@ -300,49 +352,53 @@ export function BacktestPanel({
           {report.markerIssue && (
             <p className="backtest-warning">{report.markerIssue}</p>
           )}
-          <div className="backtest-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "Strategy",
-                    "Setups",
-                    "Target",
-                    "SL",
-                    "Time exit",
-                    "Ambiguous",
-                    "Other¹",
-                    "Win %²",
-                    "Net pts²",
-                  ].map((h) => (
-                    <th key={h}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {report.stats.map((s) => (
-                  <tr key={s.strategy}>
-                    <th>{s.strategy}</th>
-                    <td>{s.setups}</td>
-                    <td className="backtest-target">{s.target}</td>
-                    <td className="backtest-stop">{s.stop}</td>
-                    <td>{s.expired}</td>
-                    <td>{s.ambiguous}</td>
-                    <td>{s.active + s.unavailable + s.noEntry}</td>
-                    <td>{fmt(s.winRate)}</td>
-                    <td>{fmt(s.netPoints)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p>
-            ¹ Active, missing data or no eligible entry. ² Resolved outcomes
-            only, including timed exits. Idealized entry at confirmation close;
-            gaps at next candle open; no fees/slippage. Ambiguous candles
-            excluded from points and win rate. Angel One chart + history only,
-            not Hybrid-verified.
-          </p>
+          {count > 0 && (
+            <>
+              <div className="backtest-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      {[
+                        "Strategy",
+                        "Setups",
+                        "Target",
+                        "SL",
+                        "Time exit",
+                        "Ambiguous",
+                        "Other¹",
+                        "Win %²",
+                        "Net pts²",
+                      ].map((h) => (
+                        <th key={h}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.stats.map((s) => (
+                      <tr key={s.strategy}>
+                        <th>{s.strategy}</th>
+                        <td>{s.setups}</td>
+                        <td className="backtest-target">{s.target}</td>
+                        <td className="backtest-stop">{s.stop}</td>
+                        <td>{s.expired}</td>
+                        <td>{s.ambiguous}</td>
+                        <td>{s.active + s.unavailable + s.noEntry}</td>
+                        <td>{fmt(s.winRate)}</td>
+                        <td>{fmt(s.netPoints)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p>
+                ¹ Active, missing data or no eligible entry. ² Resolved outcomes
+                only, including timed exits. Idealized entry at confirmation
+                close; gaps at next candle open; no fees/slippage. Ambiguous
+                candles excluded from points and win rate. Angel One chart +
+                history only, not Hybrid-verified.
+              </p>
+            </>
+          )}
           <details>
             <summary>Session coverage ({report.coverage.length} dates)</summary>
             <div className="backtest-scroll">
