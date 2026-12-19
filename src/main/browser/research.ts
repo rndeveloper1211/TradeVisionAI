@@ -302,7 +302,12 @@ export async function overlay(
   marks: Mark[],
   symbol?: string,
   minutes?: number,
-  layer: "research" | "structure" | "history" | "backtest" = "research",
+  layer:
+    | "research"
+    | "structure"
+    | "history"
+    | "backtest"
+    | "smoke" = "research",
   view?: { from: number; to: number },
 ) {
   const current = await capture.verify();

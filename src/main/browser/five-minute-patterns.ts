@@ -664,7 +664,14 @@ function emaPaths(
 
 // Runs inside the chart document. Reconcile only this symbol's temporary strategy layer.
 export async function syncLayer(
-  layer: "fvg" | "research" | "history" | "backtest" | "structure" | PriceMode,
+  layer:
+    | "fvg"
+    | "research"
+    | "history"
+    | "backtest"
+    | "smoke"
+    | "structure"
+    | PriceMode,
   access: typeof chartAccess,
   marks: Mark[],
   symbol: string,
@@ -676,7 +683,8 @@ export async function syncLayer(
     layer === "research" ||
     layer === "structure" ||
     layer === "history" ||
-    layer === "backtest";
+    layer === "backtest" ||
+    layer === "smoke";
   const check = (checkView = true) => {
     if (
       chart.symbol() !== symbol ||
@@ -703,6 +711,7 @@ export async function syncLayer(
       structureWatch?: number;
       historyWatch?: number;
       backtestWatch?: number;
+      smokeWatch?: number;
     };
     const timer =
       layer === "research"
@@ -711,7 +720,9 @@ export async function syncLayer(
           ? "historyWatch"
           : layer === "backtest"
             ? "backtestWatch"
-            : "structureWatch";
+            : layer === "smoke"
+              ? "smokeWatch"
+              : "structureWatch";
     window.clearInterval(registry[timer]);
     if (marks.length) {
       registry[timer] = window.setInterval(() => {

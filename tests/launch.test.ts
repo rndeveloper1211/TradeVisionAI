@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
   isAngelChart,
   launchMode,
+  realVerificationRequested,
   startPage,
   watchRunner,
 } from "../src/main/launch";
@@ -140,4 +141,36 @@ it("reuses supported Angel One chart route variants without treating login or sy
     brokers.INDmoney,
   ])
     expect(isAngelChart(url)).toBe(false);
+});
+
+it("only enables real chart verification with an explicit normal Angel One launch", () => {
+  const args = ["--angel-one", "--verify-angel-one"];
+  const launch = launchMode(false, args, env, 42, "normal");
+  expect(realVerificationRequested(false, args, launch)).toBe(true);
+  expect(realVerificationRequested(false, ["--angel-one"], launch)).toBe(false);
+  expect(realVerificationRequested(true, args, launch)).toBe(false);
+  expect(
+    realVerificationRequested(false, args, { ...launch, fixtures: true }),
+  ).toBe(false);
+  expect(
+    realVerificationRequested(false, args, { ...launch, profile: "isolated" }),
+  ).toBe(false);
+  expect(realVerificationRequested(false, [...args, flag], launch)).toBe(false);
+  expect(
+    realVerificationRequested(
+      false,
+      ["--verify-angel-one"],
+      launchMode(false, ["--verify-angel-one"], env, 42, "normal"),
+    ),
+  ).toBe(false);
+  const spawn = vi.fn(() => ({ on: vi.fn() }));
+  runInNewContext(readFileSync("scripts/start.cjs", "utf8"), {
+    process: { env: { ...env }, argv: ["node", "start", ...args] },
+    require: (name: string) =>
+      name === "electron" ? "electron.exe" : { spawn },
+  });
+  expect(spawn).toHaveBeenCalledWith("electron.exe", [".", ...args], {
+    env: {},
+    stdio: "inherit",
+  });
 });

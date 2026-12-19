@@ -16,7 +16,8 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "dist": "corepack yarn build && electron-builder --win nsis",
-    "test:desktop": "corepack yarn build && node tests/desktop.cjs"
+    "test:desktop": "corepack yarn build && node tests/desktop.cjs",
+    "test:angel-one": "corepack yarn build && node scripts/start.cjs --angel-one --verify-angel-one"
   },
   "dependencies": {
     "@radix-ui/react-slot": "1.2.3",

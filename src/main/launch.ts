@@ -72,6 +72,21 @@ export function launchMode(
   };
 }
 
+// Explicit real-chart smoke checks may never run in a synthetic or packaged launch.
+export function realVerificationRequested(
+  packaged: boolean,
+  args: string[],
+  mode: ReturnType<typeof launchMode>,
+) {
+  return (
+    !packaged &&
+    !mode.profile &&
+    !mode.fixtures &&
+    mode.angel &&
+    args.includes("--verify-angel-one") &&
+    !args.includes("--tradevision-desktop-test")
+  );
+}
 export function startPage(mode: ReturnType<typeof launchMode>, home: string) {
   if (mode.profile) return home || undefined;
   return mode.angel || !home ? brokers["Angel One"] : home;
