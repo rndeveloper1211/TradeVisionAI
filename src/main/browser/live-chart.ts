@@ -77,8 +77,14 @@ export async function liveWindow(
             .filter((i) => i >= 0)
             .slice(0, 4);
       for (const row of data) {
-        const t = row[time]!;
-        if (t > last && t + step <= now - 2) {
+        const raw = row[time]!;
+        const t = raw > 1e11 ? raw / 1000 : raw;
+        // This function runs inside the chart without imported session helpers.
+        const start = Math.floor((t + 19800) / 86400) * 86400 + 13500;
+        const shortClose =
+          (step === 1800 || step === 3600) && t === start + 21600;
+        const close = shortClose ? start + 22500 : t + step;
+        if (t > last && close <= now - 2) {
           last = t;
           prices = indices.map((i) => row[i]!);
         }
@@ -114,7 +120,7 @@ export function liveKeys(
     throw Error("Invalid live chart response.");
   const step = Number(resolution) * 60;
   const day = Math.floor((now + 19800) / 86400);
-  const { open, weekend } = session(now);
+  const { open, end, weekend } = session(now);
   // Allow the feed a short settlement delay. Historical views do not tick.
   const elapsed = Math.max(0, Math.min(22500, now - open - 2));
   const today = to >= open && from < open + 22500;
@@ -127,19 +133,27 @@ export function liveKeys(
     Math.floor(from / step),
     to >= now - step ? "latest" : Math.floor(to / step),
   ];
-  const tick = (seconds: number) => (today ? Math.floor(elapsed / seconds) : 0);
+  const tick = (seconds: number) =>
+    today ? (seconds === step ? completed : Math.floor(elapsed / seconds)) : 0;
   const closeKey = JSON.stringify([...viewport, tick(step), last, ...prices]);
   const [o, h, l, c] = prices;
-  const candle =
+  const close = Math.min(last + step, end);
+  const settled =
     view.ohlcVerified !== false &&
+    !weekend &&
     last >= open &&
-    last + step <= now - 2 &&
-    last + step <= open + 22500 &&
+    last < end &&
+    (last - open) % step === 0 &&
+    (last + step <= end || step === 1800 || step === 3600) &&
+    close <= now - 2;
+  const validPrices =
     prices.length === 4 &&
     prices.every((price) => price > 0) &&
     h! >= Math.max(o!, c!) &&
-    l! <= Math.min(o!, c!)
-      ? { time: last + step, open: o!, high: h!, low: l!, close: c! }
+    l! <= Math.min(o!, c!);
+  const candle =
+    settled && validPrices
+      ? { time: close, open: o!, high: h!, low: l!, close: c! }
       : undefined;
   return {
     symbol,
@@ -160,10 +174,9 @@ export function liveKeys(
         ? "History"
         : weekend || now < open || now >= open + 22500
           ? "Closed"
-          : view.ohlcVerified !== false &&
-              last >= open &&
-              last + step <= now - 2 &&
-              now - last - step < step
+          : settled &&
+              (prices.length === 1 ? prices[0]! > 0 : validPrices) &&
+              now - close < step
             ? "LIVE"
             : "Waiting",
     bigbar: closeKey,
