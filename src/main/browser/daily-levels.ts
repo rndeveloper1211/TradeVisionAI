@@ -174,7 +174,7 @@ type Feed = {
 
 // Both functions execute in the chart document. Only validated daily prices
 // cross the process boundary. The broker page receives no application bridge.
-export function chartAccess() {
+export function chartAccess(readOnly = false) {
   const sensitive =
     /(?:^|[\W_])(?:auth(?:entication)?|sign[\W_]*in|sign[\W_]*up|login|logout|register|account|profile|otp|totp|pin|password|passcode|verify|payment|checkout|funds|deposit|withdraw|kyc|onboard(?:ing)?)(?:$|[\W_])/i;
   const path = decodeURIComponent(location.pathname);
@@ -209,9 +209,17 @@ export function chartAccess() {
   const parent = window as Window & { tvWidget?: Widget };
   const widget = child?.tradingViewApi ?? parent.tvWidget;
   const chart = widget?.activeChart?.();
-  if (!chart?.createShape || !chart.getAllShapes || !chart.getShapeById)
+  if (
+    !chart ||
+    (readOnly
+      ? typeof chart.exportData !== "function" ||
+        typeof chart.symbol !== "function"
+      : !chart.createShape || !chart.getAllShapes || !chart.getShapeById)
+  )
     throw Error(
-      "TradeOne has not exposed the native drawing API on this chart frame.",
+      readOnly
+        ? "TradeOne has not exposed the native candle export API on this chart frame."
+        : "TradeOne has not exposed the native drawing API on this chart frame.",
     );
   const config = (window as unknown as Record<string, { datafeed?: Feed }>)[
     frame.id
@@ -239,11 +247,11 @@ export function chartAccess() {
     tradeVisionEma?: { owned: Map<string, number>; visible: boolean };
   };
   // Studies follow the chart across symbols and resolutions.
-  const ema = (host.tradeVisionEma ??= {
-    owned: new Map<string, number>(),
-    visible: true,
-  });
-  const registry = (host.tradeVisionFvg ??= new Map());
+  const emptyEma = () => ({ owned: new Map<string, number>(), visible: true });
+  const ema = readOnly ? emptyEma() : (host.tradeVisionEma ??= emptyEma());
+  const registry: Registry = readOnly
+    ? new Map()
+    : (host.tradeVisionFvg ??= new Map());
   const symbol = chart.symbol();
   if (!registry.has(symbol)) registry.set(symbol, new Map());
   return {

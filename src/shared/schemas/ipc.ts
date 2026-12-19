@@ -65,6 +65,7 @@ export const commandSchema = z.discriminatedUnion("type", [
         "analyze",
         "both",
         "chooseDir",
+        "openBacktestReports",
         "deleteHistory",
         "history",
       ]),
@@ -219,6 +220,8 @@ export type Result =
       research?:Report[];
       chartHistory?: ChartHistoryReport;
       chartBacktest?: import("../research/toolbar-backtest").BacktestReport;
+      backtestFiles?: import("../research/toolbar-backtest").BacktestFiles;
+      backtestFileIssue?: string;
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;
@@ -246,7 +249,7 @@ export type Result =
       frame?: Frame;
       directory?: string;
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; backtestFiles?: import("../research/toolbar-backtest").BacktestFiles; backtestFileIssue?: string };
 export interface Bridge {
   command(command: Command): Promise<Result>;
   onState(listener: (state: State) => void): () => void;

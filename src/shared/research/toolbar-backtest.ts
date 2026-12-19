@@ -75,6 +75,21 @@ export type BacktestReport = {
   markerIssue?: string;
 };
 
+export type BacktestFileStatus =
+  | "COMPLETE"
+  | "PARTIAL"
+  | "NO_VERIFIED_DATA"
+  | "FAILED";
+export type BacktestFiles = {
+  directory: string;
+  text: string;
+  status: BacktestFileStatus;
+  summary?: string;
+  trades?: string;
+  coverage?: string;
+  issue?: string;
+};
+
 // Date input and conversion in IST, independent of Electron/host time zone.
 export function dateOpen(date: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
