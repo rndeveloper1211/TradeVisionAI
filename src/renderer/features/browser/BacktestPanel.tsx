@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { Send } from "../../services/desktop";
+import type { ChartBacktestRequest } from "../../../shared/research/request";
+import type { Result } from "../../../shared/schemas/ipc";
 import {
   backtestBatches,
   backtestPresets,
@@ -35,11 +37,13 @@ export function BacktestPanel({
   stopPoints,
   send,
   onClose,
+  runOnChart,
 }: {
   tab: string;
   stopPoints: number;
   send: Send;
   onClose: () => void;
+  runOnChart: (request: ChartBacktestRequest) => Promise<Result>;
 }) {
   const today = sessionDate(Date.now() / 1000);
   const [from, setFrom] = useState(() => presetRange("7d").from);
@@ -50,10 +54,7 @@ export function BacktestPanel({
   );
   const [draw, setDraw] = useState(true);
   const [busy, setBusy] = useState(false);
-  const panel = useRef<HTMLElement>(null);
-  const [busyHeight, setBusyHeight] = useState<number>();
   const running = useRef(false);
-  const [batchCount, setBatchCount] = useState(0);
   const [error, setError] = useState("");
   const [report, setReport] = useState<BacktestReport>();
   const [files, setFiles] = useState<BacktestFiles>();
@@ -72,19 +73,10 @@ export function BacktestPanel({
     [report, filter, dateFilter],
   );
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
-  async function run(
-    range = { from, to },
-    clear = false,
-    close = false,
-    plot = draw,
-  ) {
+  async function run(range = { from, to }, clear = false, plot = draw) {
     if (running.current) return;
     running.current = true;
-    // Preserve the Electron chart viewport while replacing an old report with
-    // progress text. A layout resize invalidates an in-flight verified read.
-    setBusyHeight(panel.current?.getBoundingClientRect().height);
     setBusy(true);
-    setBatchCount(0);
     setError("");
     try {
       if (!clear) {
@@ -92,9 +84,9 @@ export function BacktestPanel({
         setFiles(undefined);
         setFileIssue("");
         if (!layers.length) throw Error("Select at least one entry strategy.");
-        setBatchCount(backtestBatches(range.from, range.to).length);
+        backtestBatches(range.from, range.to);
       }
-      const result = await send({
+      const result = await runOnChart({
         type: "chartBacktest",
         tab,
         from: clear ? today : range.from,
@@ -115,7 +107,6 @@ export function BacktestPanel({
             ? { ...previous, markers: 0, markerIssue: undefined }
             : undefined,
         );
-        if (close) onClose();
       } else {
         if (!result.chartBacktest) throw Error("Backtest result unavailable.");
         setReport(result.chartBacktest);
@@ -127,9 +118,7 @@ export function BacktestPanel({
       setError(e instanceof Error ? e.message : "Backtest failed.");
     } finally {
       running.current = false;
-      setBusyHeight(undefined);
       setBusy(false);
-      setBatchCount(0);
     }
   }
   async function openReports() {
@@ -152,16 +141,12 @@ export function BacktestPanel({
     ) ?? [];
   const total = report?.stats.reduce((sum, s) => sum + s.setups, 0) ?? 0;
   return (
-    <section
-      ref={panel}
-      className="toolbar-backtest"
-      aria-label="Strategy backtest"
-      style={
-        busyHeight ? { height: busyHeight, boxSizing: "border-box" } : undefined
-      }
-    >
-      <header>
-        <strong>Strategy Backtest · Paper only</strong>
+    <section className="backtest-page" aria-label="Strategy backtest">
+      <header className="page-head">
+        <div>
+          <h1>Strategy Backtest</h1>
+          <p>Paper only · Angel One 1m/5m</p>
+        </div>
         <div className="backtest-controls">
           <Button
             size="small"
@@ -170,16 +155,13 @@ export function BacktestPanel({
           >
             Open reports folder
           </Button>
-          <Button
-            size="small"
-            disabled={busy}
-            onClick={() => void run(undefined, true, true)}
-          >
-            Close
+          <Button size="small" disabled={busy} onClick={onClose}>
+            Back to chart
           </Button>
         </div>
       </header>
       <form
+        className="backtest-settings"
         onSubmit={(event) => {
           event.preventDefault();
           void run();
@@ -251,7 +233,7 @@ export function BacktestPanel({
             disabled={busy || !layers.length}
             onClick={() => {
               setDraw(false);
-              void run(undefined, false, false, false);
+              void run(undefined, false, false);
             }}
           >
             Run report only
@@ -296,19 +278,13 @@ export function BacktestPanel({
       <p>
         Current Angel One 1m/5m chart · up to 366 calendar days (IST). Presets
         run automatically through the last completed weekday. Custom dates use
-        Run Backtest. Only completed, reconciled sessions count. Toolbar
-        auto-updates paused while open. Daily Levels and S/R are reference-only.
-        Long reports plot outcomes for the final batch only. Each run saves a
-        local text report; verified data also produces CSV tables. Report-only
-        mode reads data without creating or clearing chart markings.
+        Run Backtest. The full chart workspace is restored during history reads;
+        this report opens automatically when the run finishes. Only completed,
+        reconciled sessions count. Daily Levels and S/R are reference-only. Long
+        reports plot outcomes for the final batch only. Report-only mode does
+        not create or clear markings. Each run saves a local text report;
+        verified data also produces CSV tables.
       </p>
-      {busy && batchCount > 0 && (
-        <p role="status">
-          Reading and verifying {batchCount} date{" "}
-          {batchCount === 1 ? "batch" : "batches"}. Keep the same chart,
-          timeframe and window visible until the report completes.
-        </p>
-      )}
       {error && (
         <p role="alert" className="backtest-warning">
           {error}

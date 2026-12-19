@@ -746,14 +746,24 @@ async function run() {
         if (frame) send("tradevision:frame", frame);
         return ok({ state: state() });
       case "bounds": {
+        // A backtest restores the real native view before requesting candles.
+        // Return the applied viewport, not merely acknowledgement of receipt.
+        const ack = () => ok({
+          layoutAck: {
+            revision: layoutRevision,
+            viewport: browser.viewport,
+            active: browser.tabs.active,
+          },
+        });
         if (command.revision !== layoutRevision || win.isMinimized())
-          return ok();
+          return ack();
         const b = command.bounds,
           [width = 0, height = 0] = win.getContentSize();
         browser.layout(
           b && b.x + b.width <= width && b.y + b.height <= height ? b : null,
         );
-        break;
+        emit();
+        return ack();
       }
       case "new":
         browser.open(

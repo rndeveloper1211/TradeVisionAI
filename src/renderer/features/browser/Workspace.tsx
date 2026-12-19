@@ -1,8 +1,11 @@
 import { Candle, IndWatch } from "./IndWatch";
 import { BacktestPanel } from "./BacktestPanel";
+import { restoreBacktestViewport, type ChartLayout } from "./backtest-layout";
+import { flushSync } from "react-dom";
 import type { CandleFeed } from "../../../shared/schemas/ipc";
 import {
   useEffect,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -42,6 +45,7 @@ import { defaults as researchDefaults } from "../../../shared/research/config";
 import { modules } from "../../../shared/research/engine";
 import type {
   ChartHistoryRequest,
+  ChartBacktestRequest,
   Request as ResearchRequest,
 } from "../../../shared/research/request";
 import { dayOpen } from "../../../shared/chart-strategies";
@@ -760,6 +764,7 @@ export function Workspace({
   settings,
   premium,
   connectionError,
+  onBacktestBusy,
 }: {
   state: State;
   connectionError: string;
@@ -767,14 +772,21 @@ export function Workspace({
   send: Send;
   settings: () => void;
   premium: () => void;
+  onBacktestBusy: (busy: boolean) => void;
 }) {
   const active = state.tabs.find((t) => t.id === state.active);
   const [indOpen, setIndOpen] = useState(false);
   const [backtestTab, setBacktestTab] = useState<string>();
-  const backtesting = active?.url === chartUrl && active.id === backtestTab;
+  const [backtestScreen, setBacktestScreen] = useState<
+    "chart" | "report" | "running"
+  >("chart");
+  const [backtestProgress, setBacktestProgress] = useState("");
+  const backtestRunning = backtestScreen === "running";
+  const reportVisible = backtestScreen === "report" && !!backtestTab;
+  const backtesting = backtestScreen !== "chart";
   const prefs = state.workspace;
   const full = state.window.fullscreen;
-  const panelVisible = prefs.analysisVisible && !full;
+  const panelVisible = prefs.analysisVisible && !full && !backtestRunning;
   const [url, setURL] = useState(active?.url ?? "");
   useEffect(() => {
     for (const id of tabControls.keys())
@@ -797,20 +809,111 @@ export function Workspace({
   const lastBounds = useRef("");
   const sendRef = useRef(send);
   const revision = useRef(state.layoutRevision);
+  const viewState = useRef({
+    reportVisible,
+    active,
+    minimized: state.window.minimized,
+  });
+  const runningBacktest = useRef(false);
+  const mounted = useRef(true);
   sendRef.current = send;
   revision.current = state.layoutRevision;
+  viewState.current = {
+    reportVisible,
+    active,
+    minimized: state.window.minimized,
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (runningBacktest.current) onBacktestBusy(false);
+    };
+  }, [onBacktestBusy]);
+  const measureLayout = useCallback((): ChartLayout => {
+    const view = viewState.current;
+    const el = area.current;
+    return {
+      revision: revision.current,
+      tab:
+        mounted.current && view.active?.url === chartUrl && !view.active.loading
+          ? view.active.id
+          : null,
+      bounds:
+        !el || view.reportVisible || view.minimized
+          ? null
+          : chartBounds(
+              el.getBoundingClientRect(),
+              window.innerWidth,
+              window.innerHeight,
+            ),
+    };
+  }, []);
+  const nextFrame = () =>
+    new Promise<void>((resolve) => {
+      // Bound the transition if a minimized window stops animation frames.
+      const frame = requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      const timer = window.setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve();
+      }, 150);
+    });
+  const runOnChart = async (request: ChartBacktestRequest) => {
+    if (runningBacktest.current || !request.tab)
+      return {
+        ok: false as const,
+        error: "Select an active Angel One chart and retry.",
+      };
+    runningBacktest.current = true;
+    try {
+      flushSync(() => {
+        setBacktestProgress(
+          request.clear
+            ? "Clearing backtest markings…"
+            : "Backtest running · Keep the chart, timeframe and window unchanged.",
+        );
+        setBacktestScreen("running");
+        onBacktestBusy(true);
+      });
+      await restoreBacktestViewport(
+        request.tab,
+        measureLayout,
+        (layout) =>
+          sendRef.current({
+            type: "bounds",
+            bounds: layout.bounds,
+            revision: layout.revision,
+          }),
+        nextFrame,
+      );
+      if (!mounted.current) throw Error("The chart workspace was closed.");
+      return await sendRef.current(request);
+    } catch (caught) {
+      return {
+        ok: false as const,
+        error:
+          caught instanceof Error
+            ? caught.message
+            : "Could not restore the chart for backtesting.",
+      };
+    } finally {
+      runningBacktest.current = false;
+      if (mounted.current) {
+        setBacktestScreen("report");
+        onBacktestBusy(false);
+      }
+    }
+  };
   useEffect(() => setURL(active?.url ?? ""), [active?.id, active?.url]);
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
     let raf = 0;
     const publish = () => {
-      const bounds = chartBounds(
-        el.getBoundingClientRect(),
-        window.innerWidth,
-        window.innerHeight,
-      );
-      const current = revision.current;
+      const { bounds, revision: current } = measureLayout();
       const key = JSON.stringify([current, bounds]);
       if (key !== lastBounds.current) {
         lastBounds.current = key;
@@ -839,7 +942,7 @@ export function Workspace({
         revision: revision.current,
       });
     };
-  }, []);
+  }, [measureLayout]);
   useLayoutEffect(() => {
     area.current?.dispatchEvent(new Event("layout-sync"));
   }, [
@@ -848,6 +951,9 @@ export function Workspace({
     prefs.mode,
     panelVisible,
     full,
+    reportVisible,
+    backtestRunning,
+    state.window.minimized,
   ]);
   useLayoutEffect(() => {
     strip.current
@@ -875,6 +981,7 @@ export function Workspace({
     const shortcuts = (event: KeyboardEvent) => {
       const target = event.target;
       if (
+        backtesting ||
         event.repeat ||
         event.defaultPrevented ||
         event.altKey ||
@@ -909,7 +1016,7 @@ export function Workspace({
     };
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [full, prefs.mode, prefs.analysisVisible, active?.id]);
+  }, [full, prefs.mode, prefs.analysisVisible, active?.id, backtesting]);
   const togglePanel = () =>
     void send({
       type: "workspace",
@@ -956,8 +1063,17 @@ export function Workspace({
   const scanning = scan.status === "running" || scan.status === "waiting";
   const canCapture = !!state.region && state.captureStatus.state !== "approved";
   return (
-    <div className="work" data-full={full}>
-      <div className="workspace-tools">
+    <div
+      className="work"
+      data-full={full}
+      data-backtest-screen={backtestScreen}
+    >
+      {backtestRunning && (
+        <div className="backtest-run-header" role="status">
+          {backtestProgress}
+        </div>
+      )}
+      <div className="workspace-tools" inert={backtestRunning}>
         <div className="scanner-bar" aria-label="Scanner controls">
           <div
             className={"status-pill " + (scanning ? "positive" : "")}
@@ -1111,7 +1227,7 @@ export function Workspace({
         }
       >
         <section className="browser" aria-label="Embedded browser">
-          <div className="tabs-bar">
+          <div className="tabs-bar" inert={backtestRunning}>
             <div
               className="tab-strip"
               ref={strip}
@@ -1148,6 +1264,7 @@ export function Workspace({
           </div>
           <form
             className="address"
+            inert={backtestRunning}
             onSubmit={(e) => {
               e.preventDefault();
               void send({ type: "navigate", url });
@@ -1228,7 +1345,7 @@ export function Workspace({
               <ExternalLink />
             </Icon>
           </form>
-          <div className="broker-row">
+          <div className="broker-row" inert={backtestRunning}>
             {state.offlineBrokerTest && (
               <strong style={{ color: "var(--tv-warning)" }}>
                 OFFLINE TEST · No live prices
@@ -1245,11 +1362,14 @@ export function Workspace({
               <Button
                 size="small"
                 variant={backtesting ? "primary" : undefined}
-                aria-expanded={backtesting}
-                disabled={backtesting || active.loading}
-                onClick={() => setBacktestTab(active.id)}
+                aria-expanded={reportVisible}
+                disabled={backtestRunning || active.loading}
+                onClick={() => {
+                  setBacktestTab(active.id);
+                  setBacktestScreen("report");
+                }}
               >
-                Backtest
+                {backtestRunning ? "Backtest running…" : "Backtest"}
               </Button>
             )}
             {active?.url === chartUrl && (
@@ -1312,16 +1432,9 @@ export function Workspace({
               Custom Chart
             </Button>
           </div>
-          {backtesting && active && (
-            <BacktestPanel
-              key={active.id}
-              tab={active.id}
-              stopPoints={state.settings.trading.stop}
-              send={send}
-              onClose={() => setBacktestTab(undefined)}
-            />
+          {indOpen && !backtestRunning && (
+            <IndWatch send={send} close={() => setIndOpen(false)} />
           )}
-          {indOpen && <IndWatch send={send} close={() => setIndOpen(false)} />}
           <div className="viewport" ref={area} data-viewport>
             {!active?.url && (
               <div className="browser-home">
@@ -1479,6 +1592,23 @@ export function Workspace({
           <b>{scan.duration === null ? "—" : `${scan.duration} ms`}</b>
         </span>
       </div>
+      {backtestTab && (
+        <div
+          className="backtest-screen"
+          hidden={!reportVisible}
+          inert={state.window.viewport !== null}
+          data-backtest-report
+        >
+          <BacktestPanel
+            key={backtestTab}
+            tab={backtestTab}
+            stopPoints={state.settings.trading.stop}
+            send={send}
+            runOnChart={runOnChart}
+            onClose={() => setBacktestScreen("chart")}
+          />
+        </div>
+      )}
     </div>
   );
 }
