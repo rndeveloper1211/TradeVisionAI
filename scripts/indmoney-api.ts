@@ -7,6 +7,7 @@ import {
 } from "../src/main/browser/indstocks";
 import {
   catalog,
+  CatalogError,
   expiryResponse,
   failureReason,
   expiredExpiryWindows,
@@ -261,7 +262,11 @@ export class Broker {
         async (path, q) => {
           let data: unknown;
           await this.get(
-            isOld ? "Expired contracts" : "Current contracts",
+            path.endsWith("expired/search")
+              ? "Expired search"
+              : isOld
+                ? "Expired contracts"
+                : "Current contracts",
             path,
             q,
             (raw, r) => {
@@ -273,18 +278,26 @@ export class Broker {
                     .instruments.length;
             },
           );
+          if (data === undefined) throw Error("No successful response");
           return data;
         },
         "NIFTY 50",
         expiry,
         isOld,
+        (reason) => {
+          const rejected = this.rows.at(-1)!;
+          rejected.status = "FAIL";
+          rejected.reason = reason;
+        },
       );
-      if (!rows.length) throw Error();
-    } catch {
+    } catch (error) {
       const r = this.rows.slice(first).at(-1);
       if (r?.status === "PASS") {
         r.status = "FAIL";
-        r.reason = "Invalid, empty or incomplete option catalog";
+        r.reason =
+          error instanceof CatalogError
+            ? error.message
+            : "Invalid, empty or incomplete option catalog";
       }
       rows = [];
     }

@@ -103,8 +103,19 @@ export function validateOptionContracts(
       legs.has(leg) ||
       (!expired && (!row.security_id || ids.has(row.security_id)))
     )
-      throw new PremiumHistoryError(
-        "Invalid or duplicate historical option contract identity.",
+      throw new CatalogError(
+        "Invalid or duplicate historical option contract identity. " +
+          (row.expiry !== expiry
+            ? "Expiry mismatch"
+            : row.trading_symbol !== label
+              ? "Symbol mismatch"
+              : symbols.has(row.trading_symbol)
+                ? "Duplicate symbol"
+                : legs.has(leg)
+                  ? "Duplicate strike and side"
+                  : "Missing or duplicate ID") +
+          " · " +
+          contractExample(row),
       );
     symbols.add(row.trading_symbol);
     legs.add(leg);
@@ -211,57 +222,130 @@ const parsed = <T>(schema: z.ZodType<T>, data: unknown, error: string): T => {
   if (!result.success) throw new PremiumHistoryError(error);
   return result.data;
 };
+// Expose only schema field names, safe instrument examples and counts. Never
+// include raw validation errors, which can contain reflected request data.
+export class CatalogError extends PremiumHistoryError {}
+function catalogIssues(error: z.ZodError, input: unknown) {
+  const fields = new Map<string, number>();
+  for (const issue of error.issues) {
+    const field = issue.path.at(-1);
+    const name =
+      typeof field === "string" && Object.hasOwn(contractSchema.shape, field)
+        ? field
+        : "envelope";
+    const key = name + " " + issue.code;
+    fields.set(key, (fields.get(key) ?? 0) + 1);
+  }
+  const raw = (input as { data?: unknown })?.data;
+  const list = Array.isArray(raw)
+    ? raw
+    : (raw as { instruments?: unknown })?.instruments;
+  const i = error.issues[0]?.path.find((n) => typeof n === "number");
+  const sample =
+    Array.isArray(list) && typeof i === "number" ? list[i] : undefined;
+  const summary = [...fields]
+    .map(([name, count]) => name + " x" + count)
+    .join(", ");
+  return summary + (sample ? " · " + contractExample(sample) : "");
+}
+function contractExample(row: Record<string, unknown>) {
+  return Object.keys(contractSchema.shape)
+    .map((field) => {
+      const v = row[field];
+      let value =
+        v === undefined
+          ? "missing"
+          : v === null
+            ? "null"
+            : typeof v === "number"
+              ? String(v)
+              : typeof v;
+      if (
+        typeof v === "string" &&
+        (/^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|BANKEX)[A-Z0-9.]{5,26}(CE|PE|FUT)$/.test(
+          v,
+        ) ||
+          /^(?:[0-9.-]{1,15}|CE|PE|OPTIDX|FUTIDX|OPTSTK|OPT|CALL|PUT)$/.test(v))
+      )
+        value = JSON.stringify(v);
+      return field + "=" + value;
+    })
+    .join(" ");
+}
 export async function catalog(
   get: Get,
   index: Index,
   expiry: string,
   isExpired: boolean,
+  onRejected?: (reason: string) => void,
 ) {
-  const common = { underlying: underlying[index], segment: "DERIVATIVE" };
-  let rows: z.infer<typeof contractSchema>[];
+  const common = {
+    underlying: underlying[index],
+    segment: "DERIVATIVE",
+    instrument_type: "OPTIDX",
+  };
+  const validate = (rows: z.infer<typeof contractSchema>[]) => {
+    if (!rows.length) throw new CatalogError("Empty contract catalog.");
+    return validateOptionContracts(rows, index, expiry, isExpired);
+  };
   if (isExpired) {
-    rows = parsed(
-      expiredResponse,
-      await get("instruments/expired/contracts", {
+    const response = await get("instruments/expired/contracts", {
+      ...common,
+      expiry,
+    });
+    // Never switch routes on a rejected request, a timeout or an error envelope.
+    const envelope = z
+      .object({
+        status: z.literal("success"),
+        data: z.array(z.unknown()).max(4000),
+      })
+      .safeParse(response);
+    if (!envelope.success)
+      throw new CatalogError("Invalid expired catalog envelope.");
+    const parsed = expiredResponse.safeParse(response);
+    try {
+      if (!parsed.success)
+        throw new CatalogError(catalogIssues(parsed.error, response));
+      return validate(parsed.data.data);
+    } catch (e) {
+      if (!(e instanceof CatalogError)) throw e;
+      onRejected?.(e.message);
+    }
+  }
+  // The provider also supports paginated expired search. Fetch this expiry
+  // independently, with no modern IDs or cross-catalog mixing.
+  const rows: z.infer<typeof contractSchema>[] = [];
+  let count: number | undefined;
+  for (let page = 1; page <= 40; page++) {
+    const raw = await get(
+      isExpired ? "instruments/expired/search" : "instruments/search",
+      {
         ...common,
         expiry,
-        instrument_type: "OPTIDX",
-      }),
-      "Invalid expired contract catalog.",
-    ).data;
-  } else {
-    rows = [];
-    let count: number | undefined;
-    for (let page = 1; page <= 40; page++) {
-      const data = parsed(
-        liveResponse,
-        await get("instruments/search", {
-          ...common,
-          expiry,
-          instrument_type: "OPTIDX",
-          page: String(page),
-          page_size: "100",
-        }),
-        "Invalid current contract catalog.",
-      ).data;
-      if (
-        data.page !== page ||
-        data.page_size !== 100 ||
-        (count !== undefined && count !== data.count)
-      )
-        throw new PremiumHistoryError(
-          "Current option catalog changed while paging.",
-        );
-      count = data.count;
-      rows.push(...data.instruments);
-      if (rows.length === count) break;
-      if (!data.instruments.length || rows.length > count)
-        throw new PremiumHistoryError("Incomplete current option catalog.");
-    }
-    if (rows.length !== count)
-      throw new PremiumHistoryError("Incomplete current option catalog.");
+        ...(isExpired ? { expiry_from: expiry, expiry_to: expiry } : {}),
+        page: String(page),
+        page_size: "100",
+      },
+    );
+    const parsed = liveResponse.safeParse(raw);
+    if (!parsed.success)
+      throw new CatalogError(catalogIssues(parsed.error, raw));
+    const data = parsed.data.data;
+    if (
+      data.page !== page ||
+      data.page_size !== 100 ||
+      (count !== undefined && count !== data.count)
+    )
+      throw new CatalogError("Option catalog changed while paging.");
+    count = data.count;
+    rows.push(...data.instruments);
+    if (rows.length === count) break;
+    if (!data.instruments.length || rows.length > count)
+      throw new CatalogError("Incomplete option catalog.");
   }
-  return validateOptionContracts(rows, index, expiry, isExpired);
+  if (rows.length !== count)
+    throw new CatalogError("Incomplete option catalog.");
+  return validate(rows);
 }
 /** Run-scoped, GET-only provider. No token cache, order APIs or filesystem. */
 export class HistoricalOptionService {

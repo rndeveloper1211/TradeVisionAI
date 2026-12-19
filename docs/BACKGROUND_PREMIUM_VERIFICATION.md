@@ -2,7 +2,15 @@
 
 ## 19 December 2026
 
-**Profile authentication failed.** Two subsequent live GET /user/profile requests returned HTTP 401 with TokenException in 171 ms and 184 ms. Each run skipped the remaining 15 checks. The broker rejected authentication before any historical option request. No evidence of an option permission restriction was obtained. The [broker error guide](https://api-docs.indstocks.com/errors/) groups invalid, expired and revoked credentials under this exception.
+**Partial live verification.** A new authenticated run returned HTTP 200 for the profile, index master, all six index histories, current and expired expiry lists, current contract search and both current option premium probes. NIFTY 50 had five complete 5m sessions and 33 resolved index setups for 12–18 December. Of these, 22 premium setups on 16–18 December resolved and passed independent OHLC checks. The remaining four setups on 14 December and seven on 15 December required the 15 December expired catalog. Longer ranges were withheld.
+
+GET /market/instruments/expired/contracts returned HTTP 200 with 466 records for that expiry. The local validator rejected the response. The original report did not preserve the exact field or identity failure. Expired CE and PE history remained untested. This is separate from the earlier profile rejections.
+
+The shared service now identifies failed fields and counts or identity conflicts. For a success envelope with unusable rows it can independently query [expired search](https://api-docs.indstocks.com/contracts/) for the same expiry. It checks every page, requires the complete count and validates identities and lot sizes before using any returned symbol. No current contract is substituted. A broker rejection or timeout does not switch routes. The new route still needs an authenticated rerun.
+
+### Prior profile attempts
+
+**Profile authentication failed initially.** Two subsequent live GET /user/profile requests returned HTTP 401 with TokenException in 171 ms and 184 ms. Each run skipped the remaining 15 checks. The broker rejected authentication before any historical option request. No evidence of an option permission restriction was obtained. The [broker error guide](https://api-docs.indstocks.com/errors/) groups invalid, expired and revoked credentials under this exception.
 
 The scanner snapshot's connected flag indicates a nonempty in-memory token. The backtest requires a verified profile. After a profile TokenException, the runner now checks a JWT expiry field locally when available. This unverified hint cannot establish identity or grant access. Tokens and claims are excluded from diagnostic output. Generate the latest access token using the [dashboard instructions](https://api-docs.indstocks.com/Users/) and enter it only at the masked prompt.
 
@@ -12,7 +20,7 @@ Two local attempts stopped at GET /user/profile after 17 ms each, with no HTTP s
 
 A separate credential-free probe through Node and then the runner received HTTP 400 from /user/profile. This establishes reachability at probe time only. An offline fixture verified the PowerShell pipe byte transfer. A subsequent masked input attempt triggered the input-format warning. This identifies a paste issue for that attempt only. The launcher now uses a byte pipe independent of console encoding. It trims outer whitespace and normalizes wrapping only for a single compact JWT. Unexpected non-ASCII characters and ambiguous internal spaces are rejected. It prints the first failed route and sanitized reason. Network errors expose only approved codes. Retry through the masked prompt to capture a new authenticated result.
 
-An offline smoke run produced all nine output files without network access. No index candles, option fills, P&L or long-range coverage have been established. The old generic rejection did not identify the failing route. Only a new authenticated response can establish the current failure. The original failure cannot be reconstructed from that message alone.
+Offline smoke checks verify report generation only.
 
 The existing 38 local backtest CSV headers contained no usable Angel One OHLC export. The runner is INDmoney-only. It does not open an app, read browser state or place orders.
 
@@ -35,4 +43,4 @@ Each run writes a timestamped folder under `$HOME\TradeVisionAI-Reports`. The AP
 
 ## Local regression
 
-Typecheck, lint, 686 tests across 55 files and build passed. Eight background tests cover rejected-profile expiry hints, paste formatting, transport diagnostics, header safety, risk variants, overlap handling, OHLC and lot reconciliation, and offline network isolation. Vite emitted a large chunk warning. These checks do not establish live connectivity. No new broker protocol bug was confirmed. The runner reuses the production expiry and contract validators.
+Typecheck, lint, 688 tests across 55 files and build passed. Eight background tests cover rejected-profile expiry hints, paste formatting, transport diagnostics, header safety, risk variants, overlap handling, OHLC and lot reconciliation, and offline network isolation. Vite emitted a large chunk warning. These checks do not establish live connectivity. Two further regression cases cover expired search, rejected responses and duplicate identities. The runner reuses the production expiry and contract validators.

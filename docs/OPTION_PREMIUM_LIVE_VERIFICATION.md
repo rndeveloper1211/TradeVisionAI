@@ -2,22 +2,24 @@
 
 ## 19 December 2026
 
-**Live verification pending.** The previous run, as reported by the operator, had five verified NIFTY sessions and 33 setups, all missing premiums. It did not record a route, HTTP status or broker error class. The old message was shared by all 401 and 403 responses. The first request in the old replay was expired expiry discovery. The message alone cannot establish that this request failed.
+**Partial live verification.** A new authenticated run returned HTTP 200 for the profile, index master, all six index histories, current and expired expiry lists, current contract search and both current option premium probes. NIFTY 50 had five complete 5m sessions and 33 resolved index setups for 12–18 December. Of these, 22 premium setups on 16–18 December resolved and passed independent OHLC checks. The remaining four setups on 14 December and seven on 15 December required the 15 December expired catalog. Longer ranges were withheld.
 
-The running Electron instance held the application lock during relaunch. No credentials were extracted. No authenticated HTTP result was available to this investigation. No live outcomes or P&L are inferred from the regression fixtures.
+GET /market/instruments/expired/contracts returned HTTP 200 with 466 records for that expiry. The local validator rejected the response. The original report did not preserve the exact field or identity failure. Expired CE and PE history remained untested. This is separate from the earlier profile rejections.
+
+The shared service now identifies failed fields and counts or identity conflicts. For a success envelope with unusable rows it can independently query [expired search](https://api-docs.indstocks.com/contracts/) for the same expiry. It checks every page, requires the complete count and validates identities and lot sizes before using any returned symbol. No current contract is substituted. A broker rejection or timeout does not switch routes. The new route still needs an authenticated rerun.
 
 ## Read-only checks
 
 | Probe | GET path | Live result |
 | --- | --- | --- |
-| Session | /user/profile | Unverified |
-| NIFTY index | /market/historical/1minute with NIDX ID from scanner | Unverified |
-| Upcoming dates | /market/instruments/expiries | Unverified |
-| Current options | /market/instruments/search with OPTIDX, paginated | Unverified |
-| Current premium | /market/historical/1minute with NFO security ID | Unverified |
-| Past dates | /market/instruments/expired/expiries | Unverified |
-| Past options | /market/instruments/expired/contracts with OPTIDX | Unverified |
-| Expired premium | /market/historical/expired/1minute with returned symbol and NFO | Unverified |
+| Session | /user/profile | HTTP 200 |
+| NIFTY index | /market/historical/5minute with NIDX ID from master | HTTP 200 |
+| Upcoming dates | /market/instruments/expiries | HTTP 200 |
+| Current options | /market/instruments/search with OPTIDX, paginated | HTTP 200 |
+| Current premium | /market/historical/1minute with NFO security ID | HTTP 200 |
+| Past dates | /market/instruments/expired/expiries | HTTP 200 |
+| Past options | /market/instruments/expired/contracts with OPTIDX | HTTP 200, catalog rejected |
+| Expired premium | /market/historical/expired/1minute with returned symbol and NFO | Not tested |
 
 Connect or select Test Historical API in Option Premium Backtest. The scanner owns the in-memory session. The profile check reads only verification and onboarding information into status, and runs again before replay. A failed lookup leaves its dependent checks unchecked. The two expiry branches run independently. The diagnostic uses the latest completed weekday for current instruments and the last expired contract's expiry day for its premium. Holidays or absent trades can leave an empty series even on HTTP 200.
 
@@ -29,10 +31,6 @@ Connect or select Test Historical API in Option Premium Backtest. The scanner ow
 - Report omitted instrument series separately from gaps at entry. Never substitute spot prices. The trade table includes normalized one-minute entry and outcome OHLC for direct comparison.
 - Require a verified scanner session before premium replay. Disconnect clears diagnostic state.
 
-## Paper replay awaiting authentication
+## Verification scope
 
-Use Angel One NIFTY 50 on 5m, 12–18 December 2026 inclusive, all five strategies, 10 premium points of stop distance, 20 points of target distance and one historical lot. Record applicable slippage and fees. For each sample compare the returned symbol, expiry, strike, direction, quantity, confirmation-minute open and first stop or target crossing against one-minute data. Check both levels within the same candle for ambiguity. Reconcile net points and INR after costs and report unavailable rows by session. No sample or coverage count has been independently verified.
-
-## Local checks
-
-Typecheck, lint, test and build passed. The suite includes 676 existing tests and two new offline regression tests covering sanitized classification and independent discovery. Vite reported a large bundle warning.
+The live run used the background runner and INDmoney data only. See [background verification](BACKGROUND_PREMIUM_VERIFICATION.md) for the test results, replay settings and limitations.
