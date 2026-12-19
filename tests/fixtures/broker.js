@@ -98,6 +98,20 @@ function fixtureScreen(kind) {
     plot.append(control);
     return;
   }
+  if (kind === "order-launcher" || kind === "order-form-open") {
+    // A compact wrapper around a TradingView order shortcut is not itself
+    // an order ticket. An actual input inside it must still block backtests.
+    const wrapper = document.createElement("div");
+    wrapper.id = "chart-controls";
+    wrapper.dataset.name = "order-form";
+    wrapper.style.cssText = "width:43px;height:45px;background:#682f35";
+    wrapper.innerHTML =
+      kind === "order-launcher"
+        ? '<button aria-label="Open order form">Order</button>'
+        : '<input name="quantity" type="number"><button>Buy</button>';
+    plot.querySelector(".complete-chart").append(wrapper);
+    return;
+  }
   if (kind === "order") {
     const panel = document.createElement("aside");
     panel.id = "chart-controls";

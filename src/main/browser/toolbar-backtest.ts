@@ -186,7 +186,7 @@ async function activeIdentity(
     v.current.tab.id === anchor.current.tab.id &&
     v.wc === anchor.wc &&
     v.url === anchor.url;
-  const active = await capture.verify();
+  const active = await capture.verify(undefined, true, false, true);
   if (!samePage(active))
     throw Error("Chart changed during backtest. Retry on a single chart.");
   const raw = await active.wc.executeJavaScript(
@@ -196,7 +196,7 @@ async function activeIdentity(
       chartWindow.toString() +
       ")",
   );
-  const after = await capture.verify();
+  const after = await capture.verify(undefined, true, false, true);
   // Capture versions also change on a layout/region reset. Require a stable
   // identity probe, but do not equate a harmless reset between batches with
   // a different instrument. Every candle read has its own version guard.
@@ -221,7 +221,7 @@ export async function runChartBacktest(
   capture: Capture,
 ): Promise<BacktestReport | undefined> {
   // An explicit chart request, isolated from scanners, alerts and daily selection.
-  const chart = await capture.verify();
+  const chart = await capture.verify(undefined, true, false, true);
   if (chart.current.tab.id !== req.tab || chart.source !== "angel-one")
     throw Error("Open the selected Angel One chart.");
   try {
@@ -264,7 +264,14 @@ export async function runChartBacktest(
       await ensureSame();
       let series: Series;
       try {
-        series = await readVerifiedChart(capture, null, false, true, range);
+        series = await readVerifiedChart(
+          capture,
+          null,
+          false,
+          true,
+          range,
+          true,
+        );
       } catch (error) {
         if (batches.length === 1) throw error;
         // A chart/identity change aborts rather than merging unrelated histories.

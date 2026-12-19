@@ -72,6 +72,7 @@ type ProbeOptions = {
   zoom: number;
   angelOne: boolean;
   readOhlc: boolean;
+  nativeBacktest: boolean;
 };
 type Evidence = {
   elements: WeakMap<Element, number>;
@@ -82,11 +83,40 @@ type Evidence = {
   overlays: WeakMap<Element, Set<Element>>;
 };
 
+// This decision is serialized with the probe. Evidence is local DOM structure,
+// never broker text sent over IPC. Unknown or actual ticket content fails closed.
+export function nativeOrderShortcut(e: {
+  width: number;
+  height: number;
+  marker: boolean;
+  unsafeTree: boolean;
+  buttons: number;
+  iconTrigger: boolean;
+  label: string;
+}) {
+  return (
+    Number.isFinite(e.width) &&
+    Number.isFinite(e.height) &&
+    e.width > 0 &&
+    e.width <= 64 &&
+    e.height > 0 &&
+    e.height <= 64 &&
+    e.marker &&
+    !e.unsafeTree &&
+    (e.buttons === 1 || (e.buttons === 0 && e.iconTrigger)) &&
+    (!e.label ||
+      /^(?:open |show |new )?(?:order(?: form| ticket| modal)?|buy|sell)(?: button)?$/i.test(
+        e.label,
+      ))
+  );
+}
+
 // The isolated probe can return verified numeric OHLC, never raw page text.
 function inspectChart(
   options: ProbeOptions,
   measure: typeof measureChartRegion,
   parseOhlc: typeof parseChartOhlc,
+  orderShortcut: typeof nativeOrderShortcut,
 ) {
   const wc = window as Window & { tradeVisionChartEvidence?: Evidence };
   const evidence = (wc.tradeVisionChartEvidence ??= {
@@ -161,10 +191,6 @@ function inspectChart(
     }
     return true;
   };
-  const hardBlock = (doc: Document) =>
-    [...doc.querySelectorAll(dialogs + "," + controls + "," + markers)].find(
-      (el) => (el.matches(dialogs) || fieldRisk(el)) && visible(el, doc),
-    );
   const watch = (doc: Document) => {
     if (evidence.watched.has(doc)) return;
     evidence.watched.add(doc);
@@ -364,12 +390,100 @@ function inspectChart(
       .join(" ");
     if (/payment|checkout|billing|cc-|deposit|bank/i.test(label))
       return "payment";
-    if (/order|buy.sell|trade.ticket/i.test(label)) return "order";
+    const words = label.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+    if (
+      /(?:^|[\W_])(?:orders?(?:[\W_]*(?:form|ticket|modal|panel|entry))?|buy[\W_]*sell|trade[\W_]*ticket)(?=$|[\W_])/i.test(
+        words,
+      )
+    )
+      return "order";
     if (/account|position|balance|portfolio|holding/i.test(label))
       return "account";
     if (fieldRisk(el)) return "login";
     return el.matches(dialogs) ? "dialog" : "control";
   };
+  // Native historical analysis never captures screen pixels or actuates a
+  // control. An order-form *launcher* in the verified TradingView frame can
+  // have a sensitive marker on its wrapper even when no order form is open.
+  // Treat only a structurally proven, compact launcher as an exclusion, not a
+  // global block. Keep ambiguous widgets and all actual forms/dialogs blocked.
+  const nativeOrderLaunchers = new Set<Element>();
+  const compactOrderLauncher = (el: Element, layer: Layer) => {
+    if (!options.nativeBacktest || !options.angelOne || !layer.frame)
+      return false;
+    if (!el.matches("div,span") || el.closest(controls + "," + dialogs))
+      return false;
+    const r = rect(el);
+    const width = r.width * options.zoom,
+      height = r.height * options.zoom;
+    // Do not traverse a large ticket or panel tree as a possible launcher.
+    if (width > 64 || height > 64 || width <= 0 || height <= 0) return false;
+    const attrs = ["id", "name", "aria-label", "data-name", "data-testid"];
+    const orderMarker =
+      /(?:^|[\W_])order[\W_]*(?:form|ticket|modal)(?:$|[\W_])/i;
+    const marker = attrs.some((attr) =>
+      orderMarker.test(el.getAttribute(attr) ?? ""),
+    );
+    if (!marker) return false;
+    const fieldOrPanel =
+      controls +
+      "," +
+      dialogs +
+      ',[role="combobox"],[role="spinbutton"],[role="menu"],[role="listbox"],[role="tooltip"],[contenteditable],[class*="order-panel" i],[class*="order-entry" i],[class*="positions-panel" i],[class*="account-summary" i],[class*="balance-panel" i]';
+    const nodes = [el, ...el.querySelectorAll("*")];
+    const unsafeTree =
+      el.matches(fieldOrPanel) ||
+      !!el.querySelector(fieldOrPanel) ||
+      nodes.length > 32 ||
+      nodes.some(
+        (node) =>
+          !node.matches(
+            "div,span,button,svg,path,g,use,circle,rect,line,polyline,polygon,title",
+          ) ||
+          [...attrs, "autocomplete", "placeholder", "action", "class"].some(
+            (attr) => {
+              const other = (node.getAttribute(attr) ?? "").replace(
+                new RegExp(orderMarker.source, "gi"),
+                " ",
+              );
+              return (
+                sensitive.test(other) ||
+                /(?:^|[\W_])(?:account|position|balance|portfolio|holding|quantity|qty|price|margin|funds)(?=$|[\W_])/i.test(
+                  other.replace(/([a-z0-9])([A-Z])/g, "$1 $2"),
+                )
+              );
+            },
+          ),
+      );
+    if (unsafeTree) return false;
+    return orderShortcut({
+      width,
+      height,
+      marker,
+      unsafeTree,
+      buttons: nodes.filter((node) => node.matches('button,[role="button"]'))
+        .length,
+      iconTrigger:
+        el.matches("[tabindex],[aria-label]") && !!el.querySelector("svg"),
+      label: (el.textContent ?? "").trim().replace(/\s+/g, " "),
+    });
+  };
+  const hardBlock = (layer: Layer) =>
+    [
+      ...layer.doc.querySelectorAll(dialogs + "," + controls + "," + markers),
+    ].find((el) => {
+      if (!(el.matches(dialogs) || fieldRisk(el)) || !visible(el, layer.doc))
+        return false;
+      if (compactOrderLauncher(el, layer)) {
+        nativeOrderLaunchers.add(el);
+        return false;
+      }
+      return true;
+    });
+  // A read-only request must not run on an actual open order/positions panel,
+  // even when the panel is outside the chart's auto-fit rectangle.
+  const nativePanel =
+    '[class*="order-panel" i],[class*="order-entry" i],[class*="orders-panel" i],[class*="positions-panel" i],[class*="account-info" i],[class*="account-summary" i],[class*="balance-panel" i],[class*="portfolio-panel" i],[data-name="order-panel" i],[data-name="order-ticket" i],[data-name="order-form" i]';
   const scope: Layer[] = [root];
   for (const frame of document.querySelectorAll("iframe")) {
     if (!visible(frame, document)) continue;
@@ -427,12 +541,28 @@ function inspectChart(
     }
   }
   for (const layer of scope) {
-    const blocker = hardBlock(layer.doc);
-    if (blocker)
+    const blocker =
+      hardBlock(layer) ??
+      (options.nativeBacktest
+        ? [...layer.doc.querySelectorAll(nativePanel)].find(
+            (el) =>
+              visible(el, layer.doc) &&
+              !nativeOrderLaunchers.has(el) &&
+              !el.matches('button,a,[role="button"]') &&
+              ["order", "account", "payment"].includes(category(el)),
+          )
+        : undefined);
+    if (blocker) {
+      const reason = category(blocker);
+      const issue = issueAt(reason, blocker, layer);
       return {
         kind: "blocked",
-        issue: issueAt(category(blocker), blocker, layer),
+        issue:
+          issue && reason === "order"
+            ? { ...issue, overlay: overlayAt(blocker, layer)?.overlay }
+            : issue,
       };
+    }
     watch(layer.doc);
   }
   const crop = options.region;
@@ -602,7 +732,16 @@ function inspectChart(
           !fieldRisk(el)
         );
       })
-      .map((el) => ({ boundary: locate(el, layer), reason: category(el) }))
+      .map((el) => {
+        const reason = category(el);
+        return {
+          boundary: locate(el, layer),
+          reason,
+          ...(options.nativeBacktest && reason === "order"
+            ? { overlay: overlayAt(el, layer)?.overlay }
+            : {}),
+        };
+      })
       .filter((entry) => entry.boundary.width > 0 && entry.boundary.height > 0);
   for (const layer of scope) {
     const visited = new Set<Element>();
@@ -663,6 +802,14 @@ function inspectChart(
       if (pieces.length > 64) continue;
       const guards: Exclusion[] = blockersFor(layer, host);
       if (layer.frame) guards.push(...blockersFor(root, host));
+      // Even native-only launchers cannot contribute to a verified safe
+      // region; continue to use the ordinary rectangle and hit-test checks.
+      for (const el of nativeOrderLaunchers)
+        if (el.ownerDocument === layer.doc) {
+          const boundary = locate(el, layer);
+          if (boundary.width > 0 && boundary.height > 0)
+            guards.push({ reason: "order", boundary });
+        }
       const cached = evidence.overlays.get(host) ?? new Set<Element>();
       const excludeOverlay = (element: Element, from: Layer) => {
         const issue = overlayAt(element, from, from !== layer);
@@ -868,6 +1015,7 @@ export function chartProbe(
   zoom: number,
   region?: Rect,
   readOhlc = false,
+  nativeBacktest = false,
 ) {
-  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, angelOne: adapter.id === "angel-one", viewport, zoom, region, readOhlc })},${measureChartRegion.toString()},${parseChartOhlc.toString()})`;
+  return `(${inspectChart.toString()})(${JSON.stringify({ libraries: adapter.libraries, embedded: adapter.embedded, angelOne: adapter.id === "angel-one", viewport, zoom, region, readOhlc, nativeBacktest: nativeBacktest && adapter.id === "angel-one" && !region })},${measureChartRegion.toString()},${parseChartOhlc.toString()},${nativeOrderShortcut.toString()})`;
 }

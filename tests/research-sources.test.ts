@@ -1283,3 +1283,62 @@ it("runs all 13 batches for a full leap-year report larger than the single-expor
   expect(result?.trades).toHaveLength(dates.length);
   expect(shapes.size).toBe(0);
 }, 20000);
+
+it("uses the dedicated native gate for every explicit backtest read and mark operation, not for live research", async () => {
+  const { runChartBacktest } = await import(
+    "../src/main/browser/toolbar-backtest"
+  );
+  const { readVerifiedChart } = await import(
+    "../src/main/browser/angel-series"
+  );
+  const { capture } = fixture();
+  const verify = vi.spyOn(capture, "verify");
+  // Clear is an explicit native operation, and a start-to-finish backtest
+  // must use the same gate for its identity probes, chart read and drawing.
+  const request = {
+    type: "chartBacktest" as const,
+    tab: "tab",
+    from: "2025-01-02",
+    to: "2025-01-02",
+    layers: ["orb" as const],
+    draw: true,
+  };
+  await runChartBacktest({ ...request, clear: true }, capture);
+  await runChartBacktest(request, capture);
+  expect(verify.mock.calls.length).toBeGreaterThan(5);
+  expect(
+    verify.mock.calls.every(
+      (call) => call[0] === undefined && call[3] === true,
+    ),
+  ).toBe(true);
+  verify.mockClear();
+  await readVerifiedChart(capture, 5, false);
+  expect(verify.mock.calls.every((call) => !call[3])).toBe(true);
+});
+
+it("fails before accessing native charts if the native gate detects an order ticket", async () => {
+  const { runChartBacktest } = await import(
+    "../src/main/browser/toolbar-backtest"
+  );
+  const { capture, chart } = fixture();
+  const read = vi.spyOn(chart, "exportData");
+  const drawings = vi.spyOn(chart, "getAllShapes");
+  vi.spyOn(capture, "verify").mockRejectedValue(
+    Error("Order control or panel"),
+  );
+  await expect(
+    runChartBacktest(
+      {
+        type: "chartBacktest",
+        tab: "tab",
+        from: "2025-01-02",
+        to: "2025-01-02",
+        layers: ["orb"],
+        draw: true,
+      },
+      capture,
+    ),
+  ).rejects.toThrow("Order control or panel");
+  expect(read).not.toHaveBeenCalled();
+  expect(drawings).not.toHaveBeenCalled();
+});
