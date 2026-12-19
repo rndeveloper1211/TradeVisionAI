@@ -25,6 +25,7 @@ const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
   indexInstrumentsRequest,
+  z.object({type: z.literal("premiumDiagnostics"), test: z.boolean()}).strict(),
   researchRequest,
   chartHistoryRequest,
   chartBacktestRequest,
@@ -214,6 +215,13 @@ export type CandleFeed = {
   bars: (ChartOhlc & { time: number })[];
   stop?: boolean;
 };
+export type PremiumDiagnostics = {
+  connected: boolean;
+  verified: boolean;
+  testing: boolean;
+  progress: string;
+  checks: Partial<Record<"profile" | "index" | "currentExpiry" | "currentContracts" | "currentCandles" | "expiredExpiry" | "expiredContracts" | "expiredCandles", string>>;
+};
 export type Result =
   | {
       ok: true;
@@ -226,6 +234,7 @@ export type Result =
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;
+      diagnostics?: PremiumDiagnostics;
       indexInstruments?: IndexMasterRow[];
       premium?: PremiumBar[];
       chainView?: ChainView;

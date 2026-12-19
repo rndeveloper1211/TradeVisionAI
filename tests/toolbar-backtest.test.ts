@@ -12,6 +12,7 @@ import {
   summarizeTrades,
   type BacktestTrade,
 } from "../src/shared/research/toolbar-backtest";
+import { defaultBacktestRisk } from "../src/shared/research/backtest-risk";
 import { backtestPlan } from "../src/main/browser/toolbar-backtest";
 import type {
   ChartBacktestRequest,
@@ -20,6 +21,7 @@ import type {
 import { chartSetups } from "../src/main/browser/strategy-adapter";
 import { evaluate, modules } from "../src/shared/research/engine";
 import { defaults } from "../src/shared/research/config";
+import { defaults as appDefaults } from "../src/shared/schemas/settings";
 import { dayOpen, type Candle } from "../src/shared/chart-strategies";
 import { drawings } from "../src/main/browser/research";
 
@@ -260,6 +262,30 @@ it("counts only selected dates with independently complete matched candles and a
   expect(partial.report.coverage[0]?.status).toBe("unfinished");
   expect(partial.report.trades).toEqual([]);
 });
+it("applies configurable index R:R only to backtest targets and preserves the causal option strike reference", () => {
+  const risk = { ...defaultBacktestRisk, rewardRisk: 2 };
+  const index = backtestPlan({ ...req, mode: "index", risk }, series);
+  const legacy = backtestPlan(req, series);
+  expect(index.report.trades.length).toBeGreaterThan(0);
+  for (const [i, trade] of index.report.trades.entries()) {
+    expect(trade.confirmed).toBe(legacy.report.trades[i]?.confirmed);
+    expect(trade.stop).toBe(legacy.report.trades[i]?.stop);
+    expect(trade.target).toBeCloseTo(
+      trade.entry + trade.side * Math.abs(trade.entry - trade.stop) * 2,
+      2,
+    );
+  }
+  const option = backtestPlan(
+    { ...req, mode: "option-premium", draw: false },
+    series,
+  );
+  expect(option.marks).toEqual([]);
+  for (const trade of option.report.trades) {
+    expect(trade.signalSpot).toBe(
+      tape.find((b) => b.time === trade.confirmed - step)?.close,
+    );
+  }
+});
 it("historical target/SL annotations use the same settlement as the backtest and retain causal setups", () => {
   const q: Request = {
     type: "research",
@@ -471,6 +497,7 @@ it("renders all quick backtest periods alongside custom dates without launching 
       send,
       onClose: vi.fn(),
       runOnChart: send,
+      settings: appDefaults,
     }),
   );
   for (const label of [
@@ -486,6 +513,9 @@ it("renders all quick backtest periods alongside custom dates without launching 
   expect(markup).toContain('aria-label="Backtest from date"');
   expect(markup).toContain("Run Backtest");
   expect(markup).toContain("Run report only");
+  expect(markup).toContain("Index Backtest");
+  expect(markup).toContain("Option Premium Backtest");
+  expect(markup).toContain("Save risk settings");
   expect(markup).toContain("Open reports folder");
   expect(markup).toContain("Back to chart");
   expect(markup).toContain('class="backtest-page"');

@@ -1603,6 +1603,7 @@ export function Workspace({
             key={backtestTab}
             tab={backtestTab}
             stopPoints={state.settings.trading.stop}
+            settings={state.settings}
             send={send}
             runOnChart={runOnChart}
             onClose={() => setBacktestScreen("chart")}

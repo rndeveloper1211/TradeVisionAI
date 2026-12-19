@@ -1,8 +1,15 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { Send } from "../../services/desktop";
 import type { ChartBacktestRequest } from "../../../shared/research/request";
 import type { Result } from "../../../shared/schemas/ipc";
+import type { Settings } from "../../../shared/schemas/settings";
+import {
+  defaultBacktestRisk,
+  backtestRiskSchema,
+  type BacktestMode,
+  type BacktestRisk,
+} from "../../../shared/research/backtest-risk";
 import {
   backtestBatches,
   backtestPresets,
@@ -38,12 +45,14 @@ export function BacktestPanel({
   send,
   onClose,
   runOnChart,
+  settings,
 }: {
   tab: string;
   stopPoints: number;
   send: Send;
   onClose: () => void;
   runOnChart: (request: ChartBacktestRequest) => Promise<Result>;
+  settings: Settings;
 }) {
   const today = sessionDate(Date.now() / 1000);
   const [from, setFrom] = useState(() => presetRange("7d").from);
@@ -53,7 +62,75 @@ export function BacktestPanel({
     tradeStrategies.map(([key]) => key),
   );
   const [draw, setDraw] = useState(true);
+  const [mode, setMode] = useState<BacktestMode>("index");
+  const [risk, setRisk] = useState<BacktestRisk>(() => ({
+    ...defaultBacktestRisk,
+    ...settings.backtestRisk,
+  }));
+  const [riskMessage, setRiskMessage] = useState("");
+  const [savingRisk, setSavingRisk] = useState(false);
   const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const [health, setHealth] =
+    useState<import("../../../shared/schemas/ipc").PremiumDiagnostics>();
+  const [connecting, setConnecting] = useState(false);
+  const blocked =
+    mode === "option-premium" &&
+    (!health?.verified || health.testing || connecting);
+  useEffect(() => {
+    if (mode !== "option-premium") return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const result = await send({ type: "premiumDiagnostics", test: false });
+        if (active) setHealth(result.ok ? result.diagnostics : undefined);
+      } catch {
+        if (active) setHealth(undefined);
+      }
+    };
+    void poll();
+    const timer = setInterval(
+      () => void poll(),
+      busy || connecting ? 500 : 3000,
+    );
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [mode, send, busy, connecting]);
+  async function connect(action: "connect" | "disconnect" | "test") {
+    setConnecting(true);
+    setError("");
+    try {
+      if (action !== "test") {
+        const token = input.current?.value.trim() ?? "";
+        if (input.current) input.current.value = "";
+        if (action === "connect" && (!token || /\s/.test(token))) {
+          setError("Enter the raw access token without a Bearer prefix.");
+          return;
+        }
+        const result = await send(
+          action === "connect"
+            ? { type: "indexConnect", token }
+            : { type: "indexAction", action: "disconnect" },
+        );
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+      }
+      const response = await send({
+        type: "premiumDiagnostics",
+        test: action !== "disconnect",
+      });
+      if (response.ok) setHealth(response.diagnostics);
+      else setError(response.error);
+    } catch {
+      setError("Could not check INDmoney. Retry the connection.");
+    } finally {
+      setConnecting(false);
+    }
+  }
   const running = useRef(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<BacktestReport>();
@@ -65,7 +142,7 @@ export function BacktestPanel({
   const pageSize = 100;
   const filteredTrades = useMemo(
     () =>
-      (report?.trades ?? []).filter(
+      (report?.premium?.trades ?? report?.trades ?? []).filter(
         (t) =>
           (filter === "all" || t.strategy === filter) &&
           (dateFilter === "all" || sessionDate(t.confirmed - 1) === dateFilter),
@@ -74,7 +151,7 @@ export function BacktestPanel({
   );
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
   async function run(range = { from, to }, clear = false, plot = draw) {
-    if (running.current) return;
+    if (running.current || savingRisk || (!clear && blocked)) return;
     running.current = true;
     setBusy(true);
     setError("");
@@ -85,15 +162,21 @@ export function BacktestPanel({
         setFileIssue("");
         if (!layers.length) throw Error("Select at least one entry strategy.");
         backtestBatches(range.from, range.to);
+        if (!backtestRiskSchema.safeParse(risk).success)
+          throw Error(
+            "Check the backtest risk settings: positive SL and R:R, valid lots and costs; slippage must be below SL.",
+          );
       }
       const result = await runOnChart({
         type: "chartBacktest",
+        mode,
+        risk: clear ? undefined : risk,
         tab,
         from: clear ? today : range.from,
         to: clear ? today : range.to,
         layers,
         stopPoints,
-        draw: plot,
+        draw: mode === "index" && plot,
         clear,
       });
       if (!clear) {
@@ -108,7 +191,11 @@ export function BacktestPanel({
             : undefined,
         );
       } else {
-        if (!result.chartBacktest) throw Error("Backtest result unavailable.");
+        if (
+          !result.chartBacktest ||
+          (mode === "option-premium" && !result.chartBacktest.premium)
+        )
+          throw Error("Backtest result unavailable.");
         setReport(result.chartBacktest);
         setFilter("all");
         setDateFilter("all");
@@ -125,6 +212,27 @@ export function BacktestPanel({
     const result = await send({ type: "openBacktestReports" });
     if (!result.ok) setFileIssue(result.error);
   }
+  const updateRisk = (key: keyof BacktestRisk, value: number) => {
+    setRisk((r) => ({ ...r, [key]: value }));
+    setRiskMessage("");
+  };
+  async function saveRisk() {
+    const checked = backtestRiskSchema.safeParse(risk);
+    if (!checked.success) {
+      setRiskMessage("Invalid risk settings. Check values and slippage.");
+      return;
+    }
+    setSavingRisk(true);
+    try {
+      const r = await send({
+        type: "settings",
+        settings: { ...settings, backtestRisk: checked.data },
+      });
+      setRiskMessage(r.ok ? "Risk settings saved" : r.error);
+    } finally {
+      setSavingRisk(false);
+    }
+  }
   function choosePreset(value: BacktestPreset | "custom" | "") {
     setPreset(value);
     if (!value || value === "custom") return;
@@ -133,13 +241,21 @@ export function BacktestPanel({
     setTo(range.to);
     void run(range);
   }
-  const count =
-    report?.coverage.filter((d) => d.status === "verified").length ?? 0;
-  const incomplete =
-    report?.coverage.filter(
-      (d) => !["verified", "weekend"].includes(d.status),
-    ) ?? [];
-  const total = report?.stats.reduce((sum, s) => sum + s.setups, 0) ?? 0;
+  const premium = report?.premium;
+  const coverage = premium?.coverage ?? report?.coverage ?? [];
+  const stats = premium?.stats ?? report?.stats ?? [];
+  const trades = premium?.trades ?? report?.trades ?? [];
+  const count = coverage.filter((d) => d.status === "verified").length;
+  const incomplete = coverage.filter(
+    (d) => !["verified", "weekend"].includes(d.status),
+  );
+  const total = stats.reduce((sum, s) => sum + s.setups, 0);
+  const hasResult =
+    count > 0 ||
+    !!premium?.trades.some(
+      (t) => t.outcome !== "unavailable" && t.outcome !== "active",
+    );
+  const reportRisk = premium?.risk ?? report?.risk;
   return (
     <section className="backtest-page" aria-label="Strategy backtest">
       <header className="page-head">
@@ -160,6 +276,84 @@ export function BacktestPanel({
           </Button>
         </div>
       </header>
+      {mode === "option-premium" && (
+        <section aria-label="INDmoney connection">
+          <div className="backtest-controls">
+            <strong>
+              INDmoney ·{" "}
+              {health?.verified
+                ? "Connected"
+                : health?.connected
+                  ? "Unverified"
+                  : "Disconnected"}
+            </strong>
+            <input
+              type="password"
+              ref={input}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="INDmoney API token"
+              placeholder="Access token"
+              disabled={busy || connecting}
+            />
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || connecting}
+              onClick={() => void connect("connect")}
+            >
+              Connect
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || !health?.connected}
+              onClick={() => void connect("disconnect")}
+            >
+              Disconnect
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              disabled={busy || connecting || !health?.connected}
+              onClick={() => void connect("test")}
+            >
+              Test Historical API
+            </Button>
+          </div>
+          <div role="status">{health?.progress}</div>
+          {health?.connected && (
+            <details open>
+              <summary>NIFTY API checks · shared Index Scanner session</summary>
+              <div>
+                {health.checks.profile ??
+                  "Test the API to verify authentication."}
+              </div>
+              <div>Index · {health.checks.index ?? "Unchecked"}</div>
+              <div>
+                Current options ·{" "}
+                {[
+                  health.checks.currentExpiry,
+                  health.checks.currentContracts,
+                  health.checks.currentCandles,
+                ]
+                  .map((v) => v ?? "Unchecked")
+                  .join(" | ")}
+              </div>
+              <div>
+                Expired options ·{" "}
+                {[
+                  health.checks.expiredExpiry,
+                  health.checks.expiredContracts,
+                  health.checks.expiredCandles,
+                ]
+                  .map((v) => v ?? "Unchecked")
+                  .join(" | ")}
+              </div>
+            </details>
+          )}
+        </section>
+      )}
       <form
         className="backtest-settings"
         onSubmit={(event) => {
@@ -169,11 +363,29 @@ export function BacktestPanel({
       >
         <div className="backtest-controls">
           <label>
+            Mode
+            <select
+              aria-label="Backtest mode"
+              value={mode}
+              disabled={busy || savingRisk}
+              onChange={(e) => {
+                setMode(e.target.value as BacktestMode);
+                setReport(undefined);
+                setFiles(undefined);
+                setError("");
+                setFileIssue("");
+              }}
+            >
+              <option value="index">Index Backtest</option>
+              <option value="option-premium">Option Premium Backtest</option>
+            </select>
+          </label>
+          <label>
             Period{" "}
             <select
               aria-label="Backtest period"
               value={preset}
-              disabled={busy || !layers.length}
+              disabled={blocked || busy || savingRisk || !layers.length}
               onChange={(e) =>
                 choosePreset(e.target.value as BacktestPreset | "custom" | "")
               }
@@ -224,13 +436,13 @@ export function BacktestPanel({
             type="submit"
             variant="primary"
             size="small"
-            disabled={busy || !layers.length}
+            disabled={blocked || busy || savingRisk || !layers.length}
           >
             {busy ? "Working…" : "Run Backtest"}
           </Button>
           <Button
             size="small"
-            disabled={busy || !layers.length}
+            disabled={blocked || busy || savingRisk || !layers.length}
             onClick={() => {
               setDraw(false);
               void run(undefined, false, false);
@@ -241,8 +453,8 @@ export function BacktestPanel({
           <label>
             <input
               type="checkbox"
-              checked={draw}
-              disabled={busy}
+              checked={mode === "index" && draw}
+              disabled={busy || mode !== "index"}
               onChange={(e) => setDraw(e.target.checked)}
             />
             Plot outcomes
@@ -274,6 +486,82 @@ export function BacktestPanel({
             </label>
           ))}
         </fieldset>
+        <details className="backtest-risk" open>
+          <summary>Risk management · Planned R:R 1:{risk.rewardRisk}</summary>
+          <fieldset disabled={busy || savingRisk} className="backtest-controls">
+            <label>
+              Reward per 1 risk
+              <input
+                type="number"
+                aria-label="Reward per 1 risk"
+                min="0.1"
+                max="10"
+                step="0.01"
+                list="backtest-ratios"
+                value={risk.rewardRisk}
+                onChange={(e) =>
+                  updateRisk("rewardRisk", Number(e.target.value))
+                }
+              />
+              <datalist id="backtest-ratios">
+                <option value="1" />
+                <option value="1.5" />
+                <option value="2" />
+                <option value="3" />
+              </datalist>
+            </label>
+            {mode === "option-premium" && (
+              <>
+                {(
+                  [
+                    [
+                      "premiumStopPoints",
+                      "Premium SL points",
+                      0.01,
+                      100000,
+                      0.01,
+                    ],
+                    ["lots", "Lots", 1, 100, 1],
+                    ["roundTripFee", "Round-trip fee (₹)", 0, 100000, 0.01],
+                    [
+                      "slippagePerSide",
+                      "Slippage per side (pts)",
+                      0,
+                      100000,
+                      0.01,
+                    ],
+                  ] as const
+                ).map(([key, label, min, max, step]) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      type="number"
+                      aria-label={label}
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={risk[key]}
+                      onChange={(e) => updateRisk(key, Number(e.target.value))}
+                    />
+                  </label>
+                ))}
+              </>
+            )}
+            <Button
+              size="small"
+              onClick={() => void saveRisk()}
+              disabled={busy || savingRisk}
+            >
+              Save risk settings
+            </Button>
+            {riskMessage && <span role="status">{riskMessage}</span>}
+          </fieldset>
+          <p>
+            {mode === "option-premium"
+              ? "Long CE/PE at the signal-date nearest expiry and nearest strike. INDstocks connection required. Entry at the next 1m premium open. Risk = premium SL distance × actual contract quantity; fees and slippage are modeled separately."
+              : "Index entry and strategy stop remain on the spot price scale; target = entry ± stop distance × R:R."}
+          </p>
+        </details>
       </form>
       <p>
         Current Angel One 1m/5m chart · up to 366 calendar days (IST). Presets
@@ -310,8 +598,10 @@ export function BacktestPanel({
               {report.instrument} ({report.symbol}) · {report.resolution}m ·{" "}
               {report.from} → {report.to}
             </b>{" "}
-            · {count} verified sessions · {total} setups · {report.markers}{" "}
-            chart objects
+            · {premium ? "Option premium result" : "Index points result"} ·{" "}
+            {count} verified sessions · {total} setups · {report.markers} chart
+            objects
+            {reportRisk && " · R:R 1:" + reportRisk.rewardRisk}
           </p>
           {incomplete.length > 0 && (
             <p className="backtest-warning">
@@ -319,16 +609,33 @@ export function BacktestPanel({
               full-range result.
             </p>
           )}
-          {count === 0 && (
+          {premium && (
+            <p>
+              Index sessions verified:{" "}
+              {report.coverage.filter((d) => d.status === "verified").length} ·
+              Premium missing setups:{" "}
+              {premium.trades.filter((t) => t.outcome === "unavailable").length}{" "}
+              · SL {premium.risk.premiumStopPoints} premium points ·{" "}
+              {premium.risk.lots} lot(s) · ₹{premium.risk.roundTripFee}{" "}
+              round-trip fee · {premium.risk.slippagePerSide} pts slippage per
+              side
+            </p>
+          )}
+          {premium?.issue && (
+            <p className="backtest-warning" role="alert">
+              {premium.issue}
+            </p>
+          )}
+          {!hasResult && (
             <p className="backtest-warning">
-              No verified sessions. Load the selected dates on the broker chart
-              and retry.
+              No verified {premium ? "premium" : "index"} result. Missing data
+              is not zero performance.
             </p>
           )}
           {report.markerIssue && (
             <p className="backtest-warning">{report.markerIssue}</p>
           )}
-          {count > 0 && (
+          {hasResult && (
             <>
               <div className="backtest-scroll">
                 <table>
@@ -343,14 +650,15 @@ export function BacktestPanel({
                         "Ambiguous",
                         "Other¹",
                         "Win %²",
-                        "Net pts²",
+                        premium ? "Net premium pts²" : "Net index pts²",
+                        ...(premium ? ["Net INR²"] : []),
                       ].map((h) => (
                         <th key={h}>{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {report.stats.map((s) => (
+                    {stats.map((s) => (
                       <tr key={s.strategy}>
                         <th>{s.strategy}</th>
                         <td>{s.setups}</td>
@@ -361,6 +669,15 @@ export function BacktestPanel({
                         <td>{s.active + s.unavailable + s.noEntry}</td>
                         <td>{fmt(s.winRate)}</td>
                         <td>{fmt(s.netPoints)}</td>
+                        {premium && (
+                          <td>
+                            {fmt(
+                              premium.stats.find(
+                                (row) => row.strategy === s.strategy,
+                              )?.netInr,
+                            )}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -368,25 +685,33 @@ export function BacktestPanel({
               </div>
               <p>
                 ¹ Active, missing data or no eligible entry. ² Resolved outcomes
-                only, including timed exits. Idealized entry at confirmation
-                close; gaps at next candle open; no fees/slippage. Ambiguous
-                candles excluded from points and win rate. Angel One chart +
-                history only, not Hybrid-verified.
+                only, including timed exits.{" "}
+                {premium
+                  ? "Premium entry at next 1m open; win rate and net INR include configured costs. Ambiguous candles have no P&L. Independent paper setups, not a capital-constrained portfolio; gaps can exceed planned risk."
+                  : "Idealized entry at confirmation close; gaps at next candle open; no fees/slippage. Ambiguous candles excluded from points and win rate. Angel One chart + history only, not Hybrid-verified."}
               </p>
             </>
           )}
           <details>
-            <summary>Session coverage ({report.coverage.length} dates)</summary>
+            <summary>Session coverage ({coverage.length} dates)</summary>
             <div className="backtest-scroll">
               <table>
                 <thead>
                   <tr>
                     <th>Date (IST)</th>
                     <th>Status</th>
+                    {premium && (
+                      <>
+                        <th>Index status</th>
+                        <th>Signals</th>
+                        <th>Missing premium</th>
+                        <th>Ambiguous</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
-                  {report.coverage.map((d) => (
+                  {coverage.map((d) => (
                     <tr key={d.date}>
                       <td>{d.date}</td>
                       <td>
@@ -396,6 +721,37 @@ export function BacktestPanel({
                             ? "Read failed · not counted"
                             : d.status}
                       </td>
+                      {premium && (
+                        <>
+                          <td>
+                            {
+                              report.coverage.find((row) => row.date === d.date)
+                                ?.status
+                            }
+                          </td>
+                          <td>
+                            {
+                              premium.coverage.find(
+                                (row) => row.date === d.date,
+                              )?.signals
+                            }
+                          </td>
+                          <td>
+                            {
+                              premium.coverage.find(
+                                (row) => row.date === d.date,
+                              )?.unavailable
+                            }
+                          </td>
+                          <td>
+                            {
+                              premium.coverage.find(
+                                (row) => row.date === d.date,
+                              )?.ambiguous
+                            }
+                          </td>
+                        </>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -403,7 +759,7 @@ export function BacktestPanel({
             </div>
           </details>
           <details>
-            <summary>Trade details ({report.trades.length})</summary>
+            <summary>Trade details ({trades.length})</summary>
             <label>
               Strategy{" "}
               <select
@@ -414,7 +770,7 @@ export function BacktestPanel({
                 }}
               >
                 <option value="all">All</option>
-                {report.stats.map((s) => (
+                {stats.map((s) => (
                   <option key={s.strategy}>{s.strategy}</option>
                 ))}
               </select>
@@ -469,13 +825,34 @@ export function BacktestPanel({
                       "Strategy",
                       "Confirmed IST",
                       "Side",
-                      "Entry",
+                      ...(premium
+                        ? [
+                            "Index close",
+                            "Contract",
+                            "Expiry",
+                            "Strike",
+                            "Qty",
+                            "Entry IST",
+                          ]
+                        : []),
+                      premium ? "Premium entry" : "Index entry",
                       "SL",
                       "Target",
+                      "Risk pts",
+                      "R:R",
+                      ...(premium ? ["Planned SL risk ₹"] : []),
                       "Outcome",
                       "Exit candle IST",
                       "Exit",
-                      "Points",
+                      premium ? "Premium points" : "Index points",
+                      ...(premium
+                        ? [
+                            "Net INR",
+                            "Data note",
+                            "1m entry OHLC",
+                            "1m outcome OHLC",
+                          ]
+                        : []),
                     ].map((h) => (
                       <th key={h}>{h}</th>
                     ))}
@@ -488,10 +865,46 @@ export function BacktestPanel({
                       <tr key={t.strategy + "/" + t.confirmed}>
                         <td>{t.strategy}</td>
                         <td>{timestamp(t.confirmed)}</td>
-                        <td>{t.side === 1 ? "Long" : "Short"}</td>
+                        <td>
+                          {"optionSide" in t
+                            ? "Buy " + t.optionSide
+                            : t.side === 1
+                              ? "Long"
+                              : "Short"}
+                        </td>
+                        {"optionSide" in t && (
+                          <>
+                            <td>{fmt(t.spotPrice)}</td>
+                            <td>{t.contract?.symbol ?? "—"}</td>
+                            <td>{t.contract?.expiry ?? "—"}</td>
+                            <td>{fmt(t.contract?.strike)}</td>
+                            <td>{t.quantity ?? "—"}</td>
+                            <td>{timestamp(t.entryTime)}</td>
+                          </>
+                        )}
                         <td>{fmt(t.entry)}</td>
                         <td>{fmt(t.stop)}</td>
                         <td>{fmt(t.target)}</td>
+                        <td>
+                          {fmt(
+                            t.entry !== undefined && t.stop !== undefined
+                              ? Math.abs(t.entry - t.stop)
+                              : undefined,
+                          )}
+                        </td>
+                        <td>
+                          {t.entry !== undefined &&
+                          t.stop !== undefined &&
+                          t.target !== undefined &&
+                          t.entry !== t.stop
+                            ? "1:" +
+                              fmt(
+                                Math.abs(t.target - t.entry) /
+                                  Math.abs(t.entry - t.stop),
+                              )
+                            : "—"}
+                        </td>
+                        {"optionSide" in t && <td>{fmt(t.riskInr)}</td>}
                         <td
                           className={
                             t.outcome === "target"
@@ -506,6 +919,21 @@ export function BacktestPanel({
                         <td>{timestamp(t.barTime)}</td>
                         <td>{fmt(t.exit)}</td>
                         <td>{fmt(t.points)}</td>
+                        {"optionSide" in t && (
+                          <>
+                            <td>{fmt(t.netInr)}</td>
+                            <td>{t.reason ?? "—"}</td>
+                            {[t.entryCandle, t.outcomeCandle].map((bar, i) => (
+                              <td key={i}>
+                                {bar
+                                  ? [bar.open, bar.high, bar.low, bar.close]
+                                      .map(fmt)
+                                      .join(" / ")
+                                  : "—"}
+                              </td>
+                            ))}
+                          </>
+                        )}
                       </tr>
                     ))}
                 </tbody>

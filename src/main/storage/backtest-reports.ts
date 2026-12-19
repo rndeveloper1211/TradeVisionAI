@@ -10,6 +10,7 @@ import {
 } from "../../shared/research/toolbar-backtest";
 import type { ChartBacktestRequest } from "../../shared/research/request";
 import type { BacktestTraceEntry } from "../browser/backtest-trace";
+import { defaultBacktestRisk } from "../../shared/research/backtest-risk";
 
 const ist = (ms: number) =>
   new Date(ms + 19_800_000).toISOString().slice(0, 19).replace("T", " ") +
@@ -49,11 +50,14 @@ export function backtestFileStatus(
   report?: BacktestReport,
 ): BacktestFileStatus {
   if (!report) return "FAILED";
-  if (!report.coverage.some((d) => d.status === "verified"))
-    return "NO_VERIFIED_DATA";
-  return report.coverage.some(
-    (d) => !["verified", "weekend"].includes(d.status),
-  )
+  const coverage = report.premium?.coverage ?? report.coverage;
+  const usable =
+    coverage.some((d) => d.status === "verified") ||
+    report.premium?.trades.some(
+      (t) => t.outcome !== "unavailable" && t.outcome !== "active",
+    );
+  if (!usable) return "NO_VERIFIED_DATA";
+  return coverage.some((d) => !["verified", "weekend"].includes(d.status))
     ? "PARTIAL"
     : "COMPLETE";
 }
@@ -112,12 +116,19 @@ export async function saveBacktestRun(
   attempt: Attempt,
 ): Promise<BacktestFiles> {
   const { request, report, trace, started, finished } = attempt;
-  const status = backtestFileStatus(report);
-  const verified =
-    report?.coverage.filter((d) => d.status === "verified").length ?? 0;
-  const excluded =
-    report?.coverage.filter((d) => !["verified", "weekend"].includes(d.status))
-      .length ?? 0;
+  const option = request.mode === "option-premium";
+  const status = backtestFileStatus(
+    report && (!option || report.premium) ? report : undefined,
+  );
+  const premium = report?.premium;
+  const risk = premium?.risk ?? request.risk ?? defaultBacktestRisk;
+  const coverage =
+    premium?.coverage ?? (!option ? report?.coverage : undefined) ?? [];
+  const verified = coverage.filter((d) => d.status === "verified").length;
+  const excluded = coverage.filter(
+    (d) => !["verified", "weekend"].includes(d.status),
+  ).length;
+  const hasResult = status === "COMPLETE" || status === "PARTIAL";
   const directory = join(
     root,
     "backtest-" + ist(started).replace(/[: ]/g, "-") + "-" + randomUUID(),
@@ -146,11 +157,12 @@ export async function saveBacktestRun(
     "Losses",
     "Breakeven",
     "Win rate %",
-    "Net points",
+    option ? "Net premium points" : "Net points",
+    ...(option ? ["Net INR after configured costs"] : []),
   ];
   const summaryRows: Cell[][] =
-    verified && report
-      ? report.stats.map((s) => [
+    hasResult && report
+      ? (premium?.stats ?? report.stats).map((s) => [
           s.strategy,
           s.setups,
           s.target,
@@ -165,12 +177,19 @@ export async function saveBacktestRun(
           s.breakeven,
           s.winRate,
           s.netPoints,
+          ...(option
+            ? [
+                premium?.stats.find((row) => row.strategy === s.strategy)
+                  ?.netInr ?? null,
+              ]
+            : []),
         ])
       : [];
   const text =
     [
       "TRADEVISION AI — STRATEGY BACKTEST / RETEST REPORT (PAPER ONLY)",
       "Status: " + status,
+      "Mode: " + (option ? "Option premium (long CE/PE)" : "Index points"),
       "Started: " + ist(started),
       "Finished: " + ist(finished),
       "Requested IST dates: " + request.from + " to " + request.to,
@@ -179,9 +198,31 @@ export async function saveBacktestRun(
           .filter(([key]) => request.layers.includes(key))
           .map(([, name]) => name)
           .join(", "),
-      "Plot outcomes requested: " + (request.draw ? "Yes" : "No — report only"),
-      "Stop points: " + (request.stopPoints ?? "strategy default"),
-      "Source: Angel One named chart export + broker history; only reconciled completed sessions count.",
+      "Plot outcomes requested: " +
+        (!option && request.draw ? "Yes" : "No — report only"),
+      ...(option
+        ? [
+            "Premium risk: " +
+              risk.premiumStopPoints +
+              " points; planned R:R 1:" +
+              risk.rewardRisk,
+            "Lots: " +
+              risk.lots +
+              "; round-trip fee INR: " +
+              risk.roundTripFee +
+              "; slippage per side: " +
+              risk.slippagePerSide +
+              " premium points",
+            "Source: reconciled Angel One index signals + INDstocks 1-minute contract OHLC (expired/live historical API).",
+            ...(premium?.issue
+              ? ["Premium history note: " + premium.issue]
+              : []),
+          ]
+        : [
+            "Stop points: " + (request.stopPoints ?? "strategy default"),
+            ...(request.risk ? ["Planned R:R 1:" + risk.rewardRisk] : []),
+            "Source: Angel One named chart export + broker history; only reconciled completed sessions count.",
+          ]),
       ...(report
         ? [
             "Instrument: " + marketLabel(report.instrument),
@@ -192,13 +233,23 @@ export async function saveBacktestRun(
                 : "Unknown"),
             "Verified sessions: " + verified,
             "Excluded non-weekend dates: " + excluded,
+            ...(premium
+              ? [
+                  "Verified index sessions: " +
+                    report.coverage.filter((d) => d.status === "verified")
+                      .length,
+                  "Premium signals with missing history: " +
+                    premium.trades.filter((t) => t.outcome === "unavailable")
+                      .length,
+                ]
+              : []),
             "Verified native drawings: " + report.markers,
             ...(report.markerIssue
               ? ["Marking note: " + report.markerIssue]
               : []),
           ]
         : []),
-      ...(verified
+      ...(hasResult
         ? [
             "",
             "STRATEGY SUMMARY (tab separated)",
@@ -215,14 +266,16 @@ export async function saveBacktestRun(
         ? [
             "",
             "SESSION COVERAGE (IST)",
-            ...report.coverage.map((d) => d.date + "\t" + d.status),
+            ...coverage.map((d) => d.date + "\t" + d.status),
           ]
         : []),
       "",
       "READ / RECONCILIATION TRACE",
       ...trace.map(traceLine),
       "",
-      "Resolved paper outcomes only; no fees, slippage, actual fills, portfolio simulation or live orders.",
+      option
+        ? "Resolved premium paper outcomes only; configured fees/slippage modeled, not actual fills. Independent setups, no portfolio/capital constraint or live orders. Gaps can exceed planned risk."
+        : "Resolved paper outcomes only; no fees, slippage, actual fills, portfolio simulation or live orders.",
       "A partial range is not a full-range performance result. Weekend/no-data entries are not fabricated.",
       "This diagnostic stores no login details, API tokens, raw error messages, screenshots or page content.",
     ].join("\r\n") + "\r\n";
@@ -231,16 +284,36 @@ export async function saveBacktestRun(
     text: await save("report.txt", text),
     status,
   };
-  if (!report) return files;
+  if (!report || (option && !premium)) return files;
   try {
     files.coverage = await save(
       "coverage.csv",
       csv([
-        ["Date (IST)", "Status"],
-        ...report.coverage.map((d) => [d.date, d.status]),
+        [
+          "Date (IST)",
+          "Status",
+          ...(premium
+            ? [
+                "Index verification",
+                "Signals",
+                "Premium unavailable",
+                "Ambiguous",
+              ]
+            : []),
+        ],
+        ...(premium
+          ? premium.coverage.map((d) => [
+              d.date,
+              d.status,
+              report.coverage.find((day) => day.date === d.date)?.status,
+              d.signals,
+              d.unavailable,
+              d.ambiguous,
+            ])
+          : coverage.map((d) => [d.date, d.status])),
       ]),
     );
-    if (verified) {
+    if (hasResult) {
       files.summary = await save(
         "strategy-summary.csv",
         csv([
@@ -253,6 +326,18 @@ export async function saveBacktestRun(
             "Verified sessions",
             "Excluded dates",
             ...summaryHeader,
+            ...(option
+              ? [
+                  "Mode",
+                  "Planned R:R",
+                  "Premium stop points",
+                  "Lots",
+                  "Round-trip fee INR",
+                  "Slippage per side points",
+                ]
+              : request.risk
+                ? ["Planned R:R"]
+                : []),
           ],
           ...summaryRows.map((row) => [
             status,
@@ -263,9 +348,84 @@ export async function saveBacktestRun(
             verified,
             excluded,
             ...row,
+            ...(option
+              ? [
+                  "Option premium",
+                  risk.rewardRisk,
+                  risk.premiumStopPoints,
+                  risk.lots,
+                  risk.roundTripFee,
+                  risk.slippagePerSide,
+                ]
+              : request.risk
+                ? [risk.rewardRisk]
+                : []),
           ]),
         ]),
       );
+    }
+    if (premium) {
+      // Retain unavailable setups with blank prices/outcomes, never index P&L.
+      files.trades = await save(
+        "trades.csv",
+        csv([
+          [
+            "Report status",
+            "Mode",
+            "Underlying",
+            "Signal timeframe",
+            "Strategy",
+            "Confirmed IST",
+            "Index close",
+            "Option side",
+            "Contract",
+            "Expiry",
+            "Strike",
+            "Lot size",
+            "Quantity",
+            "Entry time IST",
+            "Premium entry",
+            "Premium SL",
+            "Premium target",
+            "Planned R:R",
+            "Planned stop risk INR (before costs)",
+            "Outcome",
+            "Exit candle IST",
+            "Premium exit",
+            "Premium points after slippage",
+            "Net INR after configured costs",
+            "Reason",
+          ],
+          ...premium.trades.map((t) => [
+            status,
+            "Option premium",
+            marketLabel(report.instrument),
+            report.resolution + "m",
+            t.strategy,
+            tradeTime(t.confirmed),
+            t.spotPrice,
+            t.optionSide,
+            t.contract?.symbol,
+            t.contract?.expiry,
+            t.contract?.strike,
+            t.contract?.lotSize,
+            t.quantity,
+            tradeTime(t.entryTime),
+            t.entry,
+            t.stop,
+            t.target,
+            risk.rewardRisk,
+            t.riskInr,
+            outcomeText[t.outcome],
+            tradeTime(t.barTime),
+            t.exit,
+            t.points,
+            t.netInr,
+            t.reason,
+          ]),
+        ]),
+      );
+    } else if (hasResult && !option) {
       files.trades = await save(
         "trades.csv",
         csv([
@@ -283,6 +443,7 @@ export async function saveBacktestRun(
             "Exit candle IST",
             "Exit price",
             "Points",
+            ...(request.risk ? ["Risk (index points)", "Planned R:R"] : []),
           ],
           ...report.trades.map((t) => [
             status,
@@ -298,6 +459,9 @@ export async function saveBacktestRun(
             tradeTime(t.barTime),
             t.exit,
             t.points,
+            ...(request.risk
+              ? [Math.abs(t.entry - t.stop), risk.rewardRisk]
+              : []),
           ]),
         ]),
       );

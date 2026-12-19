@@ -83,8 +83,54 @@ export function historyBars(raw: unknown, asOf: number, step = 60) {
 }
 
 // Share the data quota across the browser watch and index scanner.
+const localLimits = new WeakSet<Response>();
+export const locallyLimited = (response: Response) => localLimits.has(response);
+function localRateLimit() {
+  const response = new Response(null, { status: 429 });
+  localLimits.add(response);
+  return response;
+}
 let nextSlot = 0;
 let blockedUntil = 0;
+export class MarketConnectionError extends Error {}
+
+export function marketFailure(error: unknown): string {
+  // A fetch error can reflect the entire Authorization value. Only emit fixed text.
+  const e = error as {
+    name?: unknown;
+    code?: unknown;
+    cause?: { code?: unknown; message?: unknown };
+  } | null;
+  const code = e?.cause?.code ?? e?.code;
+  if (e?.name === "TimeoutError" || e?.name === "AbortError")
+    return "INDstocks request timed out.";
+  if (e?.cause?.message === "unexpected redirect")
+    return "Unexpected redirect. Check broker URL and network sign-in.";
+  const codes = [
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EACCES",
+    "ETIMEDOUT",
+    "UND_ERR_SOCKET",
+    "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_HEADERS_TIMEOUT",
+    "CERT_HAS_EXPIRED",
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+    "ERR_TLS_CERT_ALTNAME_INVALID",
+    "ERR_INVALID_CHAR",
+  ];
+  if (typeof code === "string" && codes.includes(code))
+    return "INDstocks connection failed (" + code + ").";
+  return "INDstocks request timed out or disconnected.";
+}
+
 export async function marketRequest(
   request: typeof fetch,
   url: URL,
@@ -92,19 +138,21 @@ export async function marketRequest(
 ) {
   const now = performance.now();
   const slot = Math.max(now, nextSlot);
-  if (now < blockedUntil || slot - now > 2000)
-    return new Response(null, { status: 429 });
+  if (now < blockedUntil || slot - now > 2000) return localRateLimit();
   nextSlot = slot + 260;
   if (slot > now)
     await new Promise((resolve) => setTimeout(resolve, slot - now));
-  if (performance.now() < blockedUntil)
-    return new Response(null, { status: 429 });
+  if (performance.now() < blockedUntil) return localRateLimit();
+  if (/[^\x21-\x7e]/.test(token))
+    throw new MarketConnectionError(
+      "Invalid access token format. Paste the raw token on one line without spaces or a Bearer prefix.",
+    );
   const response = await request(url, {
     headers: { Authorization: token },
     redirect: "error",
     signal: AbortSignal.timeout(12000),
-  }).catch(() => {
-    throw Error("INDstocks request timed out or disconnected.");
+  }).catch((error: unknown) => {
+    throw new MarketConnectionError(marketFailure(error));
   });
   if (response.status === 429)
     blockedUntil =
