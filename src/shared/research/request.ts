@@ -3,6 +3,16 @@ import { indices, type Index } from "../indices";
 import { parameters } from "./config";
 import type { Run } from "./engine";
 import type { compareBars, Candle } from "../chart-strategies";
+const toolbarLayer = z.enum([
+  "levels",
+  "orb",
+  "bigbar",
+  "sweep",
+  "fvg",
+  "scalp",
+  "structure",
+]);
+export type ToolbarLayer = z.infer<typeof toolbarLayer>;
 export const researchRequest = z
   .object({
     type: z.literal("research"),
@@ -17,26 +27,18 @@ export const researchRequest = z
     paper: z.boolean().optional(),
     toolbar: z.literal(true).optional(),
     showHistory: z.boolean().optional(),
-    layers: z
-      .array(
-        z.enum([
-          "levels",
-          "orb",
-          "bigbar",
-          "sweep",
-          "fvg",
-          "scalp",
-          "structure",
-        ]),
-      )
-      .max(7)
-      .optional(),
+    previousSession: z.boolean().optional(),
+    layers: z.array(toolbarLayer).max(7).optional(),
+    hiddenLayers: z.array(toolbarLayer).max(7).optional(),
     stopPoints: z.number().positive().max(100000).optional(),
   })
   .strict();
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
   historical?: boolean;
+  /** Viewing only earlier session marks; never a live candidate path. */
+  historyView?: boolean;
+  previousSession?: { open?: number; objects?: number; issue?: string };
   /** Price mismatch; independent Angel One chart references only, never actionable. */
   chartOnly?: string;
   socket?: string;

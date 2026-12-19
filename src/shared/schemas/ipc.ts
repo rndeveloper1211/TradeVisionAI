@@ -73,6 +73,8 @@ export const commandSchema = z.discriminatedUnion("type", [
       type: z.literal("toggleDrawings"),
       group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep", "structure"]),
       visible: z.boolean(),
+      researchOnly: z.boolean().optional(),
+      tab: id.optional(),
     })
     .strict(),
   z

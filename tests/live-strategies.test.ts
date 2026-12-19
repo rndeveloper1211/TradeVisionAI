@@ -3,6 +3,9 @@ import { liveKeys } from "../src/main/browser/live-chart";
 import {
   allLayers,
   scanEnabled,
+  selectionChange,
+  visibleLayers,
+  type VisibilityJob,
 } from "../src/renderer/features/browser/live-strategies";
 import type { Send } from "../src/renderer/services/desktop";
 
@@ -73,4 +76,24 @@ it("retries only failed layers, skips incompatible scalp and stops queued work",
   expect(calls.slice(7)).toEqual(["scanScalp"]);
   await scanEnabled(allLayers, keys, {}, send, () => calls.length >= 9);
   expect(calls.slice(8)).toEqual(["plotDailyLevels"]);
+});
+
+it("queues all seven independent layer visibility transitions and cancels stale hybrid hides on show", () => {
+  for (const hybrid of [true, false]) {
+    const pending = new Map<string, VisibilityJob>();
+    const all = { enabled: allLayers, hidden: [] };
+    const hidden = { enabled: allLayers, hidden: [...allLayers] };
+    selectionChange(all, hidden, hybrid, pending);
+    expect(visibleLayers(hidden)).toEqual([]);
+    expect(
+      [...pending.values()].map(({ group, visible }) => [group, visible]),
+    ).toEqual(allLayers.map((group) => [group, false]));
+    selectionChange(hidden, all, hybrid, pending);
+    if (hybrid) expect(pending.size).toBe(0);
+    else
+      expect([...pending.values()].every(({ visible }) => visible)).toBe(true);
+    selectionChange(all, { enabled: [], hidden: [] }, hybrid, pending);
+    expect(pending.size).toBe(7);
+    expect([...pending.values()].every(({ visible }) => !visible)).toBe(true);
+  }
 });

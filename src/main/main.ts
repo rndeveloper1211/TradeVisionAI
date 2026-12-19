@@ -685,9 +685,11 @@ async function run() {
       }
       case "toggleDrawings": {
         const verified = await capture.verify();
+        if (command.tab && verified.current.tab.id !== command.tab)
+          throw Error("Chart tab changed. Retry drawing visibility.");
         const access = chartAccess.toString();
         await verified.wc.executeJavaScript(
-          `(${setDrawingVisibility.toString()})(${access},${JSON.stringify(command.group)},${command.visible})`,
+          `(${setDrawingVisibility.toString()})(${access},${JSON.stringify(command.group)},${command.visible},${!!command.researchOnly})`,
         );
         return ok();
       }

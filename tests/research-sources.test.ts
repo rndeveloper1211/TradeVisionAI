@@ -7,7 +7,10 @@ import {
   withoutSettlement,
   syncLayer,
 } from "../src/main/browser/five-minute-patterns";
-import { chartAccess } from "../src/main/browser/daily-levels";
+import {
+  chartAccess,
+  setDrawingVisibility,
+} from "../src/main/browser/daily-levels";
 import type { Capture } from "../src/main/capture/capture";
 import type { IndexScanner } from "../src/main/indices/scanner";
 import { modules } from "../src/shared/research/engine";
@@ -101,6 +104,7 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   const shapes = new Map<string, Point[]>();
   const labels = new Map<string, string>();
   const styles = new Map<string, Record<string, unknown>>();
+  const visibility = new Map<string, boolean>();
   let seq = 0;
   const put = (
     points: Point[],
@@ -108,6 +112,7 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   ) => {
     const id = String(++seq);
     shapes.set(id, points);
+    visibility.set(id, true);
     if (options?.text) labels.set(id, options.text);
     if (options?.overrides) styles.set(id, options.overrides);
     return id;
@@ -126,10 +131,16 @@ function fixture(difference = 0, data = { candles, bars, time }) {
     removeEntity: (id: string) => {
       labels.delete(id);
       styles.delete(id);
+      visibility.delete(id);
       return shapes.delete(id);
     },
     getAllShapes: () => [...shapes.keys()].map((id) => ({ id })),
-    getShapeById: (id: string) => ({ getPoints: () => shapes.get(id) }),
+    getShapeById: (id: string) => ({
+      getPoints: () => shapes.get(id),
+      getProperties: () => ({ text: labels.get(id) }),
+      setProperties: (props: { visible: boolean }) =>
+        visibility.set(id, props.visible),
+    }),
     exportData: () => ({
       schema: [
         { type: "time" },
@@ -193,7 +204,7 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   const scanner = {
     researchHistory: async () => new Map(indices.map((i) => [i, candles])),
   } as unknown as IndexScanner;
-  return { capture, scanner, chart, shapes, labels, styles };
+  return { capture, scanner, chart, shapes, labels, styles, visibility };
 }
 it("round-trips time and price on the owned layer and removes it without touching other drawings", async () => {
   const { capture, scanner, shapes } = fixture();
@@ -612,4 +623,222 @@ it("rejects a changed scanner generation before drawing verified Hybrid results"
     ),
   ).rejects.toThrow(/settings changed/);
   expect(shapes.size).toBe(0);
+});
+
+const friday = Date.parse("2025-01-03T09:15:00+05:30") / 1000;
+const monday = friday + 3 * 86400;
+function twoSessions(incomplete = false, live = false) {
+  const make = (day: number, base: number, count = 75) =>
+    Array.from({ length: count }, (_, i) => ({
+      time: day + i * 300,
+      open: base,
+      high: base + 2,
+      low: base - 2,
+      close: base,
+    }));
+  const prior = make(friday, 200);
+  prior[5] = { ...prior[5]!, high: 206 };
+  prior[10] = { ...prior[10]!, low: 194 };
+  prior[14] = { ...prior[14]!, open: 201, low: 199 };
+  prior[15] = { ...prior[15]!, high: 210, low: 199, close: 209 };
+  const primary = [
+    ...make(start, 100),
+    ...prior.filter((_, i) => !incomplete || i !== 9),
+    ...make(monday, 300, live ? 12 : 75),
+  ];
+  const candles = primary.flatMap((b) =>
+    Array.from({ length: 5 }, (_, j) => ({ ...b, time: b.time + j * 60 })),
+  );
+  const time = monday + (live ? 3608 : 22500 + 1800);
+  const f = fixture(0, { candles, bars: primary, time });
+  f.chart.getVisibleRange = () => ({ from: friday, to: time });
+  f.scanner.canSelectPaper = vi.fn(() => true);
+  f.scanner.enrich = vi.fn();
+  f.scanner.selectPaper = vi.fn();
+  return { ...f, candles, primary };
+}
+const previousReq: Request = {
+  ...req,
+  mode: "Hybrid",
+  follow: true,
+  toolbar: true,
+  draw: true,
+  paper: true,
+  previousSession: true,
+  layers: ["levels", "orb", "structure", "bigbar", "fvg", "sweep", "scalp"],
+};
+
+it("draws Friday and Monday independently, with Friday levels based only on the earlier closed tape", async () => {
+  const { capture, scanner, shapes, labels } = twoSessions();
+  shapes.set("user", [{ time: friday, price: 888 }]);
+  const [r] = await research(previousReq, capture, scanner);
+  expect(r?.issue).toBeUndefined();
+  expect(r?.previousSession).toEqual({
+    open: friday,
+    objects: expect.any(Number),
+  });
+  expect(r!.previousSession!.objects).toBeGreaterThan(5);
+  expect(
+    [...labels.values()].some((label) =>
+      label.startsWith("Previous session 2025-01-03 · historical refs"),
+    ),
+  ).toBe(true);
+  const values = [...shapes.values()];
+  // Friday ORB and previous-day levels use Friday and Thursday, never Monday.
+  expect(values).toContainEqual([
+    { time: friday, price: 202 },
+    { time: friday + 74 * 300, price: 202 },
+  ]);
+  expect(values).toContainEqual([
+    { time: friday, price: 102 },
+    { time: friday + 74 * 300, price: 102 },
+  ]);
+  expect(values).toContainEqual([
+    { time: monday, price: 302 },
+    { time: monday + 74 * 300, price: 302 },
+  ]);
+  expect(r?.run?.today[0]?.time).toBe(monday);
+  expect(r?.candidates).toEqual([]);
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+  const ids = [...shapes.keys()];
+  await research(previousReq, capture, scanner);
+  expect([...shapes.keys()]).toEqual(ids);
+  const [hidden] = await research(
+    { ...previousReq, hiddenLayers: ["orb"] },
+    capture,
+    scanner,
+  );
+  expect(hidden?.issue).toBeUndefined();
+  expect([...shapes.values()]).not.toContainEqual([
+    { time: friday, price: 202 },
+    { time: friday + 74 * 300, price: 202 },
+  ]);
+  expect([...shapes.values()]).toContainEqual([
+    { time: friday, price: 102 },
+    { time: friday + 74 * 300, price: 102 },
+  ]);
+  await research({ ...previousReq, previousSession: false }, capture, scanner);
+  expect(
+    [...shapes.entries()]
+      .filter(([id]) => id !== "user")
+      .flatMap(([, points]) => points)
+      .every((point) => point.time >= monday),
+  ).toBe(true);
+  expect(shapes.get("user")).toEqual([{ time: friday, price: 888 }]);
+});
+
+it("withholds incomplete previous sessions without replacing them with an older date or stopping the complete latest session", async () => {
+  const { capture, scanner, shapes } = twoSessions(true);
+  const [r] = await research(previousReq, capture, scanner);
+  expect(r?.issue).toBeUndefined();
+  expect(r?.previousSession).toEqual({
+    open: friday,
+    issue: "Earlier session missing or incomplete",
+  });
+  expect([...shapes.values()].flat().every((p) => p.time >= monday)).toBe(true);
+  expect(r?.run?.today).toHaveLength(75);
+});
+
+it("shows the prior-only viewport without any live signal, enrichment or daily selection", async () => {
+  const { capture, scanner, chart, shapes } = twoSessions(false, true);
+  chart.getVisibleRange = () => ({ from: friday, to: friday + 74 * 300 });
+  const [r] = await research(previousReq, capture, scanner);
+  expect(r?.issue).toBeUndefined();
+  expect(r?.historyView).toBe(true);
+  expect(r?.previousSession?.open).toBe(friday);
+  expect(r?.run?.signals).toEqual([]);
+  expect(r?.candidates).toEqual([]);
+  expect(shapes.size).toBeGreaterThan(5);
+  expect(
+    [...shapes.values()]
+      .flat()
+      .every((point) => point.time >= friday && point.time < monday),
+  ).toBe(true);
+  expect(scanner.canSelectPaper).not.toHaveBeenCalled();
+  expect(scanner.enrich).not.toHaveBeenCalled();
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+  const [blocked] = await research(
+    { ...previousReq, previousSession: false },
+    capture,
+    scanner,
+  );
+  expect(blocked?.issue).toMatch(/Latest bars outside view/);
+  expect(shapes.size).toBe(0);
+  expect(scanner.canSelectPaper).not.toHaveBeenCalled();
+  expect(scanner.enrich).not.toHaveBeenCalled();
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+});
+
+it("keeps historical OHLC mismatches explicitly chart-only and plots the independently reconciled prices", async () => {
+  const { capture, scanner, shapes, labels, candles } = twoSessions();
+  scanner.researchHistory = async () =>
+    new Map([
+      [
+        indices[0],
+        candles.map((b) =>
+          b.time >= friday && b.time < friday + 22500
+            ? { ...b, high: b.high + 2.65 }
+            : b,
+        ),
+      ],
+    ]);
+  const [r] = await research(previousReq, capture, scanner);
+  expect(r?.chartOnly).toBeDefined();
+  expect(r?.previousSession?.objects).toBeGreaterThan(5);
+  expect(
+    [...labels.values()].some(
+      (label) =>
+        label.includes("Previous session 2025-01-03") &&
+        label.includes("Hybrid unverified"),
+    ),
+  ).toBe(true);
+  expect([...shapes.values()]).toContainEqual([
+    { time: friday, price: 202 },
+    { time: friday + 74 * 300, price: 202 },
+  ]);
+  expect(r?.candidates).toEqual([]);
+  expect(scanner.selectPaper).not.toHaveBeenCalled();
+});
+
+it("can hide one owned Hybrid group without affecting the other groups, native marks or manual shapes", async () => {
+  const { capture, shapes, visibility } = fixture();
+  shapes.set("user", [{ time: start, price: 111 }]);
+  visibility.set("user", true);
+  const { wc } = await capture.verify();
+  const marks = [
+    {
+      shape: "trend_line",
+      text: "ORB H",
+      group: "orb",
+      points: [
+        { time: start, price: 105 },
+        { time: start + 300, price: 105 },
+      ],
+    },
+    {
+      shape: "rectangle",
+      text: "FVG",
+      group: "fvg",
+      points: [
+        { time: start, price: 99 },
+        { time: start + 300, price: 101 },
+      ],
+    },
+  ];
+  await wc.executeJavaScript(
+    `(${syncLayer.toString()})("research",${chartAccess.toString()},${JSON.stringify(marks)},"1_99926000","5")`,
+  );
+  await wc.executeJavaScript(
+    `(${syncLayer.toString()})("fvg",${chartAccess.toString()},${JSON.stringify([marks[1]])},"1_99926000","5")`,
+  );
+  const hide = (group: string, visible: boolean, researchOnly: boolean) =>
+    wc.executeJavaScript(
+      `(${setDrawingVisibility.toString()})(${chartAccess.toString()},${JSON.stringify(group)},${visible},${researchOnly})`,
+    );
+  expect(await hide("fvg", false, true)).toBe(1);
+  expect([...visibility.values()]).toEqual([true, true, false, true]);
+  expect(await hide("fvg", true, true)).toBe(1);
+  expect([...visibility.values()].every(Boolean)).toBe(true);
+  expect(await hide("orb", false, true)).toBe(1);
+  expect([...visibility.values()]).toEqual([true, false, true, true]);
 });
