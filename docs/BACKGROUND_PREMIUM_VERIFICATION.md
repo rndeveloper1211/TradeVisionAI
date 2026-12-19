@@ -12,6 +12,19 @@ The [15 December NSE archive](https://nsearchives.nseindia.com/content/fo/BhavCo
 
 The shared service now identifies failed fields and counts or identity conflicts. For a success envelope with unusable rows it can independently query [expired search](https://api-docs.indstocks.com/contracts/) for the same expiry. It checks every page, requires the complete count and validates identities and lot sizes before using any returned symbol. No current contract is substituted. A broker rejection or timeout does not switch routes. The two routes are separate from authentication.
 
+## Extended live replay
+
+All requested windows completed, with **partial** data coverage beyond seven days. Of 2,775 logged checks, 2,741 passed. There were 32 empty index responses across the two intervals on 16 listed holidays and two expired premium request timeouts, on 2 and 11 December. The yearly window covered 19 December 2025 through 18 December 2026. The shorter rolling windows also ended on 18 December. Holiday counts were checked against the [NSE 2026 F&O calendar](https://nsearchives.nseindia.com/content/circulars/FAOP71777.pdf), [January amendment](https://nsearchives.nseindia.com/content/circulars/FAOP72262.pdf) and [2025 calendar](https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf). Regular weekday sessions only.
+
+| Window | Complete sessions per interval | Resolved 5m / setups | Resolved 1m / setups |
+| --- | ---: | ---: | ---: |
+| 30 days | 21 | 168 / 173 | 967 / 990 |
+| 90 days | 61 | 479 / 488 | 2,792 / 2,819 |
+| Six months | 125 | 943 / 962 | 5,288 / 5,341 |
+| One year | 245 | 1,953 / 1,989 | 11,093 / 11,248 |
+
+The annual baseline had three missing 5m setups and 14 missing 1m setups. Other unresolved setups were no-entry decisions or ambiguous touches. The same two timeouts affected the shorter overlapping windows. No synthetic fills were used. All resolved baseline trades passed first-touch OHLC verification. An independent annual CSV check found no discrepancies in side, entry timestamp, quantity or net INR. After the live run began, diagnostics were improved to retain timeout causes for cached missing series in future trade exports. The original exports say missing entry candle for these rows. Detailed results remain local.
+
 ### Prior profile attempts
 
 **Profile authentication failed initially.** Two subsequent live GET /user/profile requests returned HTTP 401 with TokenException in 171 ms and 184 ms. Each run skipped the remaining 15 checks. The broker rejected authentication before any historical option request. No evidence of an option permission restriction was obtained. The [broker error guide](https://api-docs.indstocks.com/errors/) groups invalid, expired and revoked credentials under this exception.
