@@ -1,3 +1,4 @@
+import {indChartRequest,type IndSnapshot} from "../research/ind-chart";
 import { chainRequest, autoRequest, type ChainView, type Pair } from "../chain";
 import { premiumFeed, type PremiumBar } from "../premium";
 import { indexCommand, indexInstrumentsRequest, type IndexMasterRow, type Snapshot } from "../indices";
@@ -24,6 +25,16 @@ export type Rect = z.infer<typeof rectSchema>;
 const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
+  indChartRequest,
+  z.object({
+    type: z.literal("flashDraw"),
+    tab: id,
+    clear: z.boolean(),
+    layers: chartBacktestRequest.shape.layers.optional(),
+    structure: z.boolean().optional(),
+    clean: z.boolean().optional(),
+    focus: z.string().max(80).optional(),
+  }).strict(),
   indexInstrumentsRequest,
   z.object({type: z.literal("premiumDiagnostics"), test: z.boolean()}).strict(),
   researchRequest,
@@ -226,6 +237,9 @@ export type Result =
   | {
       ok: true;
       research?:Report[];
+      indChart?:IndSnapshot;
+      flashStatus?:string;
+      flashInsight?:import("../research/flash").FlashInsight;
       chartHistory?: ChartHistoryReport;
       chartBacktest?: import("../research/toolbar-backtest").BacktestReport;
       backtestFiles?: import("../research/toolbar-backtest").BacktestFiles;

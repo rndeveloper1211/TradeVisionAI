@@ -117,6 +117,10 @@ export async function saveBacktestRun(
 ): Promise<BacktestFiles> {
   const { request, report, trace, started, finished } = attempt;
   const option = request.mode === "option-premium";
+  const flashSource =
+    request.flashHistory === "indstocks"
+      ? "INDmoney Flash chart + INDstocks REST 1-minute candles"
+      : "INDmoney Flash chart + Flash history API";
   const status = backtestFileStatus(
     report && (!option || report.premium) ? report : undefined,
   );
@@ -213,7 +217,11 @@ export async function saveBacktestRun(
               "; slippage per side: " +
               risk.slippagePerSide +
               " premium points",
-            "Source: reconciled Angel One index signals + INDstocks 1-minute contract OHLC (expired/live historical API).",
+            request.flashHistory
+              ? "Source: " +
+                flashSource +
+                " + INDstocks historical option premiums."
+              : "Source: reconciled Angel One index signals + INDstocks 1-minute contract OHLC (expired/live historical API).",
             ...(premium?.issue
               ? ["Premium history note: " + premium.issue]
               : []),
@@ -221,7 +229,11 @@ export async function saveBacktestRun(
         : [
             "Stop points: " + (request.stopPoints ?? "strategy default"),
             ...(request.risk ? ["Planned R:R 1:" + risk.rewardRisk] : []),
-            "Source: Angel One named chart export + broker history; only reconciled completed sessions count.",
+            request.flashHistory
+              ? "Source: " +
+                flashSource +
+                ". Only matched complete sessions count."
+              : "Source: Angel One named chart export + broker history; only reconciled completed sessions count.",
           ]),
       ...(report
         ? [
@@ -267,6 +279,20 @@ export async function saveBacktestRun(
             "",
             "SESSION COVERAGE (IST)",
             ...coverage.map((d) => d.date + "\t" + d.status),
+          ]
+        : []),
+      ...(report?.bigBarChecks
+        ? [
+            "",
+            "BIG BAR TREND CHECKS (IST) · averages at setup close",
+            "Price breakouts with a follow-through close. Rejected rows do not enter the trade totals.",
+            "Setup start\tConfirmation close\tSide\tRange / median\tBody %\tClose\tSMA 9\tEMA 9\tEMA 15\tTrend check",
+            ...report.bigBarChecks.map((b) =>
+              [tradeTime(b.setup), tradeTime(b.confirmed), b.side === 1 ? "Long" : "Short",
+                b.rangeMultiple.toFixed(2), b.bodyPercent.toFixed(2), b.close.toFixed(2),
+                b.sma9.toFixed(2), b.ema9.toFixed(2), b.ema15?.toFixed(2) ?? "Warming up",
+                b.reason ?? "Passed"].join("\t"),
+            ),
           ]
         : []),
       "",

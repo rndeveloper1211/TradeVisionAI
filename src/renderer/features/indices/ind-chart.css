@@ -1,0 +1,73 @@
+.ind-chart {
+  overflow: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ind-chart .ic-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.ind-chart h2 {
+  margin: 0 12px 0 0;
+}
+.ind-chart button,
+.ind-chart input,
+.ind-chart select {
+  padding: 6px 9px;
+  border: 1px solid #b9cbd9;
+  border-radius: 6px;
+  background: white;
+  color: #18354b;
+}
+.ind-chart button,
+.ind-chart summary {
+  cursor: pointer;
+}
+.ind-chart button[aria-pressed="true"],
+.ind-chart button:hover {
+  color: white;
+  background: #087969;
+  border-color: #087969;
+}
+.ind-chart button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.ind-chart svg {
+  width: 100%;
+  height: clamp(320px, 52vh, 650px);
+  background: white;
+  border: 1px solid #d6e3eb;
+  border-radius: 8px;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  font: 12px system-ui;
+  fill: #43566a;
+}
+.ind-chart details,
+.ind-chart section {
+  padding: 8px 0;
+  border-bottom: 1px solid #b9cbd9;
+  line-height: 1.65;
+}
+.ind-chart [role="alert"] {
+  color: #bf354e;
+}
+.ind-chart table {
+  width: 100%;
+  text-align: right;
+  border-collapse: collapse;
+}
+.ind-chart td,
+.ind-chart th {
+  padding: 6px;
+  border-bottom: 1px solid #cad9e5;
+}
+.ind-chart td:first-child,
+.ind-chart th:first-child {
+  text-align: left;
+}

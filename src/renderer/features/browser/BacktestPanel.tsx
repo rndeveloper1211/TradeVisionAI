@@ -41,6 +41,8 @@ const timestamp = (time: number | undefined) =>
 
 export function BacktestPanel({
   tab,
+  flash = false,
+  initialLayers,
   stopPoints,
   send,
   onClose,
@@ -48,6 +50,8 @@ export function BacktestPanel({
   settings,
 }: {
   tab: string;
+  flash?: boolean;
+  initialLayers?: TradeLayer[];
   stopPoints: number;
   send: Send;
   onClose: () => void;
@@ -58,9 +62,14 @@ export function BacktestPanel({
   const [from, setFrom] = useState(() => presetRange("7d").from);
   const [to, setTo] = useState(() => presetRange("7d").to);
   const [preset, setPreset] = useState<BacktestPreset | "custom" | "">("");
-  const [layers, setLayers] = useState<TradeLayer[]>(() =>
-    tradeStrategies.map(([key]) => key),
+  const [layers, setLayers] = useState<TradeLayer[]>(
+    () => initialLayers ?? tradeStrategies.map(([key]) => key),
   );
+  const [history, setHistory] = useState<"chart" | "indstocks">("chart");
+  const rest = flash && history === "indstocks";
+  useEffect(() => {
+    if (initialLayers) setLayers(initialLayers);
+  }, [initialLayers]);
   const [draw, setDraw] = useState(true);
   const [mode, setMode] = useState<BacktestMode>("index");
   const [risk, setRisk] = useState<BacktestRisk>(() => ({
@@ -74,11 +83,15 @@ export function BacktestPanel({
   const [health, setHealth] =
     useState<import("../../../shared/schemas/ipc").PremiumDiagnostics>();
   const [connecting, setConnecting] = useState(false);
+  const needsConnection = rest || mode === "option-premium";
   const blocked =
-    mode === "option-premium" &&
-    (!health?.verified || health.testing || connecting);
+    needsConnection &&
+    (!health?.connected ||
+      (mode === "option-premium" && !health.verified) ||
+      health.testing ||
+      connecting);
   useEffect(() => {
-    if (mode !== "option-premium") return;
+    if (!needsConnection) return;
     let active = true;
     const poll = async () => {
       try {
@@ -97,7 +110,7 @@ export function BacktestPanel({
       active = false;
       clearInterval(timer);
     };
-  }, [mode, send, busy, connecting]);
+  }, [needsConnection, send, busy, connecting]);
   async function connect(action: "connect" | "disconnect" | "test") {
     setConnecting(true);
     setError("");
@@ -169,8 +182,10 @@ export function BacktestPanel({
       }
       const result = await runOnChart({
         type: "chartBacktest",
+        flashHistory: flash ? history : undefined,
         mode,
         risk: clear ? undefined : risk,
+        precisionSweep: true,
         tab,
         from: clear ? today : range.from,
         to: clear ? today : range.to,
@@ -256,12 +271,17 @@ export function BacktestPanel({
       (t) => t.outcome !== "unavailable" && t.outcome !== "active",
     );
   const reportRisk = premium?.risk ?? report?.risk;
+  const won = stats.reduce((sum, s) => sum + s.wins, 0);
+  const resolved = stats.reduce(
+    (sum, s) => sum + s.wins + s.losses + s.breakeven,
+    0,
+  );
   return (
     <section className="backtest-page" aria-label="Strategy backtest">
       <header className="page-head">
         <div>
           <h1>Strategy Backtest</h1>
-          <p>Paper only · Angel One 1m/5m</p>
+          <p>Paper only · {flash ? "INDmoney Flash" : "Angel One"} 1m/5m</p>
         </div>
         <div className="backtest-controls">
           <Button
@@ -276,7 +296,27 @@ export function BacktestPanel({
           </Button>
         </div>
       </header>
-      {mode === "option-premium" && (
+      {flash && (
+        <label className="backtest-controls">
+          Verify Flash candles against
+          <select
+            aria-label="Flash history source"
+            disabled={busy || connecting}
+            value={history}
+            onChange={(e) => {
+              setHistory(e.target.value as typeof history);
+              setReport(undefined);
+              setFiles(undefined);
+              setFileIssue("");
+              setError("");
+            }}
+          >
+            <option value="chart">Flash chart history API</option>
+            <option value="indstocks">INDstocks REST · 1m candles</option>
+          </select>
+        </label>
+      )}
+      {needsConnection && (
         <section aria-label="INDmoney connection">
           <div className="backtest-controls">
             <strong>
@@ -486,6 +526,19 @@ export function BacktestPanel({
             </label>
           ))}
         </fieldset>
+        {flash && layers.includes("bigbar") && (
+          <small>
+            Big Bar · 1.8× the prior 10-bar median range or more · ≥70% body ·
+            SMA 9 and EMA 9 must already agree with EMA 15. All three must slope
+            with the breakout through the next candle’s confirming close.
+          </small>
+        )}
+        {layers.includes("sweep") && (
+          <small>
+            Liquidity Sweep · 15m direction at sweep · confirmed swings · CHoCH
+            retest
+          </small>
+        )}
         <details className="backtest-risk" open>
           <summary>Risk management · Planned R:R 1:{risk.rewardRisk}</summary>
           <fieldset disabled={busy || savingRisk} className="backtest-controls">
@@ -564,14 +617,15 @@ export function BacktestPanel({
         </details>
       </form>
       <p>
-        Current Angel One 1m/5m chart · up to 366 calendar days (IST). Presets
-        run automatically through the last completed weekday. Custom dates use
-        Run Backtest. The full chart workspace is restored during history reads;
-        this report opens automatically when the run finishes. Only completed,
-        reconciled sessions count. Daily Levels and S/R are reference-only. Long
-        reports plot outcomes for the final batch only. Report-only mode does
-        not create or clear markings. Each run saves a local text report;
-        verified data also produces CSV tables.
+        Current {flash ? "INDmoney Flash" : "Angel One"} 1m/5m chart · up to 366
+        calendar days (IST). Presets run automatically through the last
+        completed weekday. Custom dates use Run Backtest. The full chart
+        workspace is restored during history reads; this report opens
+        automatically when the run finishes. Only completed, reconciled sessions
+        count. Daily Levels and S/R are reference-only. Long reports plot
+        outcomes for the final batch only. Report-only mode does not create or
+        clear markings. Each run saves a local text report; verified data also
+        produces CSV tables.
       </p>
       {error && (
         <p role="alert" className="backtest-warning">
@@ -637,6 +691,19 @@ export function BacktestPanel({
           )}
           {hasResult && (
             <>
+              {flash && (
+                <p role="status">
+                  <strong>
+                    Win rate{" "}
+                    {resolved ? fmt((100 * won) / resolved) + "%" : "—"}
+                  </strong>
+                  {" · "}
+                  {won} wins in {resolved} resolved paper trades ·{" "}
+                  {total - resolved} excluded
+                  {" · "}
+                  {rest ? "INDstocks REST" : "Flash chart history API"}
+                </p>
+              )}
               <div className="backtest-scroll">
                 <table>
                   <thead>
@@ -688,9 +755,49 @@ export function BacktestPanel({
                 only, including timed exits.{" "}
                 {premium
                   ? "Premium entry at next 1m open; win rate and net INR include configured costs. Ambiguous candles have no P&L. Independent paper setups, not a capital-constrained portfolio; gaps can exceed planned risk."
-                  : "Idealized entry at confirmation close; gaps at next candle open; no fees/slippage. Ambiguous candles excluded from points and win rate. Angel One chart + history only, not Hybrid-verified."}
+                  : "Index entries use the confirmation close. Gaps use the next candle open. Fees and slippage are excluded. Ambiguous candles do not count toward points or win rate."}
               </p>
             </>
+          )}
+          {report.bigBarChecks && (
+            <details>
+              <summary>
+                Big Bar trend checks · {report.bigBarChecks.filter(b => !b.reason).length} passed
+                {" / "}{report.bigBarChecks.length} confirmed breakouts
+              </summary>
+              <p>
+                Setup time is the candle start. Averages use its close. A trade
+                requires the next candle to close beyond the setup high or low.
+              </p>
+              <div className="backtest-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      {["Setup IST", "Confirmation close IST", "Side", "Range / median", "Body",
+                        "Close", "SMA 9", "EMA 9", "EMA 15", "Trend check"].map(h => <th key={h}>{h}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.bigBarChecks.map(b => (
+                      <tr key={b.setup}>
+                        <td>{timestamp(b.setup)}</td>
+                        <td>{timestamp(b.confirmed)}</td>
+                        <td>{b.side === 1 ? "Long" : "Short"}</td>
+                        <td>{fmt(b.rangeMultiple)}×</td>
+                        <td>{fmt(b.bodyPercent)}%</td>
+                        <td>{fmt(b.close)}</td>
+                        <td>{fmt(b.sma9)}</td>
+                        <td>{fmt(b.ema9)}</td>
+                        <td>{fmt(b.ema15)}</td>
+                        <td className={b.reason ? "backtest-stop" : "backtest-target"}>
+                          {b.reason ?? "Passed"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
           )}
           <details>
             <summary>Session coverage ({coverage.length} dates)</summary>

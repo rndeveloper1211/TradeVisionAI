@@ -41,9 +41,11 @@ import type { ChainIntent, Overlay } from "../../shared/chain";
 import { AlgoPanel } from "../features/premium/AlgoPanel";
 import { PremiumPanel } from "../features/premium/PremiumPanel";
 import { IndexDashboard } from "../features/indices/IndexDashboard";
+import {IndChart} from "../features/indices/IndChart";
 const nav = [
   ["Dashboard", LayoutDashboard],
   ["Trading Browser", Globe2],
+  ["IND Chart", Activity],
   ["Index Scanner", CandlestickChart],
   ["Chart Scanner", ScanLine],
   ["AI Analysis", BrainCircuit],
@@ -300,6 +302,8 @@ function App() {
             premium={() => go("Backtesting")}
             onBacktestBusy={lockBacktest}
           />
+        ) : page === "IND Chart" ? (
+          <IndChart send={send} connect={()=>go("Index Scanner")} risk={state.settings.backtestRisk}/>
         ) : page === "Option Chain" ? (
           <OptionChain
             scanner={() => go("Index Scanner")}

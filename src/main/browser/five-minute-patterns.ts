@@ -473,6 +473,7 @@ export type Mark = {
   direction?: Direction;
   color?: string;
   hideText?: boolean;
+  fontSize?: number;
   group?: ToolbarLayer;
 };
 
@@ -677,6 +678,7 @@ export async function syncLayer(
   symbol: string,
   resolution: string,
   viewport?: { from: number; to: number },
+  flash = false,
 ) {
   const { chart, fvg } = access();
   const verifyGeometry =
@@ -752,6 +754,7 @@ export async function syncLayer(
       m.direction,
       m.color,
       m.hideText,
+      m.fontSize,
       m.group,
       m.points,
       m.shape === "path" || verifyGeometry ? m.text : undefined,
@@ -784,9 +787,10 @@ export async function syncLayer(
       !existing.has(record.key) &&
       (!verifyGeometry || aligned(id, mark))
     ) {
+      if (!flash || !record.current)
+        chart.getShapeById(id).setProperties?.({ visible: true });
       record.current = true;
       existing.add(record.key);
-      chart.getShapeById(id).setProperties?.({ visible: true });
     } else if (chart.removeEntity) {
       chart.removeEntity(id);
       ids.delete(id);
@@ -827,7 +831,7 @@ export async function syncLayer(
                   : shape === "trend_line"
                     ? "#9673cb"
                     : "#f97316"),
-              linewidth: 2,
+              linewidth: flash ? 1 : 2,
               showLabel: false,
             },
           })
@@ -843,7 +847,7 @@ export async function syncLayer(
                     [1, 3, 5]
                       .map((i) => parseInt(mark.color!.slice(i, i + 2), 16))
                       .join(",") +
-                    ",0.10)"
+                    (flash ? ",0.055)" : ",0.10)")
                   : up
                     ? "rgba(22,149,121,0.10)"
                     : "rgba(212,92,101,0.10)",
@@ -861,7 +865,7 @@ export async function syncLayer(
                 disableSave: true,
                 overrides: {
                   color: mark.color ?? "#c47c12",
-                  fontsize: 10,
+                    fontsize: mark.fontSize ?? 10,
                   bold: true,
                 },
               })

@@ -194,6 +194,7 @@ export class HistoryFeed {
     codes: string[],
     now: number,
     from = session(now).open - 6 * 86400,
+    diagnostic = false,
   ) {
     const ids = [...new Set(codes)].sort();
     const result = new Map<string, Bar[]>();
@@ -214,7 +215,8 @@ export class HistoryFeed {
         "/" +
         from +
         "/" +
-        Math.floor((now - 2) / 60);
+        Math.floor((now - 2) / 60) +
+        (diagnostic ? "/sr" : "");
       const cached = this.recent.get(key);
       if (cached && cached.until > Date.now()) {
         for (const [k, v] of cached.data) result.set(k, v);
@@ -222,7 +224,7 @@ export class HistoryFeed {
       }
       let task = this.inflight.get(key);
       if (!task) {
-        task = this.load(token, batch, now, from, scope)
+        task = this.load(token, batch, now, from, scope, diagnostic)
           .then((data) => {
             // Reuse only briefly and never cache empty instruments or a failure.
             if (batch.every((id) => data.get(id)?.length)) {
@@ -244,6 +246,7 @@ export class HistoryFeed {
     now: number,
     from: number,
     scope: string,
+    diagnostic: boolean,
   ) {
     const url = new URL("https://api.indstocks.com/market/historical/1minute");
     url.search = new URLSearchParams({
@@ -252,6 +255,7 @@ export class HistoryFeed {
       end_time: String((now - 2) * 1000),
     }).toString();
     const res = await marketRequest(this.request, url, token);
+    if (res.status === 400 && diagnostic) throw Error("HTTP 400");
     if (res.status === 400) return new Map<string, Bar[]>();
     if (!res.ok) {
       this.retry.set(

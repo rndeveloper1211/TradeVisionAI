@@ -1,4 +1,9 @@
-import { dayOpen, validateBars, type Candle } from "../chart-strategies";
+import {
+  compareBars,
+  dayOpen,
+  validateBars,
+  type Candle,
+} from "../chart-strategies";
 import type { Side, Zone } from "./model";
 
 // Intraday reference levels, not entries: three closed bars either side of a
@@ -30,7 +35,7 @@ export function marketStructure(
 
 // Only callers that have already reconciled complete, ordered candle sessions
 // may use this cross-session form (for higher regular minute timeframes).
-export function verifiedStructure(rows: Candle[]): Zone[] {
+export function verifiedStructure(rows: Candle[], all = false): Zone[] {
   if (!rows.length) return [];
   const levels: Zone[] = [],
     zones: Zone[] = [];
@@ -107,6 +112,7 @@ export function verifiedStructure(rows: Candle[]): Zone[] {
               name: side === 1 ? "Demand zone" : "Supply zone",
               side,
               from: base.time,
+              ...(all ? { displacementTime: bar.time } : {}),
               to: bar.time,
               low: base.low,
               high: base.high,
@@ -156,11 +162,207 @@ export function verifiedStructure(rows: Candle[]): Zone[] {
             Math.abs(last.close - (side === 1 ? b.high : b.low)) ||
           b.from - a.from,
       )
-      .slice(0, 2);
+      .slice(0, all ? 20 : 2);
   return [
     ...nearest(levels, 1),
     ...nearest(levels, -1),
     ...nearest(zones, 1),
     ...nearest(zones, -1),
   ];
+}
+
+// Align to the NSE open. Only a real session close can shorten a bucket.
+export function frame(rows: Candle[], base: number, minutes: number) {
+  if (base === minutes) return rows;
+  if (minutes % base) return [];
+  const result: Candle[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const first = rows[i]!,
+      start = dayOpen(first.time);
+    if ((first.time - start) % (minutes * 60)) continue;
+    const end = Math.min(start + 22500, first.time + minutes * 60);
+    const count = Math.ceil((end - first.time) / (base * 60));
+    const part = rows.slice(i, i + count);
+    if (
+      part.length !== count ||
+      part.some((b, j) => b.time !== first.time + j * base * 60)
+    )
+      continue;
+    result.push({
+      time: first.time,
+      open: first.open,
+      close: part.at(-1)!.close,
+      high: Math.max(...part.map((b) => b.high)),
+      low: Math.min(...part.map((b) => b.low)),
+    });
+  }
+  return result;
+}
+
+// Only enrich a complete chart prefix when every minute agrees at chart resolution.
+export function matchedMinutes(
+  chart: Candle[],
+  primary: number,
+  minutes: Candle[],
+) {
+  if (!chart.length || !minutes.length) return;
+  const start = chart[0]!.time,
+    last = chart.at(-1)!.time;
+  const end = Math.min(last + primary * 60, dayOpen(last) + 22500);
+  const rows = minutes.filter((b) => b.time >= start && b.time < end);
+  const expected = chart.reduce(
+    (n, b) => n + Math.min(primary, (dayOpen(b.time) + 22500 - b.time) / 60),
+    0,
+  );
+  if (
+    rows.length !== expected ||
+    rows.some(
+      (b, i) => b.time % 60 !== 0 || (i > 0 && b.time <= rows[i - 1]!.time),
+    )
+  )
+    return;
+  const check = compareBars(chart, frame(rows, 1, primary));
+  if (
+    check.matched === chart.length &&
+    !check.unmatched &&
+    !check.different &&
+    !check.referenceOnly
+  )
+    return rows;
+}
+
+// Descriptive strength only. Preserve actual price boundaries and count one
+// visit until price has left the band, even across consecutive wick touches.
+export function rankedStructure(
+  chart: Candle[],
+  primary: number,
+  matched?: Candle[],
+): Zone[] {
+  const last = chart.at(-1);
+  if (!last) return [];
+  const source = matched ?? chart,
+    base = matched ? 1 : primary;
+  const end = Math.min(last.time + primary * 60, dayOpen(last.time) + 22500);
+  const candidates = [];
+  // Use the same five-minute minimum on faster charts to avoid counting
+  // one retest repeatedly as the user switches between 1m and 5m.
+  for (const tf of new Set([
+    5,
+    15,
+    30,
+    60,
+    375,
+    ...(primary >= 5 || 5 % primary !== 0 ? [primary] : []),
+  ])) {
+    const bars = frame(source, base, tf);
+    if (bars.length < 7) continue;
+    const tail = bars.slice(-14);
+    const atr =
+      tail.reduce(
+        (sum, b, i) =>
+          sum +
+          Math.max(
+            b.high - b.low,
+            Math.abs(b.high - (tail[i - 1]?.close ?? b.open)),
+            Math.abs(b.low - (tail[i - 1]?.close ?? b.open)),
+          ),
+        0,
+      ) / tail.length;
+    if (!atr) continue;
+    for (const z of verifiedStructure(bars, true)) {
+      const side = z.side!;
+      const signalTime = z.displacementTime ?? z.from;
+      const known = Math.min(signalTime + tf * 60, dayOpen(signalTime) + 22500);
+      if (known > end) continue;
+      const from = chart.find(
+        (b) =>
+          Math.min(b.time + primary * 60, dayOpen(b.time) + 22500) >=
+          (z.displacementTime ? z.from + 1 : known),
+      )?.time;
+      if (from === undefined) continue;
+      let visits = 0,
+        rejection = 0,
+        inside = false,
+        broken = false;
+      const edge = side === 1 ? z.low : z.high;
+      for (const b of bars) {
+        if (b.time < known) continue;
+        const hit =
+          b.low <= z.high + atr * 0.12 && b.high >= z.low - atr * 0.12;
+        if (hit && !inside) visits++;
+        if (hit)
+          rejection = Math.max(rejection, (side * (b.close - edge)) / atr);
+        inside = hit;
+      }
+      const final = bars.at(-1)!;
+      const closed = Math.min(
+        final.time + tf * 60,
+        dayOpen(final.time) + 22500,
+      );
+      for (const b of source)
+        if (b.time >= closed && side * (b.close - edge) < 0) broken = true;
+      if (broken) continue;
+      const distance = Math.max(0, last.close - z.high, z.low - last.close);
+      const score =
+        Math.min(3, visits) +
+        Math.min(2, rejection) +
+        (tf >= 15 ? 1 : 0) +
+        (z.high > z.low && !visits ? 1 : 0);
+      candidates.push({
+        z: { ...z, from, to: last.time },
+        tf,
+        visits,
+        rejection,
+        score,
+        distance,
+        band: atr * 0.12,
+      });
+    }
+  }
+  const groups: (typeof candidates)[] = [];
+  for (const c of candidates.sort(
+    (a, b) => b.score - a.score || a.distance - b.distance,
+  )) {
+    const match = groups.find(
+      ([g]) =>
+        g &&
+        g.z.name === c.z.name &&
+        Math.max(c.z.low, g.z.low) - Math.min(c.z.high, g.z.high) <=
+          Math.min(g.band, c.band),
+    );
+    if (match) match.push(c);
+    else groups.push([c]);
+  }
+  const ranked = groups.map((group) => {
+    const best = group[0]!;
+    const frames = [...new Set(group.map((c) => c.tf))].sort((a, b) => a - b);
+    const score = best.score + Math.min(2, frames.length - 1);
+    const strength = score >= 4 ? "Strong" : score >= 2 ? "Medium" : "Weak";
+    const label =
+      best.z.name +
+      " · " +
+      strength +
+      " · " +
+      frames.map((t) => (t === 375 ? "D" : t + "m")).join("/") +
+      " · " +
+      best.visits +
+      " retests · " +
+      best.rejection.toFixed(1) +
+      " ATR" +
+      (matched ? " · IND" : " · Angel");
+    return { z: { ...best.z, label }, score, distance: best.distance };
+  });
+  const result: Zone[] = [];
+  for (const name of ["Support", "Resistance", "Demand zone", "Supply zone"]) {
+    const list = ranked
+      .filter((r) => r.z.name === name)
+      .sort((a, b) => a.distance - b.distance);
+    if (!list.length) continue;
+    result.push(list.shift()!.z);
+    const strongest = list.sort(
+      (a, b) => b.score - a.score || a.distance - b.distance,
+    )[0];
+    if (strongest) result.push(strongest.z);
+  }
+  return result;
 }

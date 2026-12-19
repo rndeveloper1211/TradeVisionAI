@@ -17,7 +17,10 @@ import type {
   Report,
   ToolbarLayer,
 } from "../../shared/research/request";
-import { marketStructure } from "../../shared/research/chart-structure";
+import {
+  rankedStructure,
+  matchedMinutes,
+} from "../../shared/research/chart-structure";
 import {
   settleSetup,
   outcomeText,
@@ -174,7 +177,7 @@ export function drawings(
       continue;
     }
     if (z.high === z.low) {
-      line(z.name, z.from, z.to, z.high, color, group);
+      line(z.label ?? z.name, z.from, z.to, z.high, color, group);
       continue;
     }
     if (z.to > z.from)
@@ -190,7 +193,7 @@ export function drawings(
         direction: z.side === -1 ? "bearish" : "bullish",
       });
     label(
-      z.name + (z.state ? " · " + z.state : ""),
+      z.label ?? z.name + (z.state ? " · " + z.state : ""),
       z.to,
       z.high,
       color,
@@ -309,6 +312,7 @@ export async function overlay(
     | "backtest"
     | "smoke" = "research",
   view?: { from: number; to: number },
+  flash = false,
 ) {
   const nativeBacktest = layer === "backtest";
   const current = await capture.verify(
@@ -317,14 +321,19 @@ export async function overlay(
     false,
     nativeBacktest,
   );
-  if (current.source !== "angel-one" || current.current.tab.id !== tab)
+  if (
+    current.source !== (flash ? "ind-flash" : "angel-one") ||
+    current.current.tab.id !== tab
+  )
     throw Error("Chart tab changed.");
   const script =
     "(async (access,sync,marks,symbol,resolution,layer,view)=>{const {chart}=access();return sync(layer,access,marks,symbol??chart.symbol(),resolution??chart.resolution(),view)})";
   await current.wc.executeJavaScript(
     script +
       "(" +
-      chartAccess.toString() +
+      (flash
+        ? "(()=>(" + chartAccess.toString() + ")(false,true))"
+        : chartAccess.toString()) +
       "," +
       syncLayer.toString() +
       "," +
@@ -371,7 +380,7 @@ export async function plotStructure(capture: Capture, tab: string | undefined) {
       today.some((b, i) => b.time !== start + i * step)
     )
       throw Error("Missing or incomplete session candles");
-    const marks: Mark[] = marketStructure(today, asOf, step).flatMap((z) => {
+    const marks: Mark[] = rankedStructure(today, minutes).flatMap((z) => {
       const result: Mark[] = [];
       if (z.to > z.from)
         result.push({
@@ -386,7 +395,7 @@ export async function plotStructure(capture: Capture, tab: string | undefined) {
         });
       result.push({
         shape: "text",
-        text: z.name + (z.high !== z.low ? " · " + z.state : ""),
+        text: z.label ?? z.name + (z.high !== z.low ? " · " + z.state : ""),
         color: zoneColor(z.name),
         points: [{ time: z.to, price: z.high }],
       });
@@ -678,6 +687,40 @@ async function compute(
         { instrumentId: index },
       );
       chartSetups(report.run, req);
+      if (req.toolbar && req.layers?.includes("structure") && angel) {
+        const start = report.run.today[0]?.time ?? dayOpen(asOf);
+        const chart = bars.filter((b) => b.time + step <= asOf);
+        let first = chart.findIndex((b) => b.time >= start);
+        while (first > 0 && first >= 22500 / step) {
+          const previous = chart[first - 1]!;
+          const priorOpen = dayOpen(previous.time);
+          const offset = first - 22500 / step;
+          if (
+            chart[offset]!.time !== priorOpen ||
+            previous.time + step !== priorOpen + 22500
+          )
+            break;
+          first = offset;
+        }
+        chart.splice(0, Math.max(0, first));
+        const matched =
+          minutes?.length && !report.chartOnly
+            ? matchedMinutes(
+                chart.filter((b) => b.time >= minutes[0]!.time),
+                p.primary,
+                minutes,
+              )
+            : undefined;
+        report.run.zones = report.run.zones.filter(
+          (z) => zoneLayer(z.name) !== "structure",
+        );
+        report.run.zones.push(
+          ...rankedStructure(chart, p.primary, matched).map((z) => ({
+            ...z,
+            from: Math.max(start, z.from),
+          })),
+        );
+      }
       report.candidates =
         historical || report.chartOnly || report.historyView
           ? []

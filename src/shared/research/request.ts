@@ -27,6 +27,7 @@ export const researchRequest = z
     clear: z.boolean().optional(),
     paper: z.boolean().optional(),
     toolbar: z.literal(true).optional(),
+    precisionSweep: z.boolean().optional(),
     showHistory: z.boolean().optional(),
     previousSession: z.boolean().optional(),
     layers: z.array(toolbarLayer).max(7).optional(),
@@ -39,6 +40,8 @@ export const chartHistoryRequest = z
     type: z.literal("chartHistory"),
     tab: z.string().uuid().optional(),
     layers: z.array(toolbarLayer).max(7),
+    structureSource: z.enum(["Angel", "Hybrid"]).optional(),
+    precisionSweep: z.boolean().optional(),
     hiddenLayers: z.array(toolbarLayer).max(7).optional(),
     includeHistory: z.boolean(),
     showAllSetups: z.boolean().optional(),
@@ -49,6 +52,19 @@ export const chartHistoryRequest = z
   .strict();
 export type ChartHistoryRequest = z.infer<typeof chartHistoryRequest>;
 export type ChartHistoryReport = {
+  checks?: {
+    date: string;
+    angel: number;
+    reference: number;
+    ind: number;
+    expected: number;
+    missing: number;
+    firstMissing?: string;
+    different: number;
+    maxDelta: number;
+    reason: string;
+  }[];
+  indSessions?: number;
   resolution: string;
   sessions: number;
   skipped: number;
@@ -62,8 +78,10 @@ export type ChartHistoryReport = {
 export const chartBacktestRequest = z
   .object({
     type: z.literal("chartBacktest"),
+    flashHistory: z.enum(["chart", "indstocks"]).optional(),
     mode: backtestModeSchema.optional(),
     risk: backtestRiskSchema.optional(),
+    precisionSweep: z.boolean().optional(),
     tab: z.string().uuid().optional(),
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

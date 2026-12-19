@@ -66,6 +66,18 @@ export type Coverage = {
     | "unfinished"
     | "read-error";
 };
+export type BigBarCheck = {
+  setup: number;
+  confirmed: number;
+  side: 1 | -1;
+  rangeMultiple: number;
+  bodyPercent: number;
+  close: number;
+  sma9: number;
+  ema9: number;
+  ema15?: number;
+  reason?: string;
+};
 export type BacktestReport = {
   symbol: string;
   instrument: string;
@@ -75,6 +87,7 @@ export type BacktestReport = {
   coverage: Coverage[];
   stats: StrategyStats[];
   trades: BacktestTrade[];
+  bigBarChecks?: BigBarCheck[];
   markers: number;
   markerIssue?: string;
   risk?: BacktestRisk;

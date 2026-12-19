@@ -19,6 +19,7 @@ async function readSeries(
   lower: boolean,
   viewport = false,
   range?: { from: number; to: number },
+  skipFeed = false,
 ) {
   if (range) {
     const before = windowInfo(access);
@@ -153,7 +154,8 @@ async function readSeries(
   };
   let reference: typeof bars | undefined;
   let minutes: typeof bars | undefined;
-  if (viewport) {
+  // Direct REST references are requested in the main process.
+  if (!skipFeed && viewport) {
     // Bound pages by candle count; fetch only chart-loaded date ranges.
     // An unavailable page does not masquerade as verified candles.
     const ranges: [number, number][] = [];
@@ -192,7 +194,7 @@ async function readSeries(
       open(current.to) !== open(view.to)
     )
       throw Error("Chart viewport changed. Retry history.");
-  } else {
+  } else if (!skipFeed) {
     [reference, minutes] = await Promise.all([
       history(view.resolution, from),
       lower && view.resolution !== "1"
@@ -335,6 +337,7 @@ export async function readVerifiedChart(
   viewport = false,
   range?: { from: number; to: number },
   nativeBacktest = false,
+  flashHistory?: "chart" | "indstocks",
 ) {
   const live = await capture.verify(
     undefined,
@@ -342,14 +345,14 @@ export async function readVerifiedChart(
     !nativeBacktest,
     nativeBacktest,
   );
-  if (live.source !== "angel-one")
-    throw Error("Open the active Angel One chart.");
+  if (live.source !== (flashHistory ? "ind-flash" : "angel-one"))
+    throw Error("Open the selected broker chart.");
   const raw = await live.wc.executeJavaScript(
     "(" +
       readSeries.toString() +
       ")(" +
       (nativeBacktest
-        ? "(()=>(" + chartAccess.toString() + ")(true))"
+        ? "(()=>(" + chartAccess.toString() + ")(true," + !!flashHistory + "))"
         : chartAccess.toString()) +
       "," +
       chartWindow.toString() +
@@ -361,6 +364,8 @@ export async function readVerifiedChart(
       viewport +
       "," +
       JSON.stringify(range ?? null) +
+      "," +
+      (flashHistory === "indstocks") +
       ")",
   );
   const data = (viewport ? viewportSeries : series).parse(raw);
@@ -390,7 +395,7 @@ export async function readVerifiedChart(
     data.from,
     data.to,
     step,
-    "Angel chart export",
+    flashHistory ? "Flash chart export" : "Angel chart export",
     viewport,
   );
   const reference =
@@ -400,7 +405,7 @@ export async function readVerifiedChart(
       data.from,
       data.to,
       step,
-      "Angel broker history",
+      flashHistory ? "Flash broker history" : "Angel broker history",
       viewport,
     );
   const volumes = new Map(reference?.map((b) => [b.time, b.volume]));

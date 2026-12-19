@@ -14,6 +14,7 @@ export const strategies = [
   "Previous day levels",
   "Automatic strategy discovery",
 ] as const;
+export const flashUrl = "https://www.indmoney.com/indstocks/app/flash/nifty-50";
 export const brokers = {
   INDmoney: "https://www.indmoney.com/",
   Groww: "https://groww.in/",

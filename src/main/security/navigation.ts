@@ -42,3 +42,16 @@ export function chartRoute(url: string) {
   const route = captureRoute(url);
   return "adapter" in route ? route.adapter.id : null;
 }
+export function flashLocalFrame(
+  parent: string,
+  address: string,
+  main: boolean,
+) {
+  if (main) return false;
+  const route = captureRoute(parent);
+  if (!("adapter" in route) || route.adapter.id !== "ind-flash") return false;
+  return (
+    address === "about:blank" ||
+    /^blob:https:\/\/www\.indmoney\.com\/[a-f0-9-]{36}$/i.test(address)
+  );
+}

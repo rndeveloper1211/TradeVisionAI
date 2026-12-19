@@ -36,7 +36,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
-import { brokers, fixture } from "../../../shared/constants/catalog";
+import { brokers, fixture, flashUrl } from "../../../shared/constants/catalog";
 import type { Frame, State } from "../../../shared/schemas/ipc";
 import type { Send } from "../../services/desktop";
 import { Analysis } from "../analysis/Analysis";
@@ -45,10 +45,12 @@ import { defaults as researchDefaults } from "../../../shared/research/config";
 import { modules } from "../../../shared/research/engine";
 import type {
   ChartHistoryRequest,
+  ChartHistoryReport,
   ChartBacktestRequest,
   Request as ResearchRequest,
 } from "../../../shared/research/request";
 import { dayOpen } from "../../../shared/chart-strategies";
+import { tradeStrategies } from "../../../shared/research/toolbar-backtest";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -70,6 +72,195 @@ import {
   type Layer,
 } from "./live-strategies";
 const chartUrl = brokers["Angel One"];
+const isFlash = (url?: string) =>
+  !!url &&
+  /^https:\/\/www\.indmoney\.com\/indstocks\/app\/flash\/(?:nifty-50|bank-nifty|nifty-bank|finnifty|midcpnifty|sensex|bankex)\/?$/i.test(
+    url,
+  );
+const flashDefaults = {
+  on: true,
+  clean: true,
+  layers: tradeStrategies.map(([key]) => key),
+  structure: true,
+};
+type FlashState = typeof flashDefaults;
+function FlashControls({
+  tab,
+  send,
+  paused,
+  config,
+  change,
+}: {
+  tab: string;
+  send: Send;
+  paused: boolean;
+  config: FlashState;
+  change: (patch: Partial<FlashState>) => void;
+}) {
+  const { on, layers, structure, clean } = config;
+  const [status, update] = useState(
+    "Select regular candles · 1m/5m for strategies",
+  );
+  const pending = useRef<Promise<void> | undefined>(undefined);
+  useEffect(() => {
+    if (!on || paused) return;
+    let stopped = false;
+    const draw = () => {
+      if (pending.current) return;
+      pending.current = send({
+        type: "flashDraw",
+        tab,
+        clear: false,
+        layers,
+        structure,
+        clean,
+      })
+        .then((r) => {
+          if (stopped) return;
+          if (!r.ok) update(r.error);
+          else if (r.flashStatus) {
+            const info = r.flashInsight;
+            if (!info || !layers.includes("bigbar") || info.resolution > 5) {
+              update(r.flashStatus);
+              return;
+            }
+            const { sma9, ema9, ema15, lastBigBar } = info;
+            const parts = [r.flashStatus];
+            if (info.problem) parts.push(info.problem);
+            else if (sma9 !== undefined && ema9 !== undefined && ema15 !== undefined) {
+              const trend = Math.min(sma9, ema9) > ema15 ? "Up" :
+                Math.max(sma9, ema9) < ema15 ? "Down" : "Mixed";
+              parts.push(
+                "MA " + trend,
+                "SMA 9 " + sma9.toFixed(2),
+                "EMA 9 " + ema9.toFixed(2),
+                "EMA 15 " + ema15.toFixed(2),
+              );
+            } else parts.push(info.excluded ? "Check session data" : "MA warm-up");
+            if (lastBigBar) {
+              const time = new Date((lastBigBar.setup + 19800) * 1000)
+                .toISOString().slice(5, 16).replace("T", " ");
+              parts.push("BB " + time + " IST " + (lastBigBar.side === 1 ? "Long" : "Short") +
+                " · " + (lastBigBar.reason ?? "Trend passed"));
+            }
+            update(parts.join(" · "));
+          }
+        })
+        .finally(() => {
+          pending.current = undefined;
+        });
+    };
+    if (pending.current)
+      void pending.current.then(() => {
+        if (!stopped) draw();
+      });
+    else draw();
+    const timer = setInterval(draw, 1200);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [tab, send, on, paused, layers, structure, clean]);
+  const [clearing, setClearing] = useState(false);
+  return (
+    <>
+      <Button
+        size="small"
+        disabled={clearing}
+        onClick={async () => {
+          if (!on) {
+            change({ on: true });
+            update("Checking Flash chart…");
+            return;
+          }
+          change({ on: false });
+          setClearing(true);
+          try {
+            await pending.current;
+            const r = await send({ type: "flashDraw", tab, clear: true });
+            update(r.ok ? "Flash drawings cleared" : r.error);
+          } finally {
+            setClearing(false);
+          }
+        }}
+      >
+        {on ? "Stop & clear" : "Auto draw · Flash"}
+      </Button>
+      <div className="flash-view" role="group" aria-label="Flash marking style">
+        {([true, false] as const).map((simple) => (
+          <button
+            type="button"
+            key={String(simple)}
+            aria-pressed={clean === simple}
+            disabled={clearing}
+            title={
+              simple
+                ? "Group nearby signals and show the latest setup"
+                : "Show individual arrows, labels and recent setups"
+            }
+            onClick={() => change({ clean: simple })}
+          >
+            {simple ? "Clean" : "Detail"}
+          </button>
+        ))}
+      </div>
+      {tradeStrategies.map(([key, name]) => {
+        const selected = layers.includes(key);
+        return (
+          <Button
+            key={key}
+            size="small"
+            className="flash-layer"
+            title={key === "bigbar"
+              ? "BB marks the setup only after confirmation. Purple SMA 9 and blue EMA 9 must both be above orange EMA 15 for longs or below for shorts."
+              : undefined}
+            disabled={clearing}
+            aria-pressed={selected}
+            variant={selected ? "primary" : undefined}
+            onClick={() =>
+              change({
+                layers: selected
+                  ? layers.filter((k) => k !== key)
+                  : [...layers, key],
+              })
+            }
+          >
+            {name}
+          </Button>
+        );
+      })}
+      <Button
+        size="small"
+        disabled={clearing}
+        aria-pressed={structure}
+        className="flash-layer"
+        variant={structure ? "primary" : undefined}
+        onClick={() => change({ structure: !structure })}
+      >
+        S/R &amp; Zones
+      </Button>
+      <div className="flash-readout" role="status" title={status}>
+        <strong>{on ? "Flash" : "Paused"}</strong>
+        {status.split(" · ").map((part, i) => (
+          <span
+            key={i}
+            className={
+              part.startsWith("SL ")
+                ? "flash-stop"
+                : part.startsWith("Target ")
+                  ? "flash-target"
+                  : part.startsWith("Entry ")
+                    ? "flash-entry"
+                    : undefined
+            }
+          >
+            {part}
+          </span>
+        ))}
+      </div>
+    </>
+  );
+}
 type TabControls = {
   selection: Selection;
   hybrid: boolean;
@@ -77,7 +268,13 @@ type TabControls = {
   previousSession: boolean;
   pending: Map<string, VisibilityJob>;
   verified: { current: ResearchRequest | undefined };
-  history: { active: boolean; key?: string; status: string; retryAt: number };
+  history: {
+    active: boolean;
+    key?: string;
+    status: string;
+    retryAt: number;
+    report?: ChartHistoryReport;
+  };
 };
 const tabControls = new Map<string, TabControls>();
 function LiveControls({
@@ -119,6 +316,8 @@ function LiveControls({
   const [watch, setWatch] = useState(false);
   const [bar, setBar] = useState<CandleFeed["bars"][number]>();
   const [feed, setFeed] = useState("Checking");
+  const [checkDate, setCheckDate] = useState("");
+  const check = history.report?.checks?.find((c) => c.date === checkDate);
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState<Layer[]>([]);
   const [changing, setChanging] = useState(false);
@@ -254,10 +453,13 @@ function LiveControls({
           excludeOpen?: number,
         ) {
           if (!layers.some((g) => !hidden.includes(g))) {
+            history.report = undefined;
             return (await clearHistory()) ? "" : " · History cleanup pending";
           }
           const q: ChartHistoryRequest = {
             type: "chartHistory",
+            structureSource: hybrid ? "Hybrid" : "Angel",
+            precisionSweep: true,
             tab: id,
             layers,
             hiddenLayers: hidden,
@@ -278,6 +480,7 @@ function LiveControls({
           if (history.key === key && now < history.retryAt)
             return history.status;
           history.active = true;
+          history.report = undefined;
           history.key = key;
           history.retryAt = now + 15000;
           const result = await send(q);
@@ -291,6 +494,7 @@ function LiveControls({
             return history.status;
           }
           const report = result.chartHistory;
+          history.report = report;
           const format = (date: number) =>
             new Intl.DateTimeFormat("en-IN", {
               timeZone: "Asia/Kolkata",
@@ -298,7 +502,11 @@ function LiveControls({
               month: "short",
             }).format(new Date(date * 1000));
           history.status =
-            " · History (Angel One refs): " +
+            (report.indSessions === undefined
+              ? " · History (Angel One refs): "
+              : " · S/R INDmoney matched " +
+                report.indSessions +
+                " sessions · Angel refs: ") +
             report.sessions +
             " sessions · " +
             report.setups +
@@ -354,6 +562,7 @@ function LiveControls({
             draw: true,
             paper: true,
             toolbar: true,
+            precisionSweep: true,
             showHistory,
             previousSession: false,
             hiddenLayers: hidden,
@@ -574,6 +783,41 @@ function LiveControls({
       >
         Latest candles
       </Button>
+      {hybrid &&
+      enabled.includes("structure") &&
+      !hidden.includes("structure") &&
+      history.report?.checks?.length ? (
+        <>
+          <select
+            aria-label="S/R checks by date"
+            style={{ maxWidth: 220 }}
+            value={check?.date ?? ""}
+            onChange={(e) => setCheckDate(e.target.value)}
+          >
+            <option value="">
+              S/R checks · {history.report.indSessions ?? 0}/
+              {history.report.checks.length} matched
+            </option>
+            {history.report.checks.map((c) => (
+              <option key={c.date} value={c.date}>
+                {c.date} · {c.reason}
+              </option>
+            ))}
+          </select>
+          {check && (
+            <small>
+              Angel {history.report.resolution}m chart/ref {check.angel}/
+              {check.reference} · IND 1m {check.ind}/{check.expected} · Missing{" "}
+              {check.missing}
+              {check.firstMissing
+                ? " · First " + check.firstMissing + " IST"
+                : ""}{" "}
+              · OHLC differences {check.ind > 0 ? check.different : "—"} · Max Δ{" "}
+              {check.ind > 0 ? check.maxDelta.toFixed(4) : "—"}
+            </small>
+          )}
+        </>
+      ) : null}
       <select
         aria-label="Chart strategy source"
         value={hybrid ? "Hybrid" : "Angel One"}
@@ -777,6 +1021,11 @@ export function Workspace({
   const active = state.tabs.find((t) => t.id === state.active);
   const [indOpen, setIndOpen] = useState(false);
   const [backtestTab, setBacktestTab] = useState<string>();
+  const [flashTabs, setFlashTabs] = useState<Record<string, FlashState>>({});
+  const flash = isFlash(active?.url);
+  const flashReport = isFlash(
+    state.tabs.find((t) => t.id === backtestTab)?.url,
+  );
   const [backtestScreen, setBacktestScreen] = useState<
     "chart" | "report" | "running"
   >("chart");
@@ -836,7 +1085,10 @@ export function Workspace({
     return {
       revision: revision.current,
       tab:
-        mounted.current && view.active?.url === chartUrl && !view.active.loading
+        mounted.current &&
+        view.active &&
+        (view.active.url === chartUrl || isFlash(view.active.url)) &&
+        !view.active.loading
           ? view.active.id
           : null,
       bounds:
@@ -865,7 +1117,7 @@ export function Workspace({
     if (runningBacktest.current || !request.tab)
       return {
         ok: false as const,
-        error: "Select an active Angel One chart and retry.",
+        error: "Select the original chart and retry.",
       };
     runningBacktest.current = true;
     try {
@@ -1345,7 +1597,10 @@ export function Workspace({
               <ExternalLink />
             </Icon>
           </form>
-          <div className="broker-row" inert={backtestRunning}>
+          <div
+            className={flash ? "broker-row flash-row" : "broker-row"}
+            inert={backtestRunning}
+          >
             {state.offlineBrokerTest && (
               <strong style={{ color: "var(--tv-warning)" }}>
                 OFFLINE TEST · No live prices
@@ -1358,7 +1613,7 @@ export function Workspace({
             >
               <SlidersHorizontal size={13} /> Settings
             </Button>
-            {active?.url === chartUrl && (
+            {active && (active.url === chartUrl || flash) && (
               <Button
                 size="small"
                 variant={backtesting ? "primary" : undefined}
@@ -1371,6 +1626,24 @@ export function Workspace({
               >
                 {backtestRunning ? "Backtest running…" : "Backtest"}
               </Button>
+            )}
+            {active && flash && (
+              <FlashControls
+                key={active.id}
+                tab={active.id}
+                send={send}
+                paused={backtesting || active.loading}
+                config={flashTabs[active.id] ?? flashDefaults}
+                change={(patch) =>
+                  setFlashTabs((tabs) => ({
+                    ...tabs,
+                    [active.id]: {
+                      ...(tabs[active.id] ?? flashDefaults),
+                      ...patch,
+                    },
+                  }))
+                }
+              />
             )}
             {active?.url === chartUrl && (
               <LiveControls
@@ -1388,6 +1661,19 @@ export function Workspace({
             >
               {indOpen ? "Close IND live" : "IND live"}
             </Button>
+            {!flash && (
+              <Button
+                size="small"
+                onClick={() =>
+                  void send({
+                    type: "new",
+                    url: flashUrl,
+                  })
+                }
+              >
+                IND Flash
+              </Button>
+            )}
             {Object.entries(brokers).map(([name, target]) => (
               <Button
                 size="small"
@@ -1600,7 +1886,11 @@ export function Workspace({
           data-backtest-report
         >
           <BacktestPanel
-            key={backtestTab}
+            key={backtestTab + (flashReport ? "-flash" : "-angel")}
+            flash={flashReport}
+            initialLayers={
+              flashReport ? flashTabs[backtestTab]?.layers : undefined
+            }
             tab={backtestTab}
             stopPoints={state.settings.trading.stop}
             settings={state.settings}

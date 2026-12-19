@@ -36,6 +36,7 @@ export const parameters = z
     penetration: n,
     chochWait: count,
     chochRetest: z.boolean(),
+    sweepHigher: z.boolean().optional(),
     liquidityTarget: z.boolean(),
     bigFast: count,
     bigSlow: count,
@@ -142,6 +143,15 @@ export const defaults: Settings = {
   deviations: 2,
   costPoints: 0,
   slippagePoints: 0,
+};
+// Shared by toolbar chart and paper replay.
+export const precisionDefaults: Settings = {
+  ...defaults,
+  end: "15:29",
+  sweepHigher: true,
+  penetration: 0.1,
+  chochRetest: true,
+  liquidityTarget: true,
 };
 export const minutes = (v: string) =>
   Number(v.slice(0, 2)) * 60 + Number(v.slice(3)) - 555;

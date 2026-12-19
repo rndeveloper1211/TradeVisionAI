@@ -10,6 +10,8 @@ export const beyond = (a: number, b: number, d: Side) => d * (a - b) > 0;
 export const aligned = (b: Candle, d: Side) => beyond(b.close, b.open, d);
 export type Level = { high: number; low: number };
 export type Zone = {
+  label?: string;
+  displacementTime?: number;
   name: string;
   from: number;
   to: number;

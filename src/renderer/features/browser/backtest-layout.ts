@@ -20,7 +20,7 @@ export async function restoreBacktestViewport(
     const requested = measure();
     if (requested.tab !== tab)
       throw Error(
-        "The selected Angel One chart changed. Return to the chart and retry.",
+        "The selected chart changed. Return to the chart and retry.",
       );
     if (!requested.bounds) continue;
     const response = await publish(requested);
@@ -29,7 +29,7 @@ export async function restoreBacktestViewport(
     const current = measure();
     if (current.tab !== tab)
       throw Error(
-        "The selected Angel One chart changed. Return to the chart and retry.",
+        "The selected chart changed. Return to the chart and retry.",
       );
     const ack = response.layoutAck;
     if (

@@ -88,6 +88,8 @@ function structure(fake: boolean): Module {
         if (!fake && (highs.length < 2 || lows.length < 2))
           return "Confirmed swing structure required";
         for (const d of sides) {
+          if (!fake && p.sweepHigher && (!c.higher || !aligned(c.higher, d)))
+            continue;
           const level = breakLevel(c, d);
           if (level === undefined || beyond(b.close, level, d)) continue;
           if (

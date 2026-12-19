@@ -14,6 +14,18 @@ const chartWorkspace =
   /^\/(?:trade\/|terminal\/)?(?:chart|charts)(?:\/[\w.:%-]+)*\/?$/i;
 export const brokerAdapters: readonly BrokerAdapter[] = [
   {
+    id: "ind-flash",
+    label: "INDmoney Flash",
+    libraries: ["tradingview"],
+    embedded: true,
+    routes: [
+      {
+        origin: "https://www.indmoney.com",
+        path: /^\/indstocks\/app\/flash\/(?:nifty-50|bank-nifty|nifty-bank|finnifty|midcpnifty|sensex|bankex)\/?$/i,
+      },
+    ],
+  },
+  {
     id: "angel-one",
     label: "Angel One",
     libraries: ["tradingview"],

@@ -1,5 +1,8 @@
 import { HistoricalOptionService } from "./historical-options";
-import type { BacktestReport, TradeLayer } from "../../shared/research/toolbar-backtest";
+import type {
+  BacktestReport,
+  TradeLayer,
+} from "../../shared/research/toolbar-backtest";
 import type { BacktestRisk } from "../../shared/research/backtest-risk";
 import { identifyIndex } from "../browser/angel-series";
 import {
@@ -10,6 +13,7 @@ import {
 import { OptionService } from "./chain";
 import {
   selectPair,
+  metrics, pickStrike,
   type autoRequest,
   type chainRequest,
 } from "../../shared/chain";
@@ -324,7 +328,12 @@ export class IndexScanner {
       throw Error("Connection changed. Reload instrument IDs.");
     return rows;
   }
-  async researchHistory(wanted: Index[], now: number) {
+  async researchHistory(
+    wanted: Index[],
+    now: number,
+    range?: { from: number; to: number },
+    useMaster = false,
+  ) {
     const token = this.token,
       service = this.options,
       feed = this.feed,
@@ -334,7 +343,7 @@ export class IndexScanner {
     const codes = new Map<Index, string>();
     for (const index of wanted) {
       const code = mapping(config, index, "rest");
-      if (!code) continue;
+      if (!code && !useMaster) continue;
       let id: string;
       try {
         id = await service.indexHistoryId(token, index, now);
@@ -345,21 +354,53 @@ export class IndexScanner {
       }
       if (generation !== this.revision)
         throw Error("Connection or settings changed.");
-      if (code === prefix(index) + "_" + id) codes.set(index, code);
+      const resolved=prefix(index) + "_" + id;
+      if(useMaster || code===resolved)codes.set(index,resolved);
     }
     if (generation !== this.revision)
       throw Error("Connection or settings changed.");
-    for (const i of codes.keys())
-      this.researchWatch.set(
-        i,
-        now + Math.max(90, this.config.byIndex[i].primary * 60 + 15),
+    if (
+      range &&
+      (!codes.size ||
+        range.to > now - 2 ||
+        range.from >= range.to ||
+        range.to - range.from > 7 * 86400)
+    )
+      throw Error(
+        !codes.size ? "Index history ID mismatch" : "Invalid history range",
       );
-    const series = await feed.read(token, [...codes.values()], now);
+    if (!range)
+      for (const i of codes.keys())
+        this.researchWatch.set(
+          i,
+          now + Math.max(90, this.config.byIndex[i].primary * 60 + 15),
+        );
+    const series = await feed.read(
+      token,
+      [...codes.values()],
+      range ? range.to + 2 : now,
+      range?.from,
+      !!range,
+    );
     if (generation !== this.revision)
       throw Error("Connection or settings changed.");
     return new Map(
       wanted.map((i) => [i, series.get(codes.get(i) ?? "") ?? []]),
     );
+  }
+  get flashSession(){
+    return this.token ? this.revision : undefined;
+  }
+  async flashOptions(index:Index,now:number){
+    const service=this.options;
+    this.researchWatch.set(index,now+90);
+    const chain=await service.chain(this.token,index,undefined,now);
+    if(service!==this.options)throw Error("INDstocks connection changed.");
+    const atm=pickStrike(chain.rows,chain.spot,"CE",false);
+    if(!atm)return;
+    const summary=metrics(chain.rows);
+    return {spot:chain.spot,expiry:chain.expiry,received:chain.received,strike:atm.strike,
+      pcr:summary.pcr,call:atm.CE,put:atm.PE,callPeak:summary.CE.peak,putPeak:summary.PE.peak};
   }
   async optionChain(q: typeof chainRequest._output, now = seconds()) {
     const service = this.options;

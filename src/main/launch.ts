@@ -8,7 +8,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { brokers } from "../shared/constants/catalog";
+import { brokers, flashUrl } from "../shared/constants/catalog";
 import { captureRoute } from "./capture/adapters";
 
 // Resolve existing aliases (including Windows junctions), also when the
@@ -55,6 +55,7 @@ export function launchMode(
       profile: undefined,
       fixtures: false,
       angel: args.includes("--angel-one"),
+      flash: args.includes("--ind-flash") && !args.includes("--angel-one"),
     };
   const profile = env.TV_DESKTOP_TEST_PROFILE;
   if (
@@ -62,13 +63,15 @@ export function launchMode(
     profilesOverlap(profile, userData) ||
     parent <= 1 ||
     env.TV_DESKTOP_RUNNER_PID !== String(parent) ||
-    args.includes("--angel-one")
+    args.includes("--angel-one") ||
+    args.includes("--ind-flash")
   )
     throw Error("Desktop tests require their own profile and test runner.");
   return {
     profile: resolve(profile),
     fixtures: env.TV_DESKTOP_BROKER_FIXTURES === "1",
     angel: false,
+    flash: false,
   };
 }
 
@@ -89,6 +92,7 @@ export function realVerificationRequested(
 }
 export function startPage(mode: ReturnType<typeof launchMode>, home: string) {
   if (mode.profile) return home || undefined;
+  if (mode.flash && !mode.angel) return flashUrl;
   return mode.angel || !home ? brokers["Angel One"] : home;
 }
 

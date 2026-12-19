@@ -174,13 +174,18 @@ type Feed = {
 
 // Both functions execute in the chart document. Only validated daily prices
 // cross the process boundary. The broker page receives no application bridge.
-export function chartAccess(readOnly = false) {
+export function chartAccess(readOnly = false, flash = false) {
   const sensitive =
     /(?:^|[\W_])(?:auth(?:entication)?|sign[\W_]*in|sign[\W_]*up|login|logout|register|account|profile|otp|totp|pin|password|passcode|verify|payment|checkout|funds|deposit|withdraw|kyc|onboard(?:ing)?)(?:$|[\W_])/i;
   const path = decodeURIComponent(location.pathname);
   if (
-    location.origin !== "https://www.angelone.in" ||
-    !/^\/trade\/tradeone\/chart(?:\/[\w.:%-]+)*\/?$/i.test(path) ||
+    (flash
+      ? location.origin !== "https://www.indmoney.com" ||
+        !/^\/indstocks\/app\/flash\/(?:nifty-50|bank-nifty|nifty-bank|finnifty|midcpnifty|sensex|bankex)\/?$/i.test(
+          path,
+        )
+      : location.origin !== "https://www.angelone.in" ||
+        !/^\/trade\/tradeone\/chart(?:\/[\w.:%-]+)*\/?$/i.test(path)) ||
     sensitive.test(path) ||
     sensitive.test(decodeURIComponent(location.hash ?? "")) ||
     (location.search &&
@@ -191,7 +196,11 @@ export function chartAccess(readOnly = false) {
             sensitive.test(value)),
       ))
   )
-    throw Error("Open the Angel One TradeOne chart.");
+    throw Error(
+      flash
+        ? "Open an INDmoney Flash index chart."
+        : "Open the Angel One TradeOne chart.",
+    );
   const frames = [
     ...document.querySelectorAll<HTMLIFrameElement>("iframe"),
   ].filter(
@@ -217,9 +226,11 @@ export function chartAccess(readOnly = false) {
       : !chart.createShape || !chart.getAllShapes || !chart.getShapeById)
   )
     throw Error(
-      readOnly
-        ? "TradeOne has not exposed the native candle export API on this chart frame."
-        : "TradeOne has not exposed the native drawing API on this chart frame.",
+      flash
+        ? "INDmoney has not exposed a compatible TradingView widget."
+        : readOnly
+          ? "TradeOne has not exposed the native candle export API on this chart frame."
+          : "TradeOne has not exposed the native drawing API on this chart frame.",
     );
   const config = (window as unknown as Record<string, { datafeed?: Feed }>)[
     frame.id

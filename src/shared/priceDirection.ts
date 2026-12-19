@@ -1,9 +1,12 @@
 import type { Bar } from "./indices";
 export type PriceMode = "bigbar" | "sweep";
-export function isBigBar(prior: readonly Bar[], bar: Bar) {
-  if (prior.length !== 10) return false;
+export function medianRange(prior: readonly Bar[]) {
+  if (prior.length !== 10) return NaN;
   const ranges = prior.map((b) => b.high - b.low).sort((a, b) => a - b);
-  const median = (ranges[4]! + ranges[5]!) / 2;
+  return (ranges[4]! + ranges[5]!) / 2;
+}
+export function isBigBar(prior: readonly Bar[], bar: Bar) {
+  const median = medianRange(prior);
   const range = bar.high - bar.low;
   return (
     median > 0 &&

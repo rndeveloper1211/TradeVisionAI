@@ -4,16 +4,19 @@ import {
   morningScalps,
 } from "./five-minute-patterns";
 import { priceSignals } from "./price-action";
+import type { BigBarCheck } from "../../shared/research/toolbar-backtest";
 import { aggregate, high, low } from "../../shared/research/indicators";
 import type { Request } from "../../shared/research/request";
-import type { Run, Signal } from "../../shared/research/engine";
+import { evaluate, type Run, type Signal } from "../../shared/research/engine";
+import { precisionDefaults } from "../../shared/research/config";
+import { sweep } from "../../shared/research/structure";
 import type { Index } from "../../shared/indices";
 import { evidence, type Candidate } from "../../shared/daily-trade";
 import { dayOpen } from "../../shared/chart-strategies";
 import { marketStructure } from "../../shared/research/chart-structure";
 
 // Use the same closed series for the chart layers, reference levels and scoring.
-export function chartSetups(run: Run, req: Request) {
+export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
   const bars = run.today,
     last = bars.at(-1),
     first = bars[0];
@@ -153,10 +156,39 @@ export function chartSetups(run: Run, req: Request) {
       (mode === "scalp" && step !== 60 && step !== 300)
     )
       continue;
+    if (mode === "sweep" && req.precisionSweep) {
+      const primary = req.settings.primary;
+      if (primary !== 1 && primary !== 5) continue;
+      const replay = evaluate(
+        bars,
+        now,
+        { ...precisionDefaults, primary },
+        [sweep.name],
+        primary,
+      );
+      for (const s of replay.signals) {
+        if (!s.breakout) continue;
+        run.signals.push({
+          ...s,
+          execution: undefined,
+          strategy: "Liquidity Sweep",
+          version: "precision-1",
+        });
+      }
+      run.zones.push(
+        ...replay.zones.filter(
+          (z) =>
+            z.name === "Liquidity sweep" ||
+            z.name === "Equal level sweep" ||
+            z.name === "CHoCH",
+        ),
+      );
+      continue;
+    }
     const hits =
       mode === "scalp"
         ? morningScalps(bars, now, step, stopPoints)
-        : priceSignals(mode, bars, step, now, stopPoints);
+        : priceSignals(mode, bars, step, now, stopPoints, req.mode === "INDmoney", checks);
     for (const b of hits) {
       const long = b.side === "Long";
       signal(

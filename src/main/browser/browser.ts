@@ -79,12 +79,24 @@ export class Browser {
       tab.forward = wc.navigationHistory.canGoForward();
       this.emit();
     };
-    const guard = (event: Electron.Event, address: string) => {
+    const guard = (
+      event: Electron.Event & { isMainFrame: boolean },
+      address: string,
+    ) => {
+      if (!local && flashLocalFrame(wc.getURL(), address, event.isMainFrame))
+        return;
       if (
         !allowsNavigation(address, local) ||
         (local && chartRoute(address) !== "fixture")
       ) {
         event.preventDefault();
+        if (
+          !event.isMainFrame &&
+          wc
+            .getURL()
+            .startsWith("https://www.indmoney.com/indstocks/app/flash/")
+        )
+          return;
         tab.error =
           "Navigation blocked. Enter an HTTPS address in a regular tab.";
         invalidate();
@@ -238,3 +250,4 @@ export class Browser {
     return zoomSite(current.adapter.view.webContents.getURL());
   }
 }
+import { flashLocalFrame } from "../security/navigation";

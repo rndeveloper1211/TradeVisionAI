@@ -15,11 +15,14 @@ import {
   tradeStrategies,
   type BacktestReport,
   type BacktestTrade,
+  type BigBarCheck,
   type Coverage,
 } from "../../shared/research/toolbar-backtest";
 import { defaults } from "../../shared/research/config";
 import { modules } from "../../shared/research/engine";
-import { readVerifiedChart } from "./angel-series";
+import { identifyIndex, readVerifiedChart } from "./angel-series";
+import type { IndexScanner } from "../indices/scanner";
+import { frame } from "../../shared/research/chart-structure";
 import {
   bySession,
   prefix,
@@ -61,14 +64,17 @@ export function backtestPlan(
   }
   const coverage: Coverage[] = [];
   const trades: BacktestTrade[] = [];
+  const bigBarChecks: BigBarCheck[] | undefined =
+    req.flashHistory && req.layers.includes("bigbar") ? [] : undefined;
   const marks: Mark[] = [];
   const historical: Request = {
     type: "research",
-    mode: "Angel One",
+    mode: req.flashHistory ? "INDmoney" : "Angel One",
     follow: true,
     indices: ["NIFTY 50"],
     selected: [modules[0]!.name],
     settings: { ...defaults, primary: resolution },
+    precisionSweep: req.precisionSweep,
     toolbar: true,
     draw: false,
     paper: false,
@@ -98,6 +104,7 @@ export function backtestPlan(
       open,
       historical,
       series.symbol,
+      bigBarChecks,
     );
     for (const s of run.signals) {
       const group = signalLayer(s.strategy);
@@ -176,13 +183,15 @@ export function backtestPlan(
     to: req.to,
     coverage,
     stats: summarizeTrades(trades, req.layers),
+    bigBarChecks,
     trades,
     markers: 0,
     ...(req.risk ? { risk: req.risk } : {}),
   };
   if (!series.reference)
-    report.markerIssue =
-      "Angel broker history unavailable; no sessions can be verified.";
+    report.markerIssue = req.flashHistory
+      ? "Flash history unavailable. Check the source or connect INDstocks REST."
+      : "Angel broker history unavailable; no sessions can be verified.";
   if (marks.length > MAX_MARKS) {
     report.markerIssue =
       "Too many outcome marks. Select fewer dates or strategies; performance totals are complete for verified dates.";
@@ -199,7 +208,7 @@ async function activeIdentity(
   anchor: ChartAnchor,
 ): Promise<Identity> {
   const samePage = (v: ChartAnchor) =>
-    v.source === "angel-one" &&
+    v.source === anchor.source &&
     v.current.tab.id === anchor.current.tab.id &&
     v.wc === anchor.wc &&
     v.url === anchor.url;
@@ -210,7 +219,9 @@ async function activeIdentity(
     "((access,read)=>{const view=read(access);const {chart}=access();return {symbol:view.symbol,resolution:view.resolution,description:chart.symbolExt()?.description??''}})(" +
       "(()=>(" +
       chartAccess.toString() +
-      ")(true))" +
+      ")(true," +
+      (anchor.source === "ind-flash") +
+      "))" +
       "," +
       chartWindow.toString() +
       ")",
@@ -235,22 +246,62 @@ async function activeIdentity(
   };
 }
 
+export async function flashReference(
+  scanner: Pick<IndexScanner, "researchHistory">,
+  instrument: string,
+  resolution: number,
+  range: { from: number; to: number },
+  now: number,
+) {
+  const index = identifyIndex(instrument);
+  const minutes: Series["bars"] = [];
+  const until = Math.min(range.to, now - 2);
+  for (let from = range.from - 6 * DAY; from < until; from += 7 * DAY) {
+    const to = Math.min(from + 6 * DAY + SESSION, until);
+    const data = await scanner.researchHistory([index], now, { from, to },true);
+    minutes.push(
+      ...(data.get(index) ?? []).filter(
+        (b) => b.time >= from && b.time + 60 <= to,
+      ),
+    );
+  }
+  return frame(minutes, 1, resolution);
+}
+
 export async function runChartBacktest(
   req: ChartBacktestRequest,
   capture: Capture,
   trace: BacktestTrace = () => {},
+  scanner?: Pick<IndexScanner, "researchHistory">,
 ): Promise<BacktestReport | undefined> {
+  const flash = !!req.flashHistory;
   // Numeric history still requires the verified chart safety and identity
   // gates. Report-only requests never clear, create or mutate chart shapes.
   const chart = await traceStep(trace, "chart-safety", async () => {
     const current = await capture.verify(undefined, true, false, true);
-    if (current.current.tab.id !== req.tab || current.source !== "angel-one")
-      throw Error("Open the selected Angel One chart.");
+    if (
+      current.current.tab.id !== req.tab ||
+      current.source !== (flash ? "ind-flash" : "angel-one")
+    )
+      throw Error(
+        flash
+          ? "Open the selected INDmoney Flash chart."
+          : "Open the selected Angel One chart.",
+      );
     return current;
   });
   const clear = () =>
     traceStep(trace, "clear-markings", () =>
-      overlay(capture, req.tab, [], undefined, undefined, "backtest"),
+      overlay(
+        capture,
+        req.tab,
+        [],
+        undefined,
+        undefined,
+        "backtest",
+        undefined,
+        flash,
+      ),
     );
   if (req.clear) {
     await clear();
@@ -267,6 +318,7 @@ export async function runChartBacktest(
   const identity = await traceStep(trace, "identity", () =>
     activeIdentity(capture, chart),
   );
+  if (flash) identifyIndex(identity.description || identity.symbol);
   const ensureSame = (batch?: { from: string; to: string }) =>
     traceStep(
       trace,
@@ -275,6 +327,7 @@ export async function runChartBacktest(
         const current = await activeIdentity(capture, chart);
         if (
           current.symbol !== identity.symbol ||
+          current.description !== identity.description ||
           current.resolution !== identity.resolution
         )
           throw Error(
@@ -320,7 +373,29 @@ export async function runChartBacktest(
         series = await traceStep(
           trace,
           "history-read",
-          () => readVerifiedChart(capture, null, false, true, range, true),
+          async () => {
+            const data = await readVerifiedChart(
+              capture,
+              null,
+              false,
+              true,
+              range,
+              true,
+              req.flashHistory,
+            );
+            if (req.flashHistory === "indstocks") {
+              if (!scanner)
+                throw Error("INDstocks history service unavailable.");
+              data.reference = await flashReference(
+                scanner,
+                identity.description || identity.symbol,
+                Number(identity.resolution),
+                range,
+                data.asOf,
+              );
+            }
+            return data;
+          },
           batch,
           (data) => ({
             chartCandles: data.bars.length,
@@ -350,6 +425,7 @@ export async function runChartBacktest(
         () => {
           if (
             series.tab !== req.tab ||
+            series.description !== identity.description ||
             series.symbol !== identity.symbol ||
             series.view.resolution !== identity.resolution
           )
@@ -384,6 +460,8 @@ export async function runChartBacktest(
       );
       report.coverage.push(...plan.report.coverage);
       report.trades.push(...plan.report.trades);
+      if (plan.report.bigBarChecks)
+        (report.bigBarChecks ??= []).push(...plan.report.bigBarChecks);
       if (last) {
         lastPlan = plan;
         lastSeries = series;
@@ -409,6 +487,7 @@ export async function runChartBacktest(
               Number(series.view.resolution),
               "backtest",
               series.view,
+              flash,
             );
             report.markers = plan.marks.length;
           },

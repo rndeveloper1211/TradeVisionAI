@@ -6,7 +6,7 @@ import {
   startPage,
   watchRunner,
 } from "../src/main/launch";
-import { brokers } from "../src/shared/constants/catalog";
+import { brokers, flashUrl } from "../src/shared/constants/catalog";
 import {
   mkdirSync,
   mkdtempSync,
@@ -30,6 +30,15 @@ it("normal startup ignores test environment and respects explicit home pages", (
   expect(normal.profile).toBeUndefined();
   expect(startPage(normal, "")).toBe(brokers["Angel One"]);
   expect(startPage(normal, brokers.Dhan)).toBe(brokers.Dhan);
+  expect(
+    startPage(
+      launchMode(false, ["--ind-flash"], env, 42, "normal"),
+      brokers.Dhan,
+    ),
+  ).toBe(flashUrl);
+  expect(() =>
+    launchMode(false, [flag, "--ind-flash"], env, 42, "normal"),
+  ).toThrow();
   expect(
     startPage(
       launchMode(false, ["--angel-one"], env, 42, "normal"),

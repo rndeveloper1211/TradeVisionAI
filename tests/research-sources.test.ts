@@ -101,7 +101,11 @@ const req: Request = {
   draw: false,
 };
 afterEach(() => vi.restoreAllMocks());
-function fixture(difference = 0, data = { candles, bars, time }) {
+function fixture(
+  difference = 0,
+  data = { candles, bars, time },
+  flash = false,
+) {
   const { candles, bars, time } = data;
   vi.spyOn(Date, "now").mockReturnValue(time * 1000);
   type Point = { time: number; price: number };
@@ -180,8 +184,10 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   };
   const ctx = {
     location: {
-      origin: "https://www.angelone.in",
-      pathname: "/trade/tradeone/chart",
+      origin: flash ? "https://www.indmoney.com" : "https://www.angelone.in",
+      pathname: flash
+        ? "/indstocks/app/flash/nifty-50"
+        : "/trade/tradeone/chart",
     },
     document: { querySelectorAll: () => [frame] },
     window: {
@@ -200,9 +206,9 @@ function fixture(difference = 0, data = { candles, bars, time }) {
   const capture = {
     verify: async () => ({
       wc,
-      source: "angel-one",
+      source: flash ? "ind-flash" : "angel-one",
       current: { tab: { id: "tab" }, adapter: { fixture: false } },
-      url: "https://www.angelone.in/trade/tradeone/chart",
+      url: ctx.location.origin + ctx.location.pathname,
       proof: {},
     }),
   } as unknown as Capture;
@@ -935,61 +941,93 @@ it("hides and restores one historical strategy layer without touching user or si
   expect([...visibility.values()]).toEqual([true, false, true]);
 });
 
-it("runs an explicit date-range backtest independent of the old viewport and clears only owned outcome marks", async () => {
-  const dates = [0, 1, 4].map((d) => start + d * 86400);
-  const tape = dates.flatMap((open) =>
-    Array.from({ length: 75 }, (_, i) => ({
-      time: open + i * 300,
-      open: i === 4 ? 104 : 100,
-      high: i === 3 ? 105 : i === 4 ? 120 : 102,
-      low: i === 3 ? 100 : i === 4 ? 103 : 98,
-      close: i === 3 ? 104 : i === 4 ? 115 : 100,
-    })),
-  );
-  const { capture, chart, shapes, labels } = fixture(0, {
-    bars: tape,
-    candles: tape,
-    time: start + 40 * 86400,
-  });
-  const { runChartBacktest } = await import(
-    "../src/main/browser/toolbar-backtest"
-  );
-  let visible = { from: dates[2]!, to: dates[2]! + 22500 };
-  chart.getVisibleRange = () => visible;
-  const navigate = vi.fn(async (v: { from: number; to: number }) => {
-    visible = v;
-  });
-  Object.assign(chart, { setVisibleRange: navigate });
-  shapes.set("user", [{ time: start, price: 999 }]);
-  const request = {
-    type: "chartBacktest" as const,
-    tab: "tab",
-    from: "2025-01-02",
-    to: "2025-01-03",
-    layers: ["orb" as const],
-    draw: true,
-  };
-  const report = await runChartBacktest(request, capture);
-  expect(navigate).toHaveBeenCalledWith(
-    { from: start, to: dates[1]! + 22500 },
-    { rejectByTimeout: 10000 },
-  );
-  expect(report?.coverage.map((d) => d.status)).toEqual([
-    "verified",
-    "verified",
-  ]);
-  expect(report?.stats[0]).toMatchObject({
-    setups: 2,
-    target: 2,
-    netPoints: 30,
-  });
-  expect(report?.markers).toBe(4);
-  expect(
-    [...labels.values()].filter((t) => t.endsWith("TARGET HIT")),
-  ).toHaveLength(2);
-  await runChartBacktest({ ...request, clear: true }, capture);
-  expect([...shapes.keys()]).toEqual(["user"]);
-});
+it.each([true, false])(
+  "runs an explicit date-range backtest and clears only owned outcome marks (Flash %s)",
+  async (flash) => {
+    const dates = [0, 1, 4].map((d) => start + d * 86400);
+    const tape = dates.flatMap((open) =>
+      Array.from({ length: 75 }, (_, i) => ({
+        time: open + i * 300,
+        open: i === 4 ? 104 : 100,
+        high: i === 3 ? 105 : i === 4 ? 120 : 102,
+        low: i === 3 ? 100 : i === 4 ? 103 : 98,
+        close: i === 3 ? 104 : i === 4 ? 115 : 100,
+      })),
+    );
+    const { capture, chart, shapes, labels } = fixture(
+      0,
+      {
+        bars: tape,
+        candles: tape,
+        time: start + 40 * 86400,
+      },
+      flash,
+    );
+    const { runChartBacktest } = await import(
+      "../src/main/browser/toolbar-backtest"
+    );
+    let visible = { from: dates[2]!, to: dates[2]! + 22500 };
+    chart.getVisibleRange = () => visible;
+    const navigate = vi.fn(async (v: { from: number; to: number }) => {
+      visible = v;
+    });
+    Object.assign(chart, { setVisibleRange: navigate });
+    shapes.set("user", [{ time: start, price: 999 }]);
+    if (flash) {
+      const { drawFlash } = await import("../src/main/browser/flash");
+      const exported = vi.spyOn(chart, "exportData");
+      await drawFlash(capture, "tab", false, 8, ["orb"], false, false);
+      expect([...labels.values()]).toContain("15m ORB L entry ref");
+      const ids = [...shapes.keys()];
+      await drawFlash(capture, "tab", false, 8, ["orb"], false, false);
+      expect([...shapes.keys()]).toEqual(ids);
+      expect(exported).toHaveBeenCalledTimes(1);
+      const summary = await drawFlash(
+        capture,
+        "tab",
+        false,
+        8,
+        ["orb"],
+        false,
+        true,
+      );
+      expect(summary?.status).toContain("15m ORB Long");
+      expect(exported).toHaveBeenCalledTimes(2);
+      expect([...labels.values()]).not.toContain("15m ORB L entry ref");
+      await drawFlash(capture, "tab", true, 8);
+      expect([...shapes.keys()]).toEqual(["user"]);
+    }
+    const request = {
+      type: "chartBacktest" as const,
+      flashHistory: flash ? ("chart" as const) : undefined,
+      tab: "tab",
+      from: "2025-01-02",
+      to: "2025-01-03",
+      layers: ["orb" as const],
+      draw: true,
+    };
+    const report = await runChartBacktest(request, capture);
+    expect(navigate).toHaveBeenCalledWith(
+      { from: start, to: dates[1]! + 22500 },
+      { rejectByTimeout: 10000 },
+    );
+    expect(report?.coverage.map((d) => d.status)).toEqual([
+      "verified",
+      "verified",
+    ]);
+    expect(report?.stats[0]).toMatchObject({
+      setups: 2,
+      target: 2,
+      netPoints: 30,
+    });
+    expect(report?.markers).toBe(4);
+    expect(
+      [...labels.values()].filter((t) => t.endsWith("TARGET HIT")),
+    ).toHaveLength(2);
+    await runChartBacktest({ ...request, clear: true }, capture);
+    expect([...shapes.keys()]).toEqual(["user"]);
+  },
+);
 
 it("real-chart verification smoke path requests recent completed history, verifies target/SL geometry and clears only temporary drawings (mock broker)", async () => {
   const { verifyAngel, readyAngelChart } = await import(

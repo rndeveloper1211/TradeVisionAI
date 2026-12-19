@@ -212,6 +212,67 @@ const req: ChartBacktestRequest = {
   tab: "tab",
   draw: true,
 };
+it.each([1, 5] as const)(
+  "requires a closed retest and aligned 15m bar on the %im precision toolbar",
+  (primary) => {
+    const seconds = primary * 60;
+    const bars = Array.from({ length: 375 / primary }, (_, i) =>
+      bar(open + i * seconds, 100, 101, 99, 100),
+    );
+    function set(i: number, h: number, l: number, c = 100, o = 100) {
+      bars[i] = bar(open + i * seconds, o, h, l, c);
+    }
+    set(0, 140, 96);
+    set(16, 125, 99);
+    set(21, 101, 98);
+    set(26, 103, 99);
+    set(31, 101, 97);
+    set(44, 101, 99, 100.5);
+    set(45, 101, 95, 100, 97);
+    set(46, 105, 99, 104);
+    set(47, 106, 103, 105, 104);
+    const replay = () =>
+      backtestPlan(
+        { ...req, precisionSweep: true, layers: ["sweep"], to: req.from },
+        {
+          ...series,
+          bars,
+          reference: bars,
+          view: { ...series.view, resolution: primary === 1 ? "1" : "5" },
+        },
+      ).report.trades;
+    const chart = (count: number) => {
+      const settings = { ...defaults, primary };
+      const selected = [modules[0]!.name];
+      const run = evaluate(
+        bars,
+        open + count * seconds,
+        settings,
+        selected,
+        primary,
+      );
+      chartSetups(run, {
+        type: "research",
+        mode: "Angel One",
+        follow: true,
+        indices: ["NIFTY 50"],
+        selected,
+        settings,
+        toolbar: true,
+        precisionSweep: true,
+        draw: true,
+        layers: ["sweep"],
+      });
+      return run.signals;
+    };
+    expect(chart(47)).toHaveLength(0);
+    const expected = { confirmed: open + 48 * seconds, entry: 105, side: 1 };
+    expect(chart(48)[0]).toMatchObject(expected);
+    expect(replay()[0]).toMatchObject(expected);
+    set(44, 101, 99, 99.5);
+    expect(replay()).toHaveLength(0);
+  },
+);
 it("counts only selected dates with independently complete matched candles and anchors actual exit labels", () => {
   const { marks, report } = backtestPlan(req, series);
   expect(report.coverage.map((d) => d.status)).toEqual([

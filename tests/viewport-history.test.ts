@@ -178,6 +178,29 @@ it.each([30, 60])(
   },
 );
 
+it("draws a carried 15m pivot once and stops extending it after a break", () => {
+  const rows = days.slice(0, 3).flatMap((day) =>
+    Array.from({ length: 25 }, (_, i) => ({
+      time: day + i * 900,
+      open: 100,
+      high: 102,
+      low: 98,
+      close: 100,
+    })),
+  );
+  rows[5]!.low = 94;
+  rows[55]!.low = 92;
+  rows[55]!.close = 93;
+  const { marks } = viewportPlan(
+    { ...request, layers: ["structure"] },
+    series(rows, rows, 15, start, days[2]! + 22500),
+  );
+  const lines = marks.filter(
+    (m) => m.shape === "trend_line" && m.points[0]!.price === 94,
+  );
+  expect(lines).toHaveLength(1);
+  expect(lines[0]!.points[1]!.time).toBe(rows[49]!.time);
+});
 it("uses actual 60m verified multi-session swings and displacement zones rather than inventing lower-timeframe levels", () => {
   const step = 3600;
   const rows = days.slice(0, 3).flatMap((day) =>

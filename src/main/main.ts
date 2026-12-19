@@ -4,6 +4,8 @@ import { readyAngelChart, verifyAngel, recentCompletedRange, type AngelVerificat
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
+import { loadIndChart } from "./indices/ind-chart";
+import {drawFlash} from "./browser/flash";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
 import { runChartBacktest } from "./browser/toolbar-backtest";
@@ -553,11 +555,37 @@ async function run() {
     indexScanner.dispose();
   });
   let plotting = false;
+  let flashLogged = false;
   async function handle(command: Command): Promise<Result> {
     if (command.type === "premiumDiagnostics")
       return { ok: true, diagnostics: await indexScanner.diagnostics(command.test) };
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "flashDraw": {
+        if(plotting)throw Error("Chart busy. Retry shortly.");
+        plotting=true;
+        try {
+          const display = await drawFlash(
+            capture, command.tab, command.clear, settings.trading.stop, command.layers, command.structure, command.clean,
+            command.focus,
+          );
+          const flashStatus = display?.status;
+          if (mode.flash && !flashLogged && !command.clear && flashStatus) {
+            console.info("[INDmoney]", flashStatus);
+            flashLogged = true;
+          }
+          return { ok: true, flashStatus, flashInsight: display?.insight };
+        } finally {
+          plotting = false;
+        }
+      }
+      case "indChart": {
+        if (plotting) throw Error("Chart busy. Retry shortly.");
+        plotting=true;
+        try {
+          return {ok:true,indChart:await loadIndChart(command,indexScanner,settings.trading.stop)};
+        } finally { plotting=false; }
+      }
       case "chartBacktest": {
         if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
         const option = command.mode === "option-premium" && !command.clear;
@@ -582,7 +610,7 @@ async function run() {
           }
         };
         try {
-          const chartBacktest = await runChartBacktest(effective, capture, entry => trace.push(entry));
+          const chartBacktest = await runChartBacktest(effective, capture, entry => trace.push(entry), indexScanner);
           if (option && chartBacktest) {
             chartBacktest.premium = await traceStep(entry => trace.push(entry), "premium-history",
               () => indexScanner.historicalPremiumBacktest(chartBacktest, effective.risk ?? settings.backtestRisk, command.layers),
@@ -609,7 +637,7 @@ async function run() {
         if (plotting) throw Error("Chart scan in progress.");
         plotting = true;
         try {
-          return { ok: true, chartHistory: await plotViewportHistory(command, capture) };
+          return { ok: true, chartHistory: await plotViewportHistory(command, capture, indexScanner) };
         } finally {
           plotting = false;
         }

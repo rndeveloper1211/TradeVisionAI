@@ -10,7 +10,7 @@ if (process.argv.includes("--angel-one")) {
   args.push("--angel-one");
   if (process.argv.includes("--verify-angel-one"))
     args.push("--verify-angel-one");
-}
+} else if (process.argv.includes("--ind-flash")) args.push("--ind-flash");
 const child = spawn(require("electron"), args, { env, stdio: "inherit" });
 child.on("error", (error) => {
   console.error(error.message);

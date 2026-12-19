@@ -527,6 +527,70 @@ textarea {
 .broker-row select {
   display: none;
 }
+.broker-row select[aria-label="Chart strategy source"],
+.flash-row select[aria-label="Open broker shortcut"],
+.broker-row select[aria-label="S/R checks by date"] {
+  display: inline-block;
+  flex: 0 0 auto;
+}
+.flash-row {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px 0;
+  overflow: visible;
+}
+.flash-row .broker-primary, .flash-row .broker-secondary {
+  display: none;
+}
+.flash-view {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--tv-border);
+  border-radius: 8px;
+  background: var(--tv-card);
+  margin-inline: 4px;
+}
+.flash-view button {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 9px;
+  border-radius: 6px;
+  color: var(--tv-muted);
+  cursor: pointer;
+}
+.flash-view button[aria-pressed="true"] {
+  background: var(--tv-primary);
+  color: var(--tv-background);
+}
+.flash-row .tv-btn.flash-layer[aria-pressed="true"] {
+  color: var(--tv-primary);
+  border-color: color-mix(in srgb,var(--tv-primary) 38%,var(--tv-border));
+  background: color-mix(in srgb,var(--tv-primary) 9%,var(--tv-surface));
+}
+.flash-readout {
+  display: flex;
+  align-items: center;
+  order: 5;
+  flex: 0 0 100%;
+  min-width: 0;
+  height: 24px;
+  border-top: 1px solid var(--tv-border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tv-text);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.flash-readout strong { color: var(--tv-primary); margin-right: 10px; }
+.flash-readout span + span {
+  border-left: 1px solid var(--tv-border);
+  margin-left: 10px;
+  padding-left: 10px;
+  line-height: 1.1;
+}
+.flash-readout .flash-target { color: var(--tv-primary); font-weight: 600; }
+.flash-readout .flash-entry { font-weight: 600; }
+.flash-readout .flash-stop { color: color-mix(in srgb, #e33e54 77%,var(--tv-text)); font-weight: 600; }
 .viewport {
   position: relative;
   min-height: 0;
