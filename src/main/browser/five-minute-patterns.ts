@@ -470,6 +470,8 @@ export type Mark = {
   points: { time: number; price: number }[];
   text: string;
   direction?: Direction;
+  color?: string;
+  hideText?: boolean;
 };
 
 export function compactFvg(
@@ -709,12 +711,26 @@ export async function syncLayer(
       resolution,
       m.shape,
       m.direction,
+      m.color,
+      m.hideText,
       m.points,
       m.shape === "path" || layer === "research" || layer === "structure"
         ? m.text
         : undefined,
     ]);
-  const wanted = new Set(marks.map(key));
+  const aligned = (id: string, mark: Mark) => {
+    const actual = chart.getShapeById(id).getPoints();
+    return (
+      actual.length === mark.points.length &&
+      mark.points.every(
+        (point, i) =>
+          point.time === actual[i]?.time &&
+          Number.isFinite(actual[i]?.price) &&
+          Math.abs(point.price - actual[i]!.price) <= 0.005,
+      )
+    );
+  };
+  const wanted = new Map(marks.map((mark) => [key(mark), mark]));
   const existing = new Set<string>();
   const shapes = chart.getAllShapes();
   const ids = new Set(shapes.map((s) => s.id));
@@ -724,7 +740,12 @@ export async function syncLayer(
       fvg.delete(id);
       continue;
     }
-    if (wanted.has(record.key)) {
+    const mark = wanted.get(record.key);
+    if (
+      mark &&
+      !existing.has(record.key) &&
+      ((layer !== "research" && layer !== "structure") || aligned(id, mark))
+    ) {
       record.current = true;
       existing.add(record.key);
       chart.getShapeById(id).setProperties?.({ visible: true });
@@ -764,11 +785,12 @@ export async function syncLayer(
             disableSave: true,
             overrides: {
               linecolor:
-                mark.text === "EMA 9" || mark.text === "Fast EMA"
+                mark.color ??
+                (mark.text === "EMA 9" || mark.text === "Fast EMA"
                   ? "#2563eb"
                   : shape === "trend_line"
                     ? "#9673cb"
-                    : "#f97316",
+                    : "#f97316"),
               linewidth: 2,
               showLabel: false,
             },
@@ -779,10 +801,16 @@ export async function syncLayer(
               text: "",
               disableSave: true,
               overrides: {
-                color: up ? "#169579" : "#d45c65",
-                backgroundColor: up
-                  ? "rgba(22,149,121,0.10)"
-                  : "rgba(212,92,101,0.10)",
+                color: mark.color ?? (up ? "#169579" : "#d45c65"),
+                backgroundColor: mark.color
+                  ? "rgba(" +
+                    [1, 3, 5]
+                      .map((i) => parseInt(mark.color!.slice(i, i + 2), 16))
+                      .join(",") +
+                    ",0.10)"
+                  : up
+                    ? "rgba(22,149,121,0.10)"
+                    : "rgba(212,92,101,0.10)",
                 fillBackground: true,
                 linewidth: 1,
                 showLabel: false,
@@ -795,13 +823,18 @@ export async function syncLayer(
                 shape,
                 text: mark.text,
                 disableSave: true,
-                overrides: { color: "#c47c12", fontsize: 10, bold: true },
+                overrides: {
+                  color: mark.color ?? "#c47c12",
+                  fontsize: 10,
+                  bold: true,
+                },
               })
             : shape === "arrow_up" || shape === "arrow_down"
               ? await chart.createShape(points[0]!, {
                   shape,
-                  text: layer === "fvg" ? "" : mark.text,
+                  text: layer === "fvg" || mark.hideText ? "" : mark.text,
                   disableSave: true,
+                  ...(mark.color ? { overrides: { color: mark.color } } : {}),
                 })
               : undefined;
     if (!id) throw Error("Cannot draw " + layer + " on this chart.");
@@ -809,20 +842,12 @@ export async function syncLayer(
     check();
     const actual = chart.getShapeById(id).getPoints();
     if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
-    if (
-      (layer === "research" || layer === "structure") &&
-      (actual.length !== points.length ||
-        points.some(
-          (point, i) =>
-            point.time !== actual[i]?.time ||
-            !Number.isFinite(actual[i]?.price) ||
-            Math.abs(point.price - actual[i]!.price) > 0.005,
-        ))
-    ) {
+    if ((layer === "research" || layer === "structure") && !aligned(id, mark)) {
       chart.getShapeById(id).setProperties?.({ visible: false });
       fvg.get(id)!.key = "misaligned";
       throw Error("Chart drawing coordinates do not match the reference.");
     }
+    existing.add(k);
   }
 }
 

@@ -122,7 +122,7 @@ export function chartSetups(run: Run, req: Request) {
   }
   if (enabled.includes("fvg")) {
     const { patterns } = analyzeFiveMinuteBars(bars, now, step);
-    for (const { gap, end, confirmation: b } of patterns) {
+    for (const { gap, end, retest, confirmation: b } of patterns) {
       const long = gap.direction === "bullish";
       run.zones.push({
         name: "FVG",
@@ -131,6 +131,8 @@ export function chartSetups(run: Run, req: Request) {
         high: gap.high,
         low: gap.low,
         side: long ? 1 : -1,
+        state:
+          end !== undefined ? "invalidated" : retest ? "mitigated" : "fresh",
       });
       if (b) {
         const stop = long ? gap.low : gap.high;
@@ -171,8 +173,29 @@ export function chartSetups(run: Run, req: Request) {
       );
       if (mode === "sweep") {
         const setup = bars.find((x) => x.time === b.time - 2 * step);
-        if (setup)
-          level("Liquidity sweep", long ? setup.low : setup.high, setup.time);
+        if (setup) {
+          const price = long ? setup.low : setup.high;
+          const outcome = bars.find(
+            (row) =>
+              row.time >= b.time &&
+              (long
+                ? row.low <= b.stop || row.high >= b.t2
+                : row.high >= b.stop || row.low <= b.t2),
+          );
+          run.zones.push({
+            name: "Liquidity sweep",
+            low: price,
+            high: price,
+            from: setup.time,
+            to: outcome?.time ?? last.time,
+            side: long ? 1 : -1,
+            state: outcome
+              ? (long ? outcome.low <= b.stop : outcome.high >= b.stop)
+                ? "invalidated"
+                : "expired"
+              : "fresh",
+          });
+        }
       }
     }
   }

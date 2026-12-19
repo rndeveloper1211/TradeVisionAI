@@ -16,6 +16,7 @@ export const researchRequest = z
     clear: z.boolean().optional(),
     paper: z.boolean().optional(),
     toolbar: z.literal(true).optional(),
+    showHistory: z.boolean().optional(),
     layers: z
       .array(
         z.enum([
