@@ -1,5 +1,6 @@
 import {
   marketRequest,
+  MarketConnectionError,
   locallyLimited,
   historyResponse,
   historyBars,
@@ -16,6 +17,15 @@ import { sessionDate, dateOpen } from "../src/shared/research/toolbar-backtest";
 import type { HistoricalContract } from "../src/shared/research/option-backtest";
 import type { Candle } from "../src/shared/chart-strategies";
 import { z } from "zod";
+
+// Preserve the signed bytes. Only undo paste formatting for a single compact JWT.
+export function pastedToken(value: string) {
+  const raw = value.trim();
+  const compact = raw.replace(/\s+/g, "");
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(compact))
+    return compact;
+  return raw;
+}
 
 function audit(label: string, endpoint: string, query: string) {
   return {
@@ -66,7 +76,7 @@ export class Broker {
     if (!this.token || this.halted) {
       row.reason =
         this.halted && this.token
-          ? "Stopped after authentication failure or throttling"
+          ? "Blocked by an earlier failed check or throttling"
           : "No authenticated input";
       return;
     }
@@ -105,10 +115,12 @@ export class Broker {
       }
       decode(raw, row);
       row.status = row.reason ? "FAIL" : "PASS";
-    } catch {
+    } catch (error) {
       row.reason = row.http
         ? "Invalid response or identity"
-        : "Timeout or network failure";
+        : error instanceof MarketConnectionError
+          ? error.message
+          : "Local request failed before HTTP response";
     } finally {
       row.ms = Math.round(performance.now() - start);
     }

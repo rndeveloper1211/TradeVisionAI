@@ -6,7 +6,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { Broker } from "./indmoney-api";
+import { Broker, pastedToken } from "./indmoney-api";
 import {
   checkFill,
   signals,
@@ -30,7 +30,11 @@ import {
   replayPremiumTrade,
   type HistoricalContract,
 } from "../src/shared/research/option-backtest";
-import { session } from "../src/main/browser/indstocks";
+import {
+  marketRequest,
+  MarketConnectionError,
+  session,
+} from "../src/main/browser/indstocks";
 import type { Candle } from "../src/shared/chart-strategies";
 
 const dir = join(
@@ -38,7 +42,7 @@ const dir = join(
   "TradeVisionAI-Reports",
   new Date().toISOString().replace(/[:.]/g, "-"),
 );
-mkdirSync(dir, { recursive: true });
+
 const file = (name: string) => join(dir, name);
 const headers = new Map<string, string[]>();
 function csv(name: string, row: Record<string, unknown>) {
@@ -295,9 +299,32 @@ async function run(
   return passed;
 }
 async function main() {
+  if (process.argv.includes("--network-check")) {
+    try {
+      const response = await marketRequest(
+        fetch,
+        new URL("https://api.indstocks.com/user/profile"),
+        "",
+      );
+      console.log(
+        "Network probe HTTP " + response.status + " (no credentials)",
+      );
+      await response.body?.cancel();
+    } catch (error) {
+      console.log(
+        "Network probe " +
+          (error instanceof MarketConnectionError
+            ? error.message
+            : "failed before HTTP response"),
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
+  mkdirSync(dir, { recursive: true });
   const buf = readFileSync(0);
-  const b = new Broker(buf.toString("utf8").trim());
   const offline = !buf.length;
+  const b = new Broker(offline ? "" : pastedToken(buf.toString("utf8")) || " ");
   buf.fill(0);
   let result = "NOT TESTED";
   try {
@@ -332,6 +359,16 @@ async function main() {
     notes.push("Run interrupted. Inspect the last completed check.");
   } finally {
     b.clear();
+    const firstFailure = b.rows.find((r) => r.status === "FAIL");
+    if (firstFailure)
+      notes.push(
+        [
+          "First failed check",
+          firstFailure.endpoint,
+          firstFailure.http ? "HTTP " + firstFailure.http : "No HTTP response",
+          firstFailure.reason,
+        ].join(" · "),
+      );
     for (const row of b.rows)
       csv("api-verification.csv", {
         ...row,

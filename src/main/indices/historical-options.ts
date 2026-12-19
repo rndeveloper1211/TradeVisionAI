@@ -21,6 +21,7 @@ import {
   session,
   historyResponse,
   marketRequest,
+  MarketConnectionError,
 } from "../browser/indstocks";
 
 const underlying: Record<Index, string> = {
@@ -456,9 +457,13 @@ export class HistoricalOptionService {
     let r: Response;
     try {
       r = await marketRequest(this.request, url, token);
-    } catch {
+    } catch (error) {
       throw new PremiumHistoryError(
-        url.pathname + " timed out or disconnected. No HTTP response.",
+        url.pathname +
+          " " +
+          (error instanceof MarketConnectionError
+            ? error.message
+            : "No HTTP response."),
       );
     }
     if (!valid())

@@ -5,7 +5,7 @@ import {
   risks,
   signals,
 } from "../scripts/indmoney-analysis";
-import { Broker } from "../scripts/indmoney-api";
+import { Broker, pastedToken } from "../scripts/indmoney-api";
 import {
   dateOpen,
   type BacktestTrade,
@@ -85,6 +85,41 @@ it("checks the first actual price crossing and one-lot INR independently", () =>
   expect(checkFill(trade, [bar])).toBe(true);
   expect(checkFill({ ...trade, netInr: 1500 }, [bar])).toBe(false);
   expect(checkFill(trade, [{ ...bar, low: 89 }])).toBe(false);
+});
+it("rejects embedded header breaks before sending and never reports their contents", async () => {
+  const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error());
+  try {
+    const broker = new Broker("fixture\nprivate");
+    await broker.authenticate();
+    expect(request).not.toHaveBeenCalled();
+    expect(broker.rows[0]?.reason).toContain("one line");
+    expect(JSON.stringify(broker.rows)).not.toContain("private");
+  } finally {
+    request.mockRestore();
+  }
+});
+it("retains only allowlisted transport failure codes", async () => {
+  const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(
+    new TypeError("private", {
+      cause: { code: "ENOTFOUND", message: "private" },
+    }),
+  );
+  try {
+    const broker = new Broker("fixture");
+    await broker.authenticate();
+    expect(broker.rows[0]?.reason).toContain("ENOTFOUND");
+    expect(broker.rows[0]?.http).toBe(0);
+    expect(JSON.stringify(broker.rows)).not.toContain("private");
+  } finally {
+    request.mockRestore();
+  }
+});
+it("undoes wrapped JWT paste formatting without merging arbitrary credentials", () => {
+  expect(pastedToken("  eyJabc.\r\n def.ghi  ")).toBe("eyJabc.def.ghi");
+  expect(pastedToken("  plain  ")).toBe("plain");
+  expect(pastedToken("Bearer eyJabc.def.ghi")).toContain(" ");
+  expect(pastedToken("eyJabc.def.ghi eyJabc.def.ghi")).toContain(" ");
+  expect(pastedToken("two values")).toContain(" ");
 });
 it("offline discovery cannot make a network call", async () => {
   const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error());
