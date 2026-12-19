@@ -1,6 +1,6 @@
 import { chainRequest, autoRequest, type ChainView, type Pair } from "../chain";
 import { premiumFeed, type PremiumBar } from "../premium";
-import { indexCommand, type Snapshot } from "../indices";
+import { indexCommand, indexInstrumentsRequest, type IndexMasterRow, type Snapshot } from "../indices";
 import {researchRequest,type Report} from "../research/request";
 import { z } from "zod";
 import type { CaptureStatus } from "../types/capture";
@@ -24,6 +24,7 @@ export type Rect = z.infer<typeof rectSchema>;
 const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
+  indexInstrumentsRequest,
   researchRequest,
   premiumFeed,
   chainRequest,
@@ -49,6 +50,7 @@ export const commandSchema = z.discriminatedUnion("type", [
         "scanScalp",
         "scanBigBar",
         "scanSweep",
+        "scanStructure",
         "chartWindow",
         "latestChart",
         "fullTab",
@@ -69,7 +71,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("toggleDrawings"),
-      group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep"]),
+      group: z.enum(["levels", "orb", "fvg", "scalp", "bigbar", "sweep", "structure"]),
       visible: z.boolean(),
     })
     .strict(),
@@ -214,6 +216,7 @@ export type Result =
       state?: State;
       indFeed?: CandleFeed;
       indices?: Snapshot;
+      indexInstruments?: IndexMasterRow[];
       premium?: PremiumBar[];
       chainView?: ChainView;
       autoPair?: Pair;
@@ -227,6 +230,7 @@ export type Result =
         levels: string;
         orb: string;
         fvg: string;
+        structure: string;
         scalp: string | null;
       };
       history?: HistoryItem[];

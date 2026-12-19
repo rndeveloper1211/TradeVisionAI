@@ -91,7 +91,8 @@ export type DrawingGroup =
   | "fvg"
   | "scalp"
   | "bigbar"
-  | "sweep";
+  | "sweep"
+  | "structure";
 
 // This function is serialized into the broker chart's isolated document.
 // Only drawings created by TradeVision AI, plus its previous-day labels, match.
@@ -160,9 +161,21 @@ type Feed = {
 // Both functions execute in the chart document. Only validated daily prices
 // cross the process boundary. The broker page receives no application bridge.
 export function chartAccess() {
+  const sensitive =
+    /(?:^|[\W_])(?:auth(?:entication)?|sign[\W_]*in|sign[\W_]*up|login|logout|register|account|profile|otp|totp|pin|password|passcode|verify|payment|checkout|funds|deposit|withdraw|kyc|onboard(?:ing)?)(?:$|[\W_])/i;
+  const path = decodeURIComponent(location.pathname);
   if (
     location.origin !== "https://www.angelone.in" ||
-    !/^\/trade\/tradeone\/chart\/?$/.test(location.pathname)
+    !/^\/trade\/tradeone\/chart(?:\/[\w.:%-]+)*\/?$/i.test(path) ||
+    sensitive.test(path) ||
+    sensitive.test(decodeURIComponent(location.hash ?? "")) ||
+    (location.search &&
+      [...new URLSearchParams(location.search)].some(
+        ([name, value]) =>
+          sensitive.test(name) ||
+          (/^(?:view|screen|page|action|step|mode)$/i.test(name) &&
+            sensitive.test(value)),
+      ))
   )
     throw Error("Open the Angel One TradeOne chart.");
   const frames = [

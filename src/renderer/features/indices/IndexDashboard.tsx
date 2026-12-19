@@ -17,6 +17,7 @@ import {
   type Signal,
 } from "../../../shared/indices";
 import type { Send } from "../../services/desktop";
+import { InstrumentPicker } from "./InstrumentPicker";
 import "./indices.css";
 
 const india = new Intl.DateTimeFormat("en-IN", {
@@ -118,12 +119,18 @@ function Flag({
 function Editor({
   c,
   update,
+  send,
+  connected,
 }: {
   c: Config;
   update: (patch: Partial<Config>) => void;
+  send: Send;
+  connected: boolean;
 }) {
   const [id, choose] = useState(c.chart);
   const [o, edit] = useState(c.byIndex[id]);
+  const [open, setOpen] = useState(false);
+  const dirty = JSON.stringify(o) !== JSON.stringify(c.byIndex[id]);
   const set = (values: Partial<Options>) => edit({ ...o, ...values });
   const save = (all: boolean) => {
     const byIndex = { ...c.byIndex };
@@ -140,7 +147,10 @@ function Editor({
     byIndex: { ...c.byIndex, [id]: o },
   }).success;
   return (
-    <details className="ix-panel">
+    <details
+      className="ix-panel"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>
         Index settings · Instrument IDs, timeframes, rules & alerts
       </summary>
@@ -173,11 +183,24 @@ function Editor({
           </label>
         ))}
       </div>
+      {open && (
+        <InstrumentPicker
+          config={c}
+          current={id}
+          dirty={dirty}
+          open={open}
+          connected={connected}
+          send={send}
+          select={(index, patch) => {
+            if (index !== id && dirty) return;
+            choose(index);
+            edit({ ...(index === id ? o : c.byIndex[index]), ...patch });
+          }}
+        />
+      )}
       <p>
-        History IDs are checked against the INDstocks index master. It does not
-        list separate WebSocket IDs. Enter a broker-confirmed stream ID for live
-        quotes. With no stream ID, REST candles still work. Apply to all
-        preserves each instrument’s IDs.
+        With no stream ID, REST candles still work. Apply to all preserves each
+        instrument’s IDs.
       </p>
       <div className="ix-line">
         <Choice
@@ -637,6 +660,8 @@ export function IndexDashboard({
         key={indices.map((i) => c.byIndex[i].rest).join("/")}
         c={c}
         update={update}
+        send={send}
+        connected={data.connected}
       />
       <details className="ix-panel">
         <summary>Watchlist, alerts & automation</summary>

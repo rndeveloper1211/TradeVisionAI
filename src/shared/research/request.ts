@@ -15,15 +15,27 @@ export const researchRequest = z
     tab: z.string().uuid().optional(),
     clear: z.boolean().optional(),
     paper: z.boolean().optional(),
+    toolbar: z.literal(true).optional(),
     layers: z
-      .array(z.enum(["levels", "orb", "bigbar", "sweep", "fvg", "scalp"]))
-      .max(6)
+      .array(
+        z.enum([
+          "levels",
+          "orb",
+          "bigbar",
+          "sweep",
+          "fvg",
+          "scalp",
+          "structure",
+        ]),
+      )
+      .max(7)
       .optional(),
     stopPoints: z.number().positive().max(100000).optional(),
   })
   .strict();
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
+  historical?: boolean;
   socket?: string;
   liveBar?: Candle;
   source?: Request["mode"];

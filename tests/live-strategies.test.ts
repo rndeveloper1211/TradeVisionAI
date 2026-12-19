@@ -16,7 +16,7 @@ const view = {
   prices: [100],
 };
 const keys = liveKeys(view, start + 750);
-it("runs six tools in sequence and refreshes only due layers", async () => {
+it("runs all seven tools in sequence and refreshes only due layers", async () => {
   const calls: string[] = [];
   const previous = {};
   let pending = false;
@@ -39,12 +39,19 @@ it("runs six tools in sequence and refreshes only due layers", async () => {
     "scanBigBar",
     "scanSweep",
     "scanScalp",
+    "scanStructure",
   ]);
   calls.length = 0;
   await run(
     liveKeys({ ...view, last: start + 720, to: start + 810 }, start + 810),
   );
-  expect(calls).toEqual(["scanFvg", "scanBigBar", "scanSweep", "scanScalp"]);
+  expect(calls).toEqual([
+    "scanFvg",
+    "scanBigBar",
+    "scanSweep",
+    "scanScalp",
+    "scanStructure",
+  ]);
 });
 it("retries only failed layers, skips incompatible scalp and stops queued work", async () => {
   const calls: string[] = [];
@@ -59,11 +66,11 @@ it("retries only failed layers, skips incompatible scalp and stops queued work",
   expect(
     await scanEnabled(allLayers, current, previous, send, () => false),
   ).toEqual(["levels"]);
-  expect(calls).toHaveLength(5);
+  expect(calls).toHaveLength(6);
   await scanEnabled(allLayers, current, previous, send, () => false);
-  expect(calls.slice(5)).toEqual(["plotDailyLevels"]);
+  expect(calls.slice(6)).toEqual(["plotDailyLevels"]);
   await scanEnabled(allLayers, keys, previous, send, () => false);
-  expect(calls.slice(6)).toEqual(["scanScalp"]);
-  await scanEnabled(allLayers, keys, {}, send, () => calls.length >= 8);
-  expect(calls.slice(7)).toEqual(["plotDailyLevels"]);
+  expect(calls.slice(7)).toEqual(["scanScalp"]);
+  await scanEnabled(allLayers, keys, {}, send, () => calls.length >= 9);
+  expect(calls.slice(8)).toEqual(["plotDailyLevels"]);
 });

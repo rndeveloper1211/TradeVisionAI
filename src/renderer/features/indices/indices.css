@@ -66,6 +66,18 @@
 .ix input[type="checkbox"] {
   accent-color: var(--tv-primary);
 }
+.ix-instrument-picker {
+  margin-top: 12px;
+  border: 1px solid var(--tv-border);
+  border-radius: 5px;
+  padding: 10px;
+}
+.ix-instrument-picker tbody tr {
+  cursor: default;
+}
+.ix-instrument-picker input[type="search"] {
+  width: 210px;
+}
 .ix .ix-empty {
   padding: 28px 10px;
   text-align: center;

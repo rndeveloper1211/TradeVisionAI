@@ -9,6 +9,8 @@ import type { Request } from "../../shared/research/request";
 import type { Run, Signal } from "../../shared/research/engine";
 import type { Index } from "../../shared/indices";
 import { evidence, type Candidate } from "../../shared/daily-trade";
+import { dayOpen } from "../../shared/chart-strategies";
+import { marketStructure } from "../../shared/research/chart-structure";
 
 // Use the same closed series for the chart layers, reference levels and scoring.
 export function chartSetups(run: Run, req: Request) {
@@ -20,9 +22,10 @@ export function chartSetups(run: Run, req: Request) {
     now = last.time + step,
     stopPoints = req.stopPoints ?? 8;
   const enabled = req.layers;
-  if (enabled.length === 1 && enabled[0] === "scalp") {
+  if (req.toolbar || (enabled.length === 1 && enabled[0] === "scalp")) {
     run.signals = [];
     run.zones = [];
+    if (req.toolbar) run.status = [];
   }
   function signal(
     strategy: string,
@@ -64,7 +67,13 @@ export function chartSetups(run: Run, req: Request) {
         const prior = run.bars.filter(
           (b) => b.time <= priorEnd.time && b.time > priorEnd.time - 22500,
         );
-        if (prior.length * step === 22500) {
+        let previousOpen = dayOpen(first.time) - 86400;
+        while ([0, 6].includes(new Date(previousOpen * 1000).getUTCDay()))
+          previousOpen -= 86400;
+        if (
+          prior.length * step === 22500 &&
+          prior.every((b, j) => b.time === previousOpen + j * step)
+        ) {
           run.zones.push({
             name: "PDH / PDL",
             high: high(prior),
@@ -76,10 +85,13 @@ export function chartSetups(run: Run, req: Request) {
         }
       }
     }
-    const prior = bars.slice(-21, -1);
-    level("Resistance", high(prior), prior[0]!.time);
-    level("Support", low(prior), prior[0]!.time);
   }
+  if (enabled.includes("structure"))
+    run.zones.push(...marketStructure(bars, now, step));
+  else if (!req.toolbar && enabled.includes("levels"))
+    run.zones.push(
+      ...marketStructure(bars, now, step).filter((z) => z.high === z.low),
+    );
   if (enabled.includes("orb") && 300 % step === 0) {
     const range = analyzeOpeningRange(
       aggregate(bars, 5, req.settings.primary),
@@ -163,6 +175,18 @@ export function chartSetups(run: Run, req: Request) {
           level("Liquidity sweep", long ? setup.low : setup.high, setup.time);
       }
     }
+  }
+  // Multiple overlapping FVGs can confirm on one candle. A strategy gets
+  // one direction per close; conflicting directions are not actionable.
+  if (req.toolbar) {
+    const groups = new Map<string, Signal[]>();
+    for (const s of run.signals) {
+      const k = `${s.strategy}/${s.confirmed}`;
+      groups.set(k, [...(groups.get(k) ?? []), s]);
+    }
+    run.signals = [...groups.values()].flatMap((group) =>
+      group.every((s) => s.side === group[0]!.side) ? [group[0]!] : [],
+    );
   }
   run.signals.sort((a, b) => a.confirmed - b.confirmed);
 }

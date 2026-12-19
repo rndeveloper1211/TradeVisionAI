@@ -1,5 +1,11 @@
 ﻿import { z } from "zod";
-import { prefix, type Index, type Bar } from "../../shared/indices";
+import {
+  indices,
+  prefix,
+  type Index,
+  type Bar,
+  type IndexMasterRow,
+} from "../../shared/indices";
 import { dateIST } from "../../shared/premium";
 import {
   pickStrike,
@@ -63,7 +69,7 @@ const legSchema = z.object({
   security_id: z
     .union([z.string(), z.number().int().positive()])
     .transform(String)
-    .pipe(z.string().regex(/^\d{1,12}$/)),
+    .pipe(z.string().regex(/^[1-9]\d{0,11}$/)),
   trading_symbol: z.string().min(1).max(150),
   last_price: amount,
   oi: amount,
@@ -149,11 +155,18 @@ function cached<T>(
   const found = map.get(key);
   if (found && found.until > now) return found.task;
   for (const [id, item] of map) if (item.until <= now) map.delete(id);
-  const task = load().catch((error) => {
-    if (map.get(key)?.task === task) map.delete(key);
-    throw error;
-  });
-  map.set(key, { until: now + ttl, task });
+  const task = load()
+    .then((value) => {
+      const entry = map.get(key);
+      if (entry?.task === task) entry.until = now + ttl;
+      return value;
+    })
+    .catch((error) => {
+      if (map.get(key)?.task === task) map.delete(key);
+      throw error;
+    });
+  // Share a pending request even if a slow provider exceeds the cache TTL.
+  map.set(key, { until: Infinity, task });
   return task;
 }
 // Each instance belongs to exactly one authenticated scanner session.
@@ -181,11 +194,32 @@ export class OptionService {
       );
     return r;
   }
-  async indexHistoryId(token: string, index: Index, now: number) {
-    const csv = await cached(this.master, dateIST(now), now, 3600, async () =>
-      (await this.get(token, "instruments", { source: "index" })).text(),
+  private indexMaster(token: string, now: number) {
+    return cached(this.master, dateIST(now), now, 3600, async () =>
+      (await this.get(token, "instruments", { source: "index" }))
+        .text()
+        .catch(() => {
+          throw Error("Invalid INDstocks instrument master.");
+        }),
     );
-    return underlying(csv, index);
+  }
+  async indexHistoryId(token: string, index: Index, now: number) {
+    return underlying(await this.indexMaster(token, now), index);
+  }
+  async indexHistoryIds(token: string, now: number): Promise<IndexMasterRow[]> {
+    const csv = await this.indexMaster(token, now);
+    return indices.flatMap((index) => {
+      try {
+        return [{ index, rest: underlying(csv, index) }];
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith("No unique INDstocks index")
+        )
+          return [];
+        throw error;
+      }
+    });
   }
   async chain(
     token: string,
@@ -205,7 +239,9 @@ export class OptionService {
           underlying: symbols[index],
           segment: "DERIVATIVE",
         });
-        const parsed = expiryShape.safeParse(await r.json());
+        const parsed = expiryShape.safeParse(
+          await r.json().catch(() => undefined),
+        );
         if (!parsed.success) throw Error("Expiry list unavailable.");
         return [...new Set(parsed.data.data.filter((v) => v >= today))].sort();
       },
@@ -222,7 +258,13 @@ export class OptionService {
         expiry,
         strike_count: "50",
       });
-      return parseChain(await r.json(), index, expiry, expiries, now);
+      return parseChain(
+        await r.json().catch(() => undefined),
+        index,
+        expiry,
+        expiries,
+        now,
+      );
     });
   }
   async view(

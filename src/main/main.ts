@@ -1,7 +1,8 @@
 import { IndexScanner } from "./indices/scanner";
+import { isAngelChart, launchMode, startPage, watchRunner } from "./launch";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
-import { research } from "./browser/research";
+import { research, plotStructure } from "./browser/research";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
 import { indCandles } from "./browser/indstocks";
 import {
@@ -75,11 +76,19 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-const testProfile =
-  !app.isPackaged && process.argv.includes("--tradevision-desktop-test")
-    ? process.env.TV_DESKTOP_TEST_PROFILE
-    : undefined;
-if (testProfile) app.setPath("userData", resolve(testProfile));
+const mode = launchMode(
+  app.isPackaged,
+  process.argv,
+  process.env,
+  process.ppid,
+  app.getPath("userData"),
+);
+const testProfile = mode.profile;
+if (testProfile) {
+  app.setPath("userData", testProfile);
+  watchRunner(process.ppid, () => app.exit(0));
+}
+let requestAngel: (() => void) | undefined;
 const renderer = "tradevision-app://desktop/index.html";
 const selector = "tradevision-app://desktop/selection.html";
 const rendererRoot = resolve(__dirname, "../../dist");
@@ -164,8 +173,7 @@ async function run() {
     },
     area,
   );
-  const fixtureBrokerSession =
-    !!testProfile && process.env.TV_DESKTOP_BROKER_FIXTURES === "1";
+  const fixtureBrokerSession = mode.fixtures;
   const win = new BrowserWindow({
     ...initial,
     minWidth: Math.min(windowMinimum.width, area.width),
@@ -191,6 +199,8 @@ async function run() {
       : "persist:tradevision-browser",
   );
   if (fixtureBrokerSession) {
+    win.on("page-title-updated", (event) => event.preventDefault());
+    win.setTitle("TradeVision AI · OFFLINE TEST · Synthetic Broker");
     const origins = new Set(
       brokerAdapters.flatMap((adapter) =>
         adapter.routes.map((route) => route.origin),
@@ -573,6 +583,8 @@ async function run() {
       case "indexAction":
       case "indexImport":
         return { ok: true, indices: await indexScanner.command(command) };
+      case "indexInstruments":
+        return { ok: true, indexInstruments: await indexScanner.instrumentList() };
       case "indCandles":
         return { ok: true, indFeed: await indCandles(command) };
       case "latestChart": {
@@ -592,6 +604,16 @@ async function run() {
           `(${liveWindow.toString()})(${chartAccess.toString()},${chartWindow.toString()})`,
         );
         return ok({ liveKeys: liveKeys(view, Math.floor(Date.now() / 1000)) });
+      }
+      case "scanStructure": {
+        if (plotting) throw Error("A chart drawing operation is already running.");
+        plotting = true;
+        try {
+          await plotStructure(capture, browser.tabs.active ?? undefined);
+          return ok();
+        } finally {
+          plotting = false;
+        }
       }
       case "scanOrb":
       case "scanBigBar":
@@ -1042,18 +1064,36 @@ async function run() {
     win.show();
   });
   await win.loadURL(renderer);
-  const openAngel = !testProfile && process.argv.includes("--angel-one");
-  browser.open(
-    openAngel ? brokers["Angel One"] : settings.browser.home || undefined,
-    settings.browser.zoom,
-  );
+  const pageURL = startPage(mode, settings.browser.home);
+  const openAngel = !testProfile && pageURL === brokers["Angel One"];
+  browser.open(pageURL, settings.browser.zoom);
+  if (!testProfile)
+    requestAngel = () => {
+      try {
+        const existing = [...browser.tabs.items.values()].find(
+          ({ tab, adapter }) =>
+            !adapter.fixture &&
+            isAngelChart(
+              tab.loading || tab.error
+                ? tab.url
+                : adapter.view.webContents.getURL() || tab.url,
+            ),
+        );
+        if (existing) {
+          browser.switch(existing.tab.id);
+          if (existing.tab.error) browser.load(brokers["Angel One"]);
+        } else browser.open(brokers["Angel One"], settings.browser.zoom);
+      } catch (e) {
+        report(e);
+      }
+    };
   if (openAngel) {
     const page = browser.current?.adapter.view.webContents;
     page?.on("did-finish-load", () => {
       const url = new URL(page.getURL());
       if (url.hostname === "www.angelone.in")
         console.info(
-          url.pathname === "/trade/tradeone/chart"
+          isAngelChart(url.href)
             ? "TradeOne chart page loaded"
             : "Angel One page loaded",
         );
@@ -1067,7 +1107,11 @@ async function run() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    if (!testProfile && argv.includes("--angel-one")) {
+      if (requestAngel) requestAngel();
+      else mode.angel = true;
+    }
     const win = BrowserWindow.getAllWindows()[0];
     if (win) {
       if (win.isMinimized()) win.restore();

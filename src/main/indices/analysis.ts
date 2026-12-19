@@ -1,40 +1,11 @@
-import { session } from "../browser/indstocks";
+import { closedBars, session } from "../browser/indstocks";
 import { direction } from "../browser/price-action";
 import type { Bar, Index, Options, Signal } from "../../shared/indices";
 
 export function clean(bars: Bar[], now: number) {
-  const byTime = new Map<number, Bar>();
-  const conflicts = new Set<number>();
-  for (const b of bars) {
-    const { time, open, high, low, close } = b;
-    const s = session(time);
-    if (
-      !Number.isSafeInteger(time) ||
-      time % 60 ||
-      time < s.open ||
-      time >= s.end ||
-      time + 60 > now ||
-      ![open, high, low, close].every((v) => Number.isFinite(v) && v > 0) ||
-      high < Math.max(open, close) ||
-      low > Math.min(open, close)
-    )
-      continue;
-    const old = byTime.get(time);
-    if (
-      old &&
-      (old.open !== open ||
-        old.high !== high ||
-        old.low !== low ||
-        old.close !== close ||
-        old.volume !== b.volume)
-    )
-      conflicts.add(time);
-    byTime.set(time, b);
-  }
-  return [...byTime.values()]
-    .filter((b) => !conflicts.has(b.time))
-    .sort((a, b) => a.time - b.time);
+  return closedBars(bars, now);
 }
+
 export function parseHistory(csv: string, now: number) {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
   if (
@@ -74,6 +45,7 @@ export function aggregate(bars: Bar[], minutes: number) {
     const last = bars[i + count - 1];
     if (!last || last.time !== b.time + (count - 1) * 60) continue;
     const group = bars.slice(i, i + count);
+    if (!group.every((v, j) => v.time === b.time + j * 60)) continue;
     result.push({
       ...(group.every((v) => v.volume !== undefined)
         ? { volume: group.reduce((n, v) => n + v.volume!, 0) }

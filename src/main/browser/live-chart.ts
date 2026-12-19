@@ -52,6 +52,7 @@ export async function liveWindow(
   const now = Math.floor(Date.now() / 1000);
   let last = 0;
   let prices: number[] = [];
+  let ohlcVerified: boolean | undefined;
   if (chart.exportData && v.to >= now - step * 2) {
     try {
       const { schema, data } = await chart.exportData({
@@ -68,6 +69,7 @@ export async function liveWindow(
             f.sourceType === "series" && f.plotTitle?.toLowerCase() === name,
         ),
       );
+      ohlcVerified = !named.includes(-1) && time >= 0;
       const indices = !named.includes(-1)
         ? named
         : schema
@@ -76,7 +78,7 @@ export async function liveWindow(
             .slice(0, 4);
       for (const row of data) {
         const t = row[time]!;
-        if (t > last && t + step <= now) {
+        if (t > last && t + step <= now - 2) {
           last = t;
           prices = indices.map((i) => row[i]!);
         }
@@ -87,7 +89,12 @@ export async function liveWindow(
   }
   if (chart.symbol() !== v.symbol || chart.resolution?.() !== v.resolution)
     throw Error("Chart changed during live check.");
-  return { ...v, last, prices };
+  return {
+    ...v,
+    last,
+    prices,
+    ...(ohlcVerified === undefined ? {} : { ohlcVerified }),
+  };
 }
 
 export function liveKeys(
@@ -121,10 +128,12 @@ export function liveKeys(
   const closeKey = JSON.stringify([...viewport, tick(step), last, ...prices]);
   const [o, h, l, c] = prices;
   const candle =
+    view.ohlcVerified !== false &&
     last >= open &&
-    last + step <= now &&
+    last + step <= now - 2 &&
     last + step <= open + 22500 &&
     prices.length === 4 &&
+    prices.every((price) => price > 0) &&
     h! >= Math.max(o!, c!) &&
     l! <= Math.min(o!, c!)
       ? { time: last + step, open: o!, high: h!, low: l!, close: c! }
@@ -138,7 +147,10 @@ export function liveKeys(
         ? "History"
         : weekend || now < open || now >= open + 22500
           ? "Closed"
-          : last >= open && last + step <= now && now - last - step < step
+          : view.ohlcVerified !== false &&
+              last >= open &&
+              last + step <= now - 2 &&
+              now - last - step < step
             ? "LIVE"
             : "Waiting",
     bigbar: closeKey,
@@ -153,6 +165,7 @@ export function liveKeys(
       ...(step === 300 ? [last, ...prices] : []),
     ]),
     fvg: closeKey,
+    structure: closeKey,
     scalp: step === 60 || step === 300 ? closeKey : null,
   };
 }

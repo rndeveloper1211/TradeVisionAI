@@ -123,6 +123,44 @@ export function instruments(c: Config, running: boolean) {
 export function prefix(i: Index) {
   return i === "SENSEX" || i === "BANKEX" ? "BIDX" : "NIDX";
 }
+export type IndexMasterRow = { index: Index; rest: string };
+export const indexInstrumentsRequest = z
+  .object({ type: z.literal("indexInstruments") })
+  .strict();
+
+// The index master verifies REST IDs only. Stream IDs come exclusively from
+// the existing user-configured mappings, never from REST or documentation examples.
+export function findIndexInstruments(
+  config: Config,
+  master: readonly IndexMasterRow[],
+  query: string,
+) {
+  const normalize = (value: string) => value.toUpperCase().replace(/\s+/g, "");
+  const search = normalize(query);
+  return indices
+    .map((index) => {
+      const rest = master.find((row) => row.index === index)?.rest;
+      const saved = config.byIndex[index].stream;
+      const stream =
+        /^[1-9]\d{0,11}$/.test(saved) &&
+        !indices.some(
+          (other) =>
+            other !== index &&
+            prefix(other) === prefix(index) &&
+            config.byIndex[other].stream === saved,
+        )
+          ? saved
+          : undefined;
+      return { index, rest, stream };
+    })
+    .filter(({ index, rest, stream }) =>
+      [
+        index,
+        `${prefix(index)}_${rest ?? ""}`,
+        `${prefix(index)}:${stream ?? ""}`,
+      ].some((value) => normalize(value).includes(search)),
+    );
+}
 export const indexCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("indexSettings"), config: configSchema }),
   z.object({
