@@ -258,7 +258,7 @@ export async function verifyAngel(
     const report = plan.report;
     const setups = report.stats.reduce((n, s) => n + s.setups, 0);
     if (
-      report.stats.length !== tradeStrategies.length ||
+      tradeStrategies.some(([, name]) => !report.stats.some((s) => s.strategy === name)) ||
       setups !== report.trades.length ||
       report.stats.some((s) => s.active || s.unavailable)
     ) {

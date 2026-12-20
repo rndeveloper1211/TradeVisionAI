@@ -202,6 +202,9 @@ export async function saveBacktestRun(
           .filter(([key]) => request.layers.includes(key))
           .map(([, name]) => name)
           .join(", "),
+      ...(request.confirmOrb && request.layers.includes("orb")
+        ? ["ORB Confirm on · 5m retest or momentum within 3 candles · separate reversal and reclaim signals"]
+        : []),
       "Plot outcomes requested: " +
         (!option && request.draw ? "Yes" : "No — report only"),
       ...(option
@@ -285,13 +288,13 @@ export async function saveBacktestRun(
         ? [
             "",
             "BIG BAR TREND CHECKS (IST) · averages at setup close",
-            "Price breakouts with a follow-through close. Rejected rows do not enter the trade totals.",
-            "Setup start\tConfirmation close\tSide\tRange / median\tBody %\tClose\tSMA 9\tEMA 9\tEMA 15\tTrend check",
+            "Only confirmed setups enter trade totals. Expired setups passed at the setup close but failed on the next candle.",
+            "Candle start\tSetup close\tConfirmation close\tSide\tPrior trend\tRange / median\tBody %\tClose\tSMA 9\tEMA 9\tEMA 15\tStatus\tReason",
             ...report.bigBarChecks.map((b) =>
-              [tradeTime(b.setup), tradeTime(b.confirmed), b.side === 1 ? "Long" : "Short",
+              [tradeTime(b.setup), tradeTime(b.setupClose), tradeTime(b.confirmed), b.side === 1 ? "Long" : "Short", b.priorTrend,
                 b.rangeMultiple.toFixed(2), b.bodyPercent.toFixed(2), b.close.toFixed(2),
                 b.sma9.toFixed(2), b.ema9.toFixed(2), b.ema15?.toFixed(2) ?? "Warming up",
-                b.reason ?? "Passed"].join("\t"),
+                b.status, b.reason ?? ""].join("\t"),
             ),
           ]
         : []),

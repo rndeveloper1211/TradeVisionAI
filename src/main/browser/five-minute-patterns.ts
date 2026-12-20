@@ -7,6 +7,7 @@ import {
 import type { Capture } from "../capture/capture";
 import { chartAccess } from "./daily-levels";
 import type { ToolbarLayer } from "../../shared/research/request";
+import { orbConfirmations, orbReversals, type OrbCheck, type OrbReversal } from "./orb-reversals";
 
 export type Bar = {
   time: number;
@@ -25,6 +26,7 @@ type Gap = {
 };
 type Pattern = { end?: number; gap: Gap; retest?: Bar; confirmation?: Bar };
 export type OpeningRange = {
+  reversals?: OrbReversal[];
   high: number;
   low: number;
   from: number;
@@ -99,7 +101,7 @@ function clean(input: readonly Bar[], now: number, interval: number) {
 
   return ordered.filter((bar) => !conflicting.has(bar.time));
 }
-export function analyzeOpeningRanges(bars: readonly Bar[], now: number) {
+export function analyzeOpeningRanges(bars: readonly Bar[], now: number, checks?: OrbCheck[]) {
   const sessions = new Map<number, Bar[]>();
   for (const bar of clean(bars, now, interval)) {
     const from = openingRangeStart(bar.time);
@@ -134,12 +136,16 @@ export function analyzeOpeningRanges(bars: readonly Bar[], now: number) {
       };
       break;
     }
+    const attempts = checks ? orbConfirmations(range, group) : undefined;
+    if (attempts) checks?.push(...attempts);
+    const reversals = orbReversals(range, group, attempts);
+    if (reversals.length) range.reversals = reversals;
     ranges.push(range);
   }
   return ranges;
 }
-export function analyzeOpeningRange(bars: readonly Bar[], now: number) {
-  return analyzeOpeningRanges(bars, now).at(-1);
+export function analyzeOpeningRange(bars: readonly Bar[], now: number, checks?: OrbCheck[]) {
+  return analyzeOpeningRanges(bars, now, checks).at(-1);
 }
 
 export function analyzeFiveMinuteBars(
@@ -474,6 +480,8 @@ export type Mark = {
   color?: string;
   hideText?: boolean;
   fontSize?: number;
+  dashed?: boolean;
+  extendRight?: boolean;
   group?: ToolbarLayer;
 };
 
@@ -755,6 +763,8 @@ export async function syncLayer(
       m.color,
       m.hideText,
       m.fontSize,
+      m.dashed,
+      m.extendRight,
       m.group,
       m.points,
       m.shape === "path" || verifyGeometry ? m.text : undefined,
@@ -832,6 +842,8 @@ export async function syncLayer(
                     ? "#9673cb"
                     : "#f97316"),
               linewidth: flash ? 1 : 2,
+              linestyle: mark.dashed ? 2 : 0,
+              extendRight: Boolean(mark.extendRight),
               showLabel: false,
             },
           })
@@ -1151,6 +1163,18 @@ export async function scanFiveMinute(
       line(time, breakout.target10, "Target 10");
       line(time, breakout.target15, "Target 15");
     }
+    for (const r of range.reversals ?? []) {
+      const label = r.side === 1 ? "Support long" : "Resistance short";
+      const text = label + " · " + r.pattern + " · Entry " + r.entry.toFixed(2) +
+        " · SL " + r.stop.toFixed(2) + " · Target " + r.target.toFixed(2);
+      marks.push({
+        shape: r.side === 1 ? "arrow_up" : "arrow_down",
+        points: [{ time: snap(r.time), price: r.entry }],
+        text: "TV AI ORB " + text,
+      });
+      const close = new Date((r.time + 300 + 19800) * 1000).toISOString();
+      events.push(close.slice(0, 16) + " IST · ORB reversal · " + text);
+    }
     line(from, high, "High");
     line(from, low, "Low");
   }
@@ -1233,6 +1257,7 @@ export async function scanFiveMinute(
       }
     }
   const count = openingRanges.filter((r) => r.breakout).length;
+  const reversals = openingRanges.reduce((n, r) => n + (r.reversals?.length ?? 0), 0);
   const detail =
     symbol +
     " · " +
@@ -1241,7 +1266,7 @@ export async function scanFiveMinute(
       : mode === "scalp"
         ? scalpDetail
         : mode === "orb"
-          ? `15m ORB · ${openingRanges.length} sessions · ${count} entries${missing ? " · " + missing + " missing opening data" : ""}`
+          ? `15m ORB · ${openingRanges.length} sessions · ${count + reversals} entries · ${reversals} reversals${missing ? " · " + missing + " missing opening data" : ""}`
           : `${resolution}m FVG · ${marks.filter((m) => m.shape === "rectangle").length} shown · ${events.length} detected`) +
     (plotError ? " · drawing incomplete: " + plotError : "");
   return {

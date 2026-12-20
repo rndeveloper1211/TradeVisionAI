@@ -4,7 +4,7 @@ import {
   morningScalps,
 } from "./five-minute-patterns";
 import { priceSignals } from "./price-action";
-import type { BigBarCheck } from "../../shared/research/toolbar-backtest";
+import { orbReversal, type BigBarCheck } from "../../shared/research/toolbar-backtest";
 import { aggregate, high, low } from "../../shared/research/indicators";
 import type { Request } from "../../shared/research/request";
 import { evaluate, type Run, type Signal } from "../../shared/research/engine";
@@ -14,9 +14,10 @@ import type { Index } from "../../shared/indices";
 import { evidence, type Candidate } from "../../shared/daily-trade";
 import { dayOpen } from "../../shared/chart-strategies";
 import { marketStructure } from "../../shared/research/chart-structure";
+import type { OrbCheck } from "./orb-reversals";
 
 // Use the same closed series for the chart layers, reference levels and scoring.
-export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
+export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[], orbChecks?: OrbCheck[]) {
   const bars = run.today,
     last = bars.at(-1),
     first = bars[0];
@@ -37,6 +38,7 @@ export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
     entry: number,
     stop: number,
     target: number,
+    note?: string,
   ) {
     const side = long ? 1 : -1;
     if (
@@ -58,6 +60,7 @@ export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
       confirmed: time,
       detected: time,
       version: "chart-1.0",
+      ...(note ? { note } : {}),
     });
   }
   function level(name: string, price: number, from: number) {
@@ -96,9 +99,11 @@ export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
       ...marketStructure(bars, now, step).filter((z) => z.high === z.low),
     );
   if (enabled.includes("orb") && 300 % step === 0) {
+    const attempts: OrbCheck[] | undefined = req.confirmOrb ? [] : undefined;
     const range = analyzeOpeningRange(
       aggregate(bars, 5, req.settings.primary),
       now,
+      attempts,
     );
     if (range) {
       if (!run.zones.some((z) => z.name === "ORB"))
@@ -110,7 +115,22 @@ export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
           low: range.low,
         });
       const b = range.breakout;
-      if (b) {
+      if (attempts) {
+        orbChecks?.push(...attempts);
+        for (const confirmed of attempts) {
+          if (!confirmed.trade) continue;
+          const { entry, stop, target } = confirmed.trade;
+          signal(
+            "15m ORB",
+            confirmed.to + 300,
+            confirmed.side === 1,
+            entry,
+            stop,
+            target,
+            confirmed.trade.pattern,
+          );
+        }
+      } else if (b) {
         const long = b.direction === "bullish";
         signal(
           "15m ORB",
@@ -119,6 +139,17 @@ export function chartSetups(run: Run, req: Request, checks?: BigBarCheck[]) {
           b.entry,
           long ? range.low : range.high,
           b.target15,
+        );
+      }
+      for (const r of range.reversals ?? []) {
+        signal(
+          orbReversal,
+          r.time + 300,
+          r.side === 1,
+          r.entry,
+          r.stop,
+          r.target,
+          r.pattern,
         );
       }
     }

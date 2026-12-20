@@ -22,6 +22,7 @@ import { identifyIndex, readVerifiedChart } from "./angel-series";
 import type { IndexScanner } from "../indices/scanner";
 import type { Zone } from "../../shared/research/model";
 import { chartSetups } from "./strategy-adapter";
+import type { OrbCheck } from "./orb-reversals";
 import { drawings, overlay } from "./research";
 import { compactMarks, zoneColor } from "./chart-presentation";
 import type { Mark } from "./five-minute-patterns";
@@ -92,6 +93,7 @@ export function toolbarRun(
   req: Request,
   symbol: string,
   checks?: BigBarCheck[],
+  orbChecks?: OrbCheck[],
 ) {
   const resolution = req.settings.primary;
   const run = evaluate(
@@ -103,7 +105,7 @@ export function toolbarRun(
     undefined,
     { instrumentId: symbol },
   );
-  chartSetups(run, req, checks);
+  chartSetups(run, req, checks, orbChecks);
   return run;
 }
 

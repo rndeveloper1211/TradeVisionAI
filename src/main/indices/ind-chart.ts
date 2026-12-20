@@ -8,7 +8,7 @@ import {
   sessionDate,
   settleSetup,
   summarizeTrades,
-  tradeStrategies,
+  tradeSignals,
   type BacktestReport,
   type BacktestTrade,
 } from "../../shared/research/toolbar-backtest";
@@ -53,6 +53,7 @@ export function indPlan(
     coverage: [],
     trades: [],
     stats: [],
+    bigBarChecks: q.layers.includes("bigbar") ? [] : undefined,
     markers: 0,
     risk: q.replay?.risk,
   };
@@ -122,10 +123,11 @@ export function indPlan(
         stopPoints,
       },
       q.index,
+      report.bigBarChecks,
     );
     for (const s of run.signals) {
       if (
-        !tradeStrategies.some(
+        !tradeSignals.some(
           ([key, name]) => q.layers.includes(key) && s.strategy === name,
         )
       )

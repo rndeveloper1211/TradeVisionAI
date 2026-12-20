@@ -2,6 +2,7 @@ import { z } from "zod";
 import { indices, type Index } from "../indices";
 import { parameters } from "./config";
 import { backtestModeSchema, backtestRiskSchema } from "./backtest-risk";
+import { bigBarEmaConfigSchema } from "./big-bar-ema";
 import type { Run } from "./engine";
 import type { compareBars, Candle } from "../chart-strategies";
 const toolbarLayer = z.enum([
@@ -27,6 +28,8 @@ export const researchRequest = z
     clear: z.boolean().optional(),
     paper: z.boolean().optional(),
     toolbar: z.literal(true).optional(),
+    confirmOrb: z.boolean().optional(),
+    bigBarEma: bigBarEmaConfigSchema.optional(),
     precisionSweep: z.boolean().optional(),
     showHistory: z.boolean().optional(),
     previousSession: z.boolean().optional(),
@@ -79,6 +82,8 @@ export const chartBacktestRequest = z
   .object({
     type: z.literal("chartBacktest"),
     flashHistory: z.enum(["chart", "indstocks"]).optional(),
+    confirmOrb: z.boolean().optional(),
+    bigBarEma: bigBarEmaConfigSchema.optional(),
     mode: backtestModeSchema.optional(),
     risk: backtestRiskSchema.optional(),
     precisionSweep: z.boolean().optional(),

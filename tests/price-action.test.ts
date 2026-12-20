@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { priceSignals } from "../src/main/browser/price-action";
 import { commandSchema } from "../src/shared/schemas/ipc";
 import { liveKeys } from "../src/main/browser/live-chart";
+import { isBigBar } from "../src/shared/priceDirection";
 
 const start = Date.UTC(2026, 11, 15, 3, 45) / 1000;
 const bar = (i: number, open = 100, high = 101, low = 99, close = 100) => ({
@@ -12,6 +13,13 @@ const bar = (i: number, open = 100, high = 101, low = 99, close = 100) => ({
   close,
 });
 const prior = Array.from({ length: 10 }, (_, i) => bar(i));
+it("includes exactly 1.8 times median and 70% body with decimal prices", () => {
+  const history = prior.map((_, i) => bar(i, 25700, 25700.5, 25699.5, 25700));
+  const setup = bar(10, 25700, 25701.8, 25700, 25701.26);
+  expect(isBigBar(history, setup)).toBe(true);
+  expect(isBigBar(history, { ...setup, close: 25701.25 })).toBe(false);
+  expect(isBigBar(history, { ...setup, high: 25701.79 })).toBe(false);
+});
 for (const mode of ["bigbar", "sweep"] as const) {
   const setup =
     mode === "bigbar"

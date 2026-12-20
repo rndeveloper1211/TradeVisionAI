@@ -140,6 +140,35 @@ For current market data, connect in Index Scanner and set the index history ID. 
 
 Estimated P&L uses the latest completed option close, includes partial exits and deducts estimated slippage and charges. Active monitoring continues across app pages while the desktop app is open. Closing the app ends the active simulation. The last 200 closed simulations are kept in a local journal, including repeated historical runs. The desktop test for all three modes runs with `node tests/desktop.cjs --premium-only` after building.
 
+## 15m ORB and reversals
+
+Select **15m ORB** on a regular 1m or 5m Flash chart. Both use completed 5m candles. The first three candles (09:15–09:30 IST) define the opening range. Flash shades the bottom and top 5% of the latest session's range as support and resistance. The bands start at 09:30. **REV Support** is a long reversal and **REV Resistance** is a short reversal.
+
+**ORB Confirm** starts on in Flash and applies to that tab's backtest. Turn it off for the original first-close breakout. **ORB?** starts a watch on a close outside the range. The amber band extends 5% of the opening width on either side of the broken level. Within the next three completed 5m candles either of these can confirm a breakout.
+
+- **ORB OK** requires a prior close outside the band, a wick in the band and a strong close beyond it again. The directional body must cover at least 30% of the candle and the close must sit in the outer third.
+- **MOM LONG / SHORT** covers a move that continues without a retest. The confirmation candle stays beyond the band, has at least 60% directional body and closes past the initial break candle's extreme. It must advance at least 5% of opening width from a previous close outside the band.
+
+The breakout stop sits 1% of opening width beyond the inside of the band. Risk cannot exceed half the opening width. The chart uses a 1.5R target. Once a breakout reaches either level, the scanner can accept another crossing. Another breakout on the same side requires a close back through the band first.
+
+A close back at or through the level during the watch prints **FAKE**. An immediate reversal requires its own confirmation and its stop covers the failed move. If the return closes just inside the band, the next candle can produce **RECLAIM LONG / SHORT**. It must hold the band, have at least 60% directional body and close past both the band and the previous candle's inward extreme. This delayed reclaim uses the outer edge of the band plus a buffer of 1% of opening width as its stop. The original move must have extended outside the band.
+
+A watch expires without an entry after three bars or at the session cutoff. A new watch requires a fresh crossing. **Clean** displays the two latest checks in view and prioritizes momentum and reclaim markers. **Detail** displays up to twelve checks and marks the original break. Requiring confirmation can delay or skip moves.
+
+After price approaches a band from inside, a reversal requires a rejection wick of at least 30% of the candle, a failed break back inside on the next candle, or a close beyond the previous band-test candle's inward extreme. The confirming candle must have at least 30% body and close in its directional outer third, past the band but before the range midpoint. A candle testing both bands is skipped. A gap in the 5m data ends that session's scan.
+
+The paper entry uses the confirming close. The stop sits 1% of the opening range beyond the farther of the wick and range edge. The chart skips risk over half the range or a 1.5R target that would cross the opposite band. One reversal can be active at a time. A new attempt on the same side requires a return to the midpoint on a close. The backtest lists **15m ORB Reversal** separately when present. Changing backtest R:R changes simulated exits while chart signals stay fixed. Breakouts and reversals can overlap and their results are independent.
+
+## IND Flash and IND Chart · Big Bar
+
+In **IND Flash**, use **Show wicks** to restore the lines from the candle body to the high and low. If a one-pixel line would occupy less than a screen pixel, this sets the current view to 100% zoom and leaves the saved site zoom unchanged. A candle has no upper wick when its high equals the top of its body, and no lower wick when its low equals the bottom.
+
+Select **Big Bar** on regular 1m or 5m candles. The purple line is SMA 9, blue is EMA 9 and orange is EMA 15. Each session starts at 09:15 IST. The first 15 closes establish the averages. On longer IND Chart intervals the signals use 5m candles. Switch to 5m to inspect the setup.
+
+The setup range must be at least 1.8 times the median range of the previous ten candles. Its body must cover at least 70% of the range. For a long setup, the candle must close above the previous ten highs and the next bullish candle must close above the setup high while holding its low. Shorts reverse the rule. A candle that sweeps both extremes is excluded.
+
+For longs, both 9-period averages must already be above EMA 15 before the setup. All three averages must rise on both the setup and confirmation, with both closes above the fast averages. Shorts require the reverse. **BB?** appears on the first refresh with the closed setup candle. A 12:20 five-minute candle becomes eligible at 12:25 IST. At 12:30 the next close updates the label to **BB** if confirmed or **BB×** if expired. Only confirmed signals generate paper entries and arrows. Expand **Big Bar trend checks** for candle start, setup close, confirmation time and rejection reason.
+
 ## Big Bar EMA 9/15
 
 During a Paper Trading scan, **Premium preview** shows the latest completed one-minute candles for the selected contract. Changing this preview does not place a trade or change signal selection. Once a signal arrives, the chart follows its contract.

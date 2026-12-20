@@ -1,6 +1,11 @@
 import type { Index } from "../indices";
 import type { Leg } from "../chain";
 import type { BigBarCheck, Outcome } from "./toolbar-backtest";
+import type {
+  BigBarEmaSetup,
+  BigBarEmaSignal,
+  BigBarEmaSummary,
+} from "./big-bar-ema";
 
 export type FlashPick = {
   id: string;
@@ -41,6 +46,9 @@ export type FlashInsight = {
   close: number;
   volume?: number;
   lastBigBar?: BigBarCheck;
+  bigBarEmaSignals?: BigBarEmaSignal[];
+  bigBarEmaSetups?: BigBarEmaSetup[];
+  bigBarEmaSummary?: BigBarEmaSummary;
   sma9?: number;
   ema9?: number;
   ema15?: number;

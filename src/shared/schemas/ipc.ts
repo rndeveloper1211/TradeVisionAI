@@ -26,8 +26,11 @@ const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
   indChartRequest,
+  z.object({ type: z.literal("flashWicks"), tab: id }).strict(),
   z.object({
     type: z.literal("flashDraw"),
+    confirmOrb: z.boolean().optional(),
+    bigBarEma: chartBacktestRequest.shape.bigBarEma,
     tab: id,
     clear: z.boolean(),
     layers: chartBacktestRequest.shape.layers.optional(),

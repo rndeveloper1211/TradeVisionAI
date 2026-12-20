@@ -2,6 +2,7 @@ import { dayOpen, type Candle } from "../chart-strategies";
 import type { Signal } from "./engine";
 import type { BacktestRisk } from "./backtest-risk";
 import type { PremiumBacktestResult } from "./option-backtest";
+import type { BigBarEmaSignal, BigBarEmaSummary } from "./big-bar-ema";
 
 export const tradeStrategies = [
   ["orb", "15m ORB"],
@@ -10,7 +11,13 @@ export const tradeStrategies = [
   ["fvg", "FVG"],
   ["scalp", "Morning Scalp"],
 ] as const;
-export type TradeStrategy = (typeof tradeStrategies)[number][1];
+export const orbReversal = "15m ORB Reversal";
+export const orbConfirmDescription =
+  "ORB? watches a 5m break of the 09:15–09:30 range for 3 candles. ORB OK confirms a retest. MOM confirms continuation without a retest. FAKE marks a return inside. RECLAIM needs the next strong close through the band. Chart target 1.5R.";
+export const orbDescription =
+  "09:15–09:30 IST range · First breakout plus support longs and resistance shorts on a 5m rejection or reclaim. Reversal SL beyond the wick and range edge. Chart target 1.5R.";
+export const tradeSignals = [...tradeStrategies, ["orb", orbReversal]] as const;
+export type TradeStrategy = (typeof tradeSignals)[number][1];
 export type TradeLayer = (typeof tradeStrategies)[number][0];
 export type Outcome =
   | "target"
@@ -68,7 +75,10 @@ export type Coverage = {
 };
 export type BigBarCheck = {
   setup: number;
-  confirmed: number;
+  setupClose: number;
+  status: "pending" | "confirmed" | "expired" | "rejected";
+  confirmed?: number;
+  priorTrend: "Up" | "Down" | "Mixed" | "Warm-up";
   side: 1 | -1;
   rangeMultiple: number;
   bodyPercent: number;
@@ -78,6 +88,15 @@ export type BigBarCheck = {
   ema15?: number;
   reason?: string;
 };
+export const bigBarLabels = {
+  pending: "BB?",
+  confirmed: "BB",
+  expired: "BB×",
+  rejected: "Skipped BB",
+};
+export function bigBarStatus(check: BigBarCheck) {
+  return check.reason ?? (check.status === "pending" ? "Awaiting next close" : "Confirmed");
+}
 export type BacktestReport = {
   symbol: string;
   instrument: string;
@@ -88,6 +107,8 @@ export type BacktestReport = {
   stats: StrategyStats[];
   trades: BacktestTrade[];
   bigBarChecks?: BigBarCheck[];
+  bigBarEmaSignals?: BigBarEmaSignal[];
+  bigBarEmaSummary?: BigBarEmaSummary;
   markers: number;
   markerIssue?: string;
   risk?: BacktestRisk;
@@ -261,8 +282,9 @@ export function summarizeTrades(
   trades: readonly Pick<BacktestTrade, "strategy" | "outcome" | "points">[],
   layers: readonly TradeLayer[],
 ): StrategyStats[] {
-  return tradeStrategies
-    .filter(([key]) => layers.includes(key))
+  return tradeSignals
+    .filter(([key, name]) => layers.includes(key) &&
+      (name !== orbReversal || trades.some((t) => t.strategy === name)))
     .map(([, strategy]) => {
       const rows = trades.filter((t) => t.strategy === strategy);
       const count = (outcome: Outcome) =>

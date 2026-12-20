@@ -1,12 +1,70 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { captureRoute } from "../src/main/capture/adapters";
 import { flashLocalFrame } from "../src/main/security/navigation";
-import { flashMarks } from "../src/main/browser/flash";
+import {
+  enableCandleWicks,
+  flashMarks,
+  flashWickZoom,
+  showFlashWicks,
+} from "../src/main/browser/flash";
 import { dateOpen } from "../src/shared/research/toolbar-backtest";
 import { flashReference } from "../src/main/browser/toolbar-backtest";
 import { cleanFlash } from "../src/main/browser/flash-presentation";
 import { commandSchema } from "../src/shared/schemas/ipc";
 const url = "https://www.indmoney.com/indstocks/app/flash/nifty-50";
+it("restores only the three wick settings on regular Flash candles", () => {
+  const applyOverrides = vi.fn();
+  const chart = { chartType: () => 1, dataReady: () => true };
+  const access = vi.fn(() => ({ chart, applyOverrides }));
+  expect(enableCandleWicks(access)).toBe("applied");
+  expect(access).toHaveBeenCalledWith(true, true);
+  expect(applyOverrides).toHaveBeenCalledWith({
+    "mainSeriesProperties.candleStyle.drawWick": true,
+    "mainSeriesProperties.candleStyle.wickUpColor": "#008576",
+    "mainSeriesProperties.candleStyle.wickDownColor": "#d13a53",
+  });
+  expect(enableCandleWicks(() => ({ chart }))).toBe("unsupported");
+  chart.chartType = () => 3;
+  expect(enableCandleWicks(access)).toBe("not-ready");
+  expect(applyOverrides).toHaveBeenCalledTimes(1);
+});
+
+it("uses 100% for subpixel wicks and preserves readable zoom", () => {
+  expect(flashWickZoom(0.6, 1)).toBe(1);
+  expect(flashWickZoom(0.6, 2)).toBe(0.6);
+  expect(flashWickZoom(0.8, 1.25)).toBe(0.8);
+  expect(flashWickZoom(1.25, 1)).toBe(1.25);
+});
+
+it("limits wick updates to the selected Flash tab and accepts no custom script", async () => {
+  const tab = "d795c33d-bc31-4fbb-a83e-70f0163de41c";
+  const cmd = { type: "flashWicks", tab };
+  expect(commandSchema.safeParse(cmd).success).toBe(true);
+  expect(commandSchema.safeParse({ ...cmd, overrides: {} }).success).toBe(
+    false,
+  );
+  const executeJavaScript = vi.fn().mockResolvedValue("applied");
+  const live = {
+    source: "ind-flash",
+    current: { tab: { id: tab } },
+    wc: { executeJavaScript },
+    version: 1,
+    url,
+  };
+  const verify = vi.fn().mockResolvedValue(live);
+  const capture = { verify } as unknown as Parameters<typeof showFlashWicks>[0];
+  await expect(showFlashWicks(capture, "different")).rejects.toThrow(
+    /original/,
+  );
+  verify.mockResolvedValueOnce({ ...live, source: "angel-one" });
+  await expect(showFlashWicks(capture, tab)).rejects.toThrow(/original/);
+  expect(executeJavaScript).not.toHaveBeenCalled();
+  await expect(showFlashWicks(capture, tab)).resolves.toBe(true);
+  verify
+    .mockResolvedValueOnce(live)
+    .mockResolvedValueOnce({ ...live, version: 2 });
+  await expect(showFlashWicks(capture, tab)).rejects.toThrow(/changed/);
+});
 it("groups same-direction labels by candle spacing while preserving trade coordinates", () => {
   const start = dateOpen("2025-01-02");
   const bars = Array.from({ length: 75 }, (_, i) => ({

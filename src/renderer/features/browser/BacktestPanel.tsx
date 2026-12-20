@@ -1,3 +1,17 @@
+import { BigBarChecks } from "./BigBarChecks";
+import { BigBarEmaSummaryView } from "./BigBarEmaPanel";
+import {
+  MonthlyBreakdownCalendar,
+  MonthPickerBar,
+  type MonthRange,
+} from "./MonthlyCalendar";
+import {
+  bigBarEmaPresets,
+  defaultBigBarEmaConfig,
+  mapPremiumToIndex,
+  type BigBarEmaConfig,
+  type BigBarEmaPreset,
+} from "../../../shared/research/big-bar-ema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import type { Send } from "../../services/desktop";
@@ -16,6 +30,8 @@ import {
   presetRange,
   type BacktestPreset,
   outcomeText,
+  orbDescription,
+  orbConfirmDescription,
   sessionDate,
   tradeStrategies,
   type BacktestReport,
@@ -42,6 +58,8 @@ const timestamp = (time: number | undefined) =>
 export function BacktestPanel({
   tab,
   flash = false,
+  confirmOrb = false,
+  bigBarEma,
   initialLayers,
   stopPoints,
   send,
@@ -51,6 +69,8 @@ export function BacktestPanel({
 }: {
   tab: string;
   flash?: boolean;
+  confirmOrb?: boolean;
+  bigBarEma?: BigBarEmaConfig;
   initialLayers?: TradeLayer[];
   stopPoints: number;
   send: Send;
@@ -76,6 +96,14 @@ export function BacktestPanel({
     ...defaultBacktestRisk,
     ...settings.backtestRisk,
   }));
+  const [bbConfig, setBbConfig] = useState<BigBarEmaConfig>(
+    () => bigBarEma ?? defaultBigBarEmaConfig,
+  );
+  const [bbPreset, setBbPreset] = useState<BigBarEmaPreset>("balanced");
+  const [calendarStrategy, setCalendarStrategy] = useState<"all" | "Big Bar">("all");
+  useEffect(() => {
+    if (bigBarEma) setBbConfig(bigBarEma);
+  }, [bigBarEma]);
   const [riskMessage, setRiskMessage] = useState("");
   const [savingRisk, setSavingRisk] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -163,7 +191,12 @@ export function BacktestPanel({
     [report, filter, dateFilter],
   );
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
-  async function run(range = { from, to }, clear = false, plot = draw) {
+  async function run(
+    range = { from, to },
+    clear = false,
+    plot = draw,
+    bbOverride?: BigBarEmaConfig,
+  ) {
     if (running.current || savingRisk || (!clear && blocked)) return;
     running.current = true;
     setBusy(true);
@@ -180,9 +213,13 @@ export function BacktestPanel({
             "Check the backtest risk settings: positive SL and R:R, valid lots and costs; slippage must be below SL.",
           );
       }
+      const activeBb = bbOverride ?? bbConfig;
       const result = await runOnChart({
         type: "chartBacktest",
         flashHistory: flash ? history : undefined,
+        confirmOrb: confirmOrb && layers.includes("orb"),
+        bigBarEma:
+          flash && layers.includes("bigbar") ? activeBb : undefined,
         mode,
         risk: clear ? undefined : risk,
         precisionSweep: true,
@@ -255,6 +292,12 @@ export function BacktestPanel({
     setFrom(range.from);
     setTo(range.to);
     void run(range);
+  }
+  function chooseMonth(range: MonthRange) {
+    setPreset("custom");
+    setFrom(range.from);
+    setTo(range.to);
+    void run({ from: range.from, to: range.to });
   }
   const premium = report?.premium;
   const coverage = premium?.coverage ?? report?.coverage ?? [];
@@ -401,6 +444,12 @@ export function BacktestPanel({
           void run();
         }}
       >
+        <MonthPickerBar
+          from={from}
+          to={to}
+          disabled={blocked || busy || savingRisk || !layers.length}
+          onPick={chooseMonth}
+        />
         <div className="backtest-controls">
           <label>
             Mode
@@ -526,12 +575,164 @@ export function BacktestPanel({
             </label>
           ))}
         </fieldset>
-        {flash && layers.includes("bigbar") && (
+        {layers.includes("orb") && (
           <small>
-            Big Bar · 1.8× the prior 10-bar median range or more · ≥70% body ·
-            SMA 9 and EMA 9 must already agree with EMA 15. All three must slope
-            with the breakout through the next candle’s confirming close.
+            {confirmOrb ? orbConfirmDescription : orbDescription} Backtest
+            targets follow your risk settings. Reversals appear in a separate
+            row when detected.
           </small>
+        )}
+        {flash && layers.includes("bigbar") && (
+          <div className="backtest-month-bar" role="group" aria-label="Big Bar mode presets">
+            <span className="backtest-month-title">Big Bar Mode:</span>
+            {(Object.keys(bigBarEmaPresets) as BigBarEmaPreset[]).map((key) => {
+              const p = bigBarEmaPresets[key];
+              const active = bbPreset === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={blocked || busy || savingRisk}
+                  aria-pressed={active}
+                  className={active ? "month-pill active" : "month-pill"}
+                  title={p.description}
+                  onClick={() => {
+                    const next = { ...bbConfig, ...p.patch, enabled: true };
+                    setBbPreset(key);
+                    setBbConfig(next);
+                    if (from && to) void run({ from, to }, false, draw, next);
+                  }}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+            <small>
+              {bbConfig.enabled
+                ? bbConfig.scalpMode
+                  ? (() => {
+                      const m = mapPremiumToIndex(
+                        bbConfig.premiumSlPoints,
+                        bbConfig.premiumTargetPoints,
+                        bbConfig.optionDelta,
+                      );
+                      return `SCALP ${bbConfig.premiumSlPoints}p/${bbConfig.premiumTargetPoints}p prem @ ${m.delta}Δ = ${m.spotSlPoints}/${m.spotTargetPoints} idx pts · ${bbConfig.lots}×${bbConfig.lotSize} qty`;
+                    })()
+                  : `EMA ${bbConfig.emaFastPeriod}/${bbConfig.emaSlowPeriod}${bbConfig.minAdx > 0 ? ` · ADX ${bbConfig.minAdx}${bbConfig.maxAdx > 0 ? `–${bbConfig.maxAdx}` : "+"}` : ""}${bbConfig.partialBookAtOneR ? " · 50% @ 1R" : ""} · 1:${bbConfig.rewardRatio} · Grade ${bbConfig.minGrade}+ · max ${bbConfig.maxSignalsPerDay}/day${bbConfig.stopDayAfterWin ? " · 1W stop" : ""}`
+                : "Legacy Big Bar v1"}
+            </small>
+            {bbConfig.scalpMode && (() => {
+              const m = mapPremiumToIndex(
+                bbConfig.premiumSlPoints,
+                bbConfig.premiumTargetPoints,
+                bbConfig.optionDelta,
+              );
+              const qty = bbConfig.lotSize * bbConfig.lots;
+              return (
+                <div className="backtest-controls" style={{ width: "100%", marginTop: 4 }}>
+                  <label>
+                    Prem SL
+                    <input
+                      type="number"
+                      min={2}
+                      max={100}
+                      step={1}
+                      value={bbConfig.premiumSlPoints}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          premiumSlPoints: Math.min(100, Math.max(2, Number(e.target.value) || 10)),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Prem TGT
+                    <input
+                      type="number"
+                      min={4}
+                      max={200}
+                      step={1}
+                      value={bbConfig.premiumTargetPoints}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          premiumTargetPoints: Math.min(200, Math.max(4, Number(e.target.value) || 20)),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Delta (Δ)
+                    <input
+                      type="number"
+                      min={0.2}
+                      max={0.95}
+                      step={0.05}
+                      value={bbConfig.optionDelta}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          optionDelta: Math.min(0.95, Math.max(0.2, Number(e.target.value) || 0.5)),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Lot Size
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      step={5}
+                      value={bbConfig.lotSize}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          lotSize: Math.min(500, Math.max(1, Math.round(Number(e.target.value) || 65))),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Lots
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      step={1}
+                      value={bbConfig.lots}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          lots: Math.min(50, Math.max(1, Math.round(Number(e.target.value) || 1))),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Fee ₹
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      step={5}
+                      value={bbConfig.roundTripFee}
+                      onChange={(e) =>
+                        setBbConfig((c) => ({
+                          ...c,
+                          roundTripFee: Math.min(500, Math.max(0, Number(e.target.value) || 40)),
+                        }))
+                      }
+                    />
+                  </label>
+                  <small>
+                    SL <b>{m.spotSlPoints} idx</b> (-₹{(bbConfig.premiumSlPoints * qty).toFixed(0)}) · TGT <b>{m.spotTargetPoints} idx</b> (+₹{(bbConfig.premiumTargetPoints * qty).toFixed(0)}) · Δ-estimated
+                  </small>
+                </div>
+              );
+            })()}
+          </div>
         )}
         {layers.includes("sweep") && (
           <small>
@@ -684,6 +885,7 @@ export function BacktestPanel({
             <p className="backtest-warning">
               No verified {premium ? "premium" : "index"} result. Missing data
               is not zero performance.
+              {!flash && " Angel One historical reconciliation failed — switch to the INDmoney Flash tab to run full month-wise backtests."}
             </p>
           )}
           {report.markerIssue && (
@@ -759,46 +961,47 @@ export function BacktestPanel({
               </p>
             </>
           )}
-          {report.bigBarChecks && (
-            <details>
-              <summary>
-                Big Bar trend checks · {report.bigBarChecks.filter(b => !b.reason).length} passed
-                {" / "}{report.bigBarChecks.length} confirmed breakouts
-              </summary>
-              <p>
-                Setup time is the candle start. Averages use its close. A trade
-                requires the next candle to close beyond the setup high or low.
-              </p>
-              <div className="backtest-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      {["Setup IST", "Confirmation close IST", "Side", "Range / median", "Body",
-                        "Close", "SMA 9", "EMA 9", "EMA 15", "Trend check"].map(h => <th key={h}>{h}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.bigBarChecks.map(b => (
-                      <tr key={b.setup}>
-                        <td>{timestamp(b.setup)}</td>
-                        <td>{timestamp(b.confirmed)}</td>
-                        <td>{b.side === 1 ? "Long" : "Short"}</td>
-                        <td>{fmt(b.rangeMultiple)}×</td>
-                        <td>{fmt(b.bodyPercent)}%</td>
-                        <td>{fmt(b.close)}</td>
-                        <td>{fmt(b.sma9)}</td>
-                        <td>{fmt(b.ema9)}</td>
-                        <td>{fmt(b.ema15)}</td>
-                        <td className={b.reason ? "backtest-stop" : "backtest-target"}>
-                          {b.reason ?? "Passed"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </details>
+          {report.bigBarChecks && <BigBarChecks checks={report.bigBarChecks} />}
+          {report.bigBarEmaSummary && (
+            <BigBarEmaSummaryView
+              summary={report.bigBarEmaSummary}
+              signals={report.bigBarEmaSignals ?? []}
+            />
           )}
+          {stats.length > 1 && (
+            <div className="backtest-month-bar" role="group" aria-label="Calendar strategy filter">
+              <span className="backtest-month-title">Calendar View:</span>
+              <button
+                type="button"
+                className={calendarStrategy === "all" ? "month-pill active" : "month-pill"}
+                onClick={() => setCalendarStrategy("all")}
+              >
+                All Strategies ({trades.length})
+              </button>
+              {stats.some((s) => s.strategy === "Big Bar") && (
+                <button
+                  type="button"
+                  className={calendarStrategy === "Big Bar" ? "month-pill active" : "month-pill"}
+                  onClick={() => setCalendarStrategy("Big Bar")}
+                >
+                  Big Bar Only ({trades.filter((t) => t.strategy === "Big Bar").length})
+                </button>
+              )}
+            </div>
+          )}
+          <MonthlyBreakdownCalendar
+            trades={
+              calendarStrategy === "all"
+                ? trades
+                : trades.filter((t) => t.strategy === calendarStrategy)
+            }
+            selectedDate={dateFilter}
+            onSelectDate={(date) => {
+              setDateFilter(date);
+              setPage(0);
+            }}
+            useInr={Boolean(premium)}
+          />
           <details>
             <summary>Session coverage ({coverage.length} dates)</summary>
             <div className="backtest-scroll">

@@ -12,6 +12,7 @@ type DailyBar = {
 type ShapeId = string;
 type ShapePoint = { price: number; time?: number };
 type Chart = {
+  applyOverrides?(values: Record<string, boolean | string>): void;
   createStudy?(
     name: string,
     overlay: boolean,
@@ -211,7 +212,7 @@ export function chartAccess(readOnly = false, flash = false) {
   if (frames.length !== 1)
     throw Error("A single active TradingView chart frame is required.");
   const frame = frames[0]!;
-  type Widget = { activeChart(): Chart };
+  type Widget = { activeChart(): Chart; applyOverrides?: Chart["applyOverrides"] };
   const child = frame.contentDocument?.defaultView as
     | (Window & { tradingViewApi?: Widget })
     | null;
@@ -267,6 +268,7 @@ export function chartAccess(readOnly = false, flash = false) {
   if (!registry.has(symbol)) registry.set(symbol, new Map());
   return {
     chart,
+    applyOverrides: chart.applyOverrides?.bind(chart) ?? widget?.applyOverrides?.bind(widget),
     feed: config?.datafeed,
     symbol,
     fvg: registry.get(symbol)!,

@@ -1,4 +1,10 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import {
+  sessionAverages,
+  trendDirection,
+  trendLines,
+} from "../../../shared/research/big-bar";
+import { BigBarChecks } from "../browser/BigBarChecks";
 import { indices } from "../../../shared/indices";
 import type {
   IndSnapshot,
@@ -6,7 +12,10 @@ import type {
 } from "../../../shared/research/ind-chart";
 import type { BacktestRisk } from "../../../shared/research/backtest-risk";
 import {
+  bigBarLabels,
+  bigBarStatus,
   tradeStrategies,
+  orbDescription,
   sessionDate,
 } from "../../../shared/research/toolbar-backtest";
 import type { Send } from "../../services/desktop";
@@ -55,7 +64,11 @@ export function IndChart({
       } finally {
         if (!cancel) {
           wait(false);
-          if (!q.range) timer = setTimeout(read, 15000);
+          if (!q.range) {
+            // Align polling with the two-second closed-candle safety margin.
+            const untilClose = 60000 - ((Date.now() - 2000) % 60000);
+            timer = setTimeout(read, Math.min(15000, untilClose));
+          }
         }
       }
     }
@@ -156,6 +169,7 @@ export function IndChart({
         {tradeStrategies.map(([k, name]) => (
           <button
             key={k}
+            title={k === "orb" ? orbDescription : undefined}
             disabled={busy}
             aria-pressed={q.layers.includes(k)}
             onClick={() =>
@@ -181,6 +195,7 @@ export function IndChart({
             complete sessions · {excluded} unfinished or missing
           </div>
           <Plot data={data} interval={q.interval} levels={levels} />
+          {report.bigBarChecks && <BigBarChecks checks={report.bigBarChecks} />}
           <details>
             <summary>
               Closed signals · {data.signals.length} · ▲ Long / ▼ Short
@@ -350,6 +365,12 @@ export function Plot({
     [skip, pan] = useState(0),
     [cursor, hover] = useState<{ x: number; y: number }>();
   const drag = useRef<{ x: number; offset: number } | undefined>(undefined);
+  const checks = data.report.bigBarChecks;
+  const showTrend = !!checks && interval === Number(data.report.resolution);
+  const averages = useMemo(
+    () => (showTrend ? sessionAverages(data.bars, interval * 60) : []),
+    [showTrend, data.bars, interval],
+  );
   const all = data.developing ? [...data.bars, data.developing] : data.bars;
   if (!all.length)
     return (
@@ -358,18 +379,31 @@ export function Plot({
   const max = Math.max(0, all.length - count),
     offset = Math.min(max, skip),
     end = all.length - offset;
-  const bars = all.slice(Math.max(0, end - count), end);
+  const start = Math.max(0, end - count);
+  const bars = all.slice(start, end);
+  const visible = averages.slice(start, end);
+  const values = visible
+    .flatMap((a) => trendLines.map(([key]) => a[key]))
+    .filter(Number.isFinite);
   const width = 1100,
     height = 425,
     dx = width / bars.length;
-  const hi = Math.max(...bars.map((b) => b.high)),
-    lo = Math.min(...bars.map((b) => b.low)),
+  const hi = Math.max(...bars.map((b) => b.high), ...values),
+    lo = Math.min(...bars.map((b) => b.low), ...values),
     pad = Math.max((hi - lo) * 0.09, 0.1);
   const price = (y: number) => hi + pad - (y / height) * (hi - lo + 2 * pad);
   const y = (p: number) => ((hi + pad - p) / (hi - lo + 2 * pad)) * height;
   const x = (i: number) => (i + 0.5) * dx;
   const last = bars.at(-1)!;
   const selected = cursor ? (bars[Math.floor(cursor.x / dx)] ?? last) : last;
+  const at = visible[bars.indexOf(selected)];
+  const check = checks?.find(
+    (c) =>
+      c.setup === selected.time ||
+      (selected === data.developing &&
+        c.status === "pending" &&
+        c.setupClose === selected.time),
+  );
   const occupied: number[] = [];
   const resize = (n: number) =>
     zoom(Math.min(400, Math.max(20, Math.round(n))));
@@ -383,6 +417,42 @@ export function Plot({
         <button onClick={() => resize(count * 0.75)}>+</button>
         <button onClick={() => pan(0)}>Latest</button>
       </div>
+      {checks &&
+        (showTrend ? (
+          <div className="ic-row">
+            {trendLines.map(([key, name, color]) => (
+              <span key={key} style={{ color }}>
+                {name}{" "}
+                {fmt(at && Number.isFinite(at[key]) ? at[key] : undefined)}
+              </span>
+            ))}
+            <b>{at ? "MA " + trendDirection(at) : "Forming"}</b>
+            {check ? (
+              <span>
+                <b>
+                  {bigBarLabels[check.status]}{" "}
+                  {check.side === 1 ? "Long" : "Short"}
+                </b>
+                {" · "}Setup close {stamp(check.setupClose)} IST ·{" "}
+                {fmt(check.close)} · {bigBarStatus(check)}
+                {check.confirmed &&
+                  " " + stamp(check.confirmed).slice(-5) + " IST"}{" "}
+                · Prior MA {check.priorTrend} · {fmt(check.rangeMultiple)}×
+                median · {fmt(check.bodyPercent)}% body
+              </span>
+            ) : (
+              <small>
+                BB? setup at close · BB confirmed · BB× expired · Arrows mark
+                confirmation
+              </small>
+            )}
+          </div>
+        ) : (
+          <small>
+            Switch to {data.report.resolution}m to see individual Big Bar
+            candles and moving averages.
+          </small>
+        ))}
       <svg
         aria-label="INDmoney price candles"
         viewBox="0 0 1200 460"
@@ -491,6 +561,66 @@ export function Plot({
             </g>
           );
         })}
+        {showTrend &&
+          trendLines.map(([key, name, color]) => {
+            const d = visible
+              .map((point, i) => {
+                if (!Number.isFinite(point[key])) return "";
+                const prev = visible[i - 1];
+                const connect =
+                  prev &&
+                  Number.isFinite(prev[key]) &&
+                  point.time - prev.time === interval * 60;
+                return (connect ? "L" : "M") + x(i) + " " + y(point[key]);
+              })
+              .join("");
+            return (
+              d && (
+                <path
+                  key={key}
+                  aria-label={name}
+                  stroke={color}
+                  strokeWidth={1.7}
+                  fill="none"
+                  pointerEvents="none"
+                  d={d}
+                />
+              )
+            );
+          })}
+        {showTrend &&
+          bars.map((bar, i) => {
+            const bb = checks.find(
+              (c) => c.setup === bar.time && c.status !== "rejected",
+            );
+            if (!bb) return null;
+            const long = bb.side === 1;
+            return (
+              <text
+                key={bb.setup}
+                data-setup={bb.setup}
+                x={x(i)}
+                y={long ? y(bar.high) - 6 : y(bar.low) + 15}
+                textAnchor="middle"
+                fontWeight="bold"
+                fill={
+                  bb.status === "pending"
+                    ? "#b45309"
+                    : bb.status === "expired"
+                      ? "#64748b"
+                      : long
+                        ? "#007568"
+                        : "#b12e4c"
+                }
+                stroke="white"
+                strokeWidth={3}
+                paintOrder="stroke"
+              >
+                <title>{`Big Bar · Setup close ${stamp(bb.setupClose)} IST · ${bigBarStatus(bb)}${bb.confirmed ? " " + stamp(bb.confirmed) + " IST" : ""}`}</title>
+                {bigBarLabels[bb.status]}
+              </text>
+            );
+          })}
         {data.signals.map((s, k) => {
           const i = bars.findIndex(
             (b) =>
@@ -506,7 +636,9 @@ export function Plot({
               textAnchor="middle"
               fill={s.side === 1 ? "#0064ce" : "#ab2e62"}
             >
-              <title>{s.strategy + " · " + stamp(s.confirmed) + " · " + fmt(s.entry)}</title>
+              <title>
+                {s.strategy + " · " + stamp(s.confirmed) + " · " + fmt(s.entry)}
+              </title>
               {s.side === 1 ? "▲" : "▼"}
             </text>
           );

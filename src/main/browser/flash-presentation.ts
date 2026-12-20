@@ -2,18 +2,115 @@ import { dayOpen, type Candle } from "../../shared/chart-strategies";
 import type { Signal } from "../../shared/research/engine";
 import type { Zone } from "../../shared/research/model";
 import {
+  orbReversal,
   outcomeText,
   settleSetup,
 } from "../../shared/research/toolbar-backtest";
 import { palette, signalLayer, zoneColor } from "./chart-presentation";
 import type { Mark } from "./five-minute-patterns";
+import type { OrbCheck } from "./orb-reversals";
+
+export function flashOrbChecks(
+  checks: OrbCheck[],
+  visible: Candle[],
+  step: number,
+  clean: boolean,
+) {
+  const marks: Mark[] = [];
+  let detail = "";
+  const first = visible[0]!.time;
+  const last = visible.at(-1)!.time;
+  const shown = checks.filter((c) => c.to + 300 - step >= first);
+  for (const check of shown.slice(clean ? -2 : -12)) {
+    const { side, high, low, status } = check;
+    const signalTime = check.from + 300 - step;
+    const end = check.to + 300 - step;
+    const pending = status === "pending";
+    const color =
+      status === "failed"
+        ? palette.stop
+        : status === "confirmed"
+          ? palette.support
+          : palette.warning;
+    const label = {
+      pending: "ORB?",
+      failed: "FAKE",
+      confirmed: check.trade?.pattern === "Momentum" ? "ORB MOM" : "ORB OK",
+      expired: "ORB expired",
+    }[status];
+    // The band is fixed as soon as the opening range closes. End each
+    // drawing on a real candle and anchor the result to the decision close.
+    // Use one bar of width even on the very first close. The earliest
+    // possible left anchor is the bar completing the opening range.
+    const start = Math.max(first, signalTime - step);
+    const until = pending ? last : end;
+    if (start < until)
+      marks.push({
+        group: "orb",
+        shape: "rectangle",
+        text: "ORB confirmation zone",
+        color: palette.warning,
+        direction: side === 1 ? "bullish" : "bearish",
+        points: [
+          { time: start, price: low },
+          { time: until, price: high },
+        ],
+      });
+    const time = pending ? Math.max(first, signalTime) : end;
+    if (!clean && !pending && signalTime >= first)
+      marks.push({
+        group: "orb",
+        shape: "text",
+        text: "ORB?",
+        color: palette.warning,
+        points: [{ time: signalTime, price: side === 1 ? low : high }],
+      });
+    const candle = visible.find((b) => b.time === time);
+    if (candle && !(clean && check.trade?.pattern === "Momentum")) {
+      const pad = (high - low) * 0.6;
+      marks.push({
+        group: "orb",
+        shape: "text",
+        text: label,
+        color,
+        points: [
+          {
+            time,
+            price:
+              side === 1
+                ? Math.max(high, candle.high) + pad
+                : Math.max(0.01, Math.min(low, candle.low) - pad),
+          },
+        ],
+      });
+    }
+    const stamp = new Date((check.to + 300 + 19800) * 1000)
+      .toISOString()
+      .slice(5, 16)
+      .replace("T", " ");
+    detail =
+      label +
+      (side === 1 ? " high " : " low ") +
+      low.toFixed(2) +
+      "–" +
+      high.toFixed(2) +
+      " · " +
+      stamp +
+      " IST";
+  }
+  return { marks, detail };
+}
 
 type Entry = Pick<
   Signal,
-  "strategy" | "side" | "entry" | "stop" | "target" | "confirmed"
+  "strategy" | "side" | "entry" | "stop" | "target" | "confirmed" | "note"
 >;
+export const isOrbMove = (s: Entry) =>
+  (s.strategy === "15m ORB" && s.note === "Momentum") ||
+  (s.strategy === orbReversal && s.note === "Zone reclaim");
 const names: Record<string, string> = {
   "15m ORB": "ORB",
+  [orbReversal]: "ORB REV",
   "Big Bar": "BB",
   "Liquidity Sweep": "Sweep",
   "Morning Scalp": "Scalp",
@@ -42,11 +139,20 @@ export function cleanFlash(
     2,
     Math.ceil((100 * visible.length) / Math.max(240, width - 128)),
   );
-  const groups: { signal: Entry; at: number; count: number }[] = [];
+  const groups: {
+    signal: Entry;
+    at: number;
+    count: number;
+    stacked: boolean;
+  }[] = [];
   const budget = Math.max(3, Math.min(10, Math.floor((width - 128) / 120)));
-  const active=signals.find(s=>s.strategy+"/"+s.confirmed===focus);
-  const ordered=[...signals].reverse();
-  if(active)ordered.unshift(...ordered.splice(ordered.indexOf(active),1));
+  const active = signals.find((s) => s.strategy + "/" + s.confirmed === focus);
+  const ordered = [...signals].reverse();
+  // Preserve the focused trade, then reserve space for both ORB directions
+  // before nearby FVGs or other layers consume the small Clean view budget.
+  const main = active ?? ordered[0];
+  const priority = (s: Entry) => (s === main ? 0 : isOrbMove(s) ? 1 : 2);
+  ordered.sort((a, b) => priority(a) - priority(b));
   for (const signal of ordered) {
     const at = positions.get(signal.confirmed - step);
     if (at === undefined) continue;
@@ -56,35 +162,50 @@ export function cleanFlash(
         Math.abs(g.at - at) < stride &&
         dayOpen(g.signal.confirmed - 1) === dayOpen(signal.confirmed - 1),
     );
-    if (nearby) {
+    if (nearby && (!isOrbMove(signal) || isOrbMove(nearby.signal))) {
       if (nearby.signal.strategy === signal.strategy) nearby.count++;
       continue;
     }
-    if (groups.length < budget) groups.push({ signal, at, count: 1 });
+    if (groups.length < budget)
+      groups.push({ signal, at, count: 1, stacked: !!nearby });
   }
-  for (const { signal, at, count } of groups) {
+  for (const { signal, at, count, stacked } of groups) {
     const up = signal.side === 1;
     const bar = visible[at]!;
-    const radius = Math.ceil(stride / 2);
+    const radius = isOrbMove(signal) ? 1 : Math.ceil(stride / 2);
     const local = visible
       .slice(Math.max(0, at - radius), at + radius + 1)
       .filter((b) => dayOpen(b.time) === dayOpen(bar.time));
+    const offset = px * (stacked ? 37 : 17);
     const y = up
-      ? Math.min(...local.map((b) => b.low)) - px * 17
-      : Math.max(...local.map((b) => b.high)) + px * 17;
-    const short = at < radius || at+radius>=visible.length;
-    const selected=signal===active;
-    const number=signals.indexOf(signal)+1;
+      ? Math.min(...local.map((b) => b.low)) - offset
+      : Math.max(...local.map((b) => b.high)) + offset;
+    const short = at < radius || at + radius >= visible.length;
+    const selected = signal === active;
+    const number = signals.indexOf(signal) + 1;
     marks.push({
       shape: "text",
       group: signalLayer(signal.strategy),
       color: up ? "#008576" : "#d13a53",
       text:
-        (up ? "▲" : "▼") + (focus?" #"+number:"") +
-        (selected ? (up?" LONG":" SHORT") :
-         short
-          ? ""
-          : " " + names[signal.strategy] + (count > 1 ? " ×" + count : "")),
+        (up ? "▲" : "▼") +
+        (focus ? " #" + number : "") +
+        (isOrbMove(signal)
+          ? (signal.strategy === orbReversal ? " RECLAIM" : " MOM") +
+            (up ? " LONG" : " SHORT")
+          : signal.strategy === orbReversal
+            ? up
+              ? " REV Support"
+              : " REV Resistance"
+            : selected
+              ? up
+                ? " LONG"
+                : " SHORT"
+              : short
+                ? ""
+                : " " +
+                  names[signal.strategy] +
+                  (count > 1 ? " ×" + count : "")),
       points: [{ time: bar.time, price: Math.max(0.01, Number(y.toFixed(2))) }],
     });
   }
@@ -169,6 +290,7 @@ export function cleanFlash(
     detail = [
       time + " IST",
       s.strategy + (s.side === 1 ? " Long" : " Short"),
+      ...(isOrbMove(s) ? [s.note] : []),
       "Entry " + s.entry.toFixed(2),
       "SL " + s.stop.toFixed(2),
       "Target " + s.target.toFixed(2),

@@ -12,7 +12,6 @@ import {
   sessionDate,
   settleSetup,
   summarizeTrades,
-  tradeStrategies,
   type BacktestReport,
   type BacktestTrade,
   type BigBarCheck,
@@ -34,6 +33,14 @@ import { palette, signalLayer } from "./chart-presentation";
 import { overlay } from "./research";
 import { chartWindow, type Mark } from "./five-minute-patterns";
 import { chartAccess } from "./daily-levels";
+import { bigBarMarker } from "./price-action";
+import {
+  drawSignal,
+  mergeFilterStats,
+  runBigBarEmaStrategy,
+  summarizeBigBarEmaBacktest,
+  type BigBarEmaSignal,
+} from "../../shared/research/big-bar-ema";
 import { traceStep, type BacktestTrace } from "./backtest-trace";
 
 type Series = Awaited<ReturnType<typeof readVerifiedChart>>;
@@ -65,7 +72,12 @@ export function backtestPlan(
   const coverage: Coverage[] = [];
   const trades: BacktestTrade[] = [];
   const bigBarChecks: BigBarCheck[] | undefined =
-    req.flashHistory && req.layers.includes("bigbar") ? [] : undefined;
+    req.flashHistory && req.layers.includes("bigbar") && !req.bigBarEma?.enabled
+      ? []
+      : undefined;
+  const bigBarEmaSignals: BigBarEmaSignal[] | undefined =
+    req.layers.includes("bigbar") && req.bigBarEma?.enabled ? [] : undefined;
+  let bigBarEmaFilterStats: Record<string, number> = {};
   const marks: Mark[] = [];
   const historical: Request = {
     type: "research",
@@ -75,6 +87,7 @@ export function backtestPlan(
     selected: [modules[0]!.name],
     settings: { ...defaults, primary: resolution },
     precisionSweep: req.precisionSweep,
+    confirmOrb: req.confirmOrb,
     toolbar: true,
     draw: false,
     paper: false,
@@ -99,21 +112,69 @@ export function backtestPlan(
     else status = "mismatch";
     coverage.push({ date, status });
     if (status !== "verified") continue;
+    const dayChecks: BigBarCheck[] | undefined = bigBarChecks ? [] : undefined;
+    const sessionBars = prefix(verified, open, 6);
     const run = toolbarRun(
-      prefix(verified, open, 6),
+      sessionBars,
       open,
       historical,
       series.symbol,
-      bigBarChecks,
+      dayChecks,
     );
+    if (bigBarEmaSignals && req.bigBarEma) {
+      const emaResult = runBigBarEmaStrategy(
+        sessionBars,
+        step,
+        req.bigBarEma,
+      );
+      const daySignals = emaResult.signals.filter((s) => s.day === open);
+      bigBarEmaSignals.push(...daySignals);
+      const dayFilters: Record<string, number> = {};
+      for (const s of emaResult.setups) {
+        if (s.day === open && s.filterKey) {
+          dayFilters[s.filterKey] = (dayFilters[s.filterKey] ?? 0) + 1;
+        }
+      }
+      bigBarEmaFilterStats = mergeFilterStats(
+        bigBarEmaFilterStats,
+        dayFilters,
+      );
+      for (const s of daySignals) {
+        const outcome =
+          s.settlement.outcome === "breakeven"
+            ? "expired"
+            : s.settlement.outcome;
+        trades.push({
+          strategy: "Big Bar",
+          confirmed: s.confirmed,
+          side: s.side,
+          entry: s.entry,
+          stop: s.stop,
+          target: s.target,
+          outcome,
+          barTime: s.settlement.exitTime,
+          exit: s.settlement.exitPrice,
+          points: s.settlement.points,
+        });
+        if (req.draw) {
+          marks.push(...drawSignal(s, bars.at(-1)!.time, step));
+        }
+      }
+    }
+    if (dayChecks) {
+      bigBarChecks?.push(...dayChecks);
+      if (req.draw)
+        for (const check of dayChecks) {
+          if (check.status === "rejected") continue;
+          marks.push(bigBarMarker(bars[(check.setup - open) / step]!, check));
+        }
+    }
     for (const s of run.signals) {
       const group = signalLayer(s.strategy);
       if (
-        !tradeStrategies.some(
-          ([key, name]) =>
-            key === group && name === s.strategy && req.layers.includes(key),
-        ) ||
-        dayOpen(s.confirmed - 1) !== open
+        !group || !req.layers.some((key) => key === group) ||
+        dayOpen(s.confirmed - 1) !== open ||
+        (bigBarEmaSignals && s.strategy === "Big Bar")
       )
         continue;
       // Index R:R is a backtest-only override; never mutate toolbar signals.
@@ -184,6 +245,15 @@ export function backtestPlan(
     coverage,
     stats: summarizeTrades(trades, req.layers),
     bigBarChecks,
+    ...(bigBarEmaSignals
+      ? {
+          bigBarEmaSignals,
+          bigBarEmaSummary: summarizeBigBarEmaBacktest(
+            bigBarEmaSignals,
+            bigBarEmaFilterStats,
+          ),
+        }
+      : {}),
     trades,
     markers: 0,
     ...(req.risk ? { risk: req.risk } : {}),
@@ -462,6 +532,17 @@ export async function runChartBacktest(
       report.trades.push(...plan.report.trades);
       if (plan.report.bigBarChecks)
         (report.bigBarChecks ??= []).push(...plan.report.bigBarChecks);
+      if (plan.report.bigBarEmaSignals) {
+        (report.bigBarEmaSignals ??= []).push(...plan.report.bigBarEmaSignals);
+        const mergedFilters = mergeFilterStats(
+          report.bigBarEmaSummary?.filterStats,
+          plan.report.bigBarEmaSummary?.filterStats,
+        );
+        report.bigBarEmaSummary = summarizeBigBarEmaBacktest(
+          report.bigBarEmaSignals,
+          mergedFilters,
+        );
+      }
       if (last) {
         lastPlan = plan;
         lastSeries = series;

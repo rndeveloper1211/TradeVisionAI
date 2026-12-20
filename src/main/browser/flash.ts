@@ -6,13 +6,20 @@ import {
   type Candle,
 } from "../../shared/chart-strategies";
 import type { FlashInsight, FlashPick } from "../../shared/research/flash";
-import { sessionAverages } from "./price-action";
+import { sessionAverages, trendLines } from "../../shared/research/big-bar";
+import {
+  buildBigBarEmaMarks,
+  runBigBarEmaStrategy,
+  summarizeBigBarEmaBacktest,
+  type BigBarEmaConfig,
+} from "../../shared/research/big-bar-ema";
+import { bigBarMarker } from "./price-action";
 import type { IndexScanner } from "../indices/scanner";
 import { flashReference } from "./toolbar-backtest";
 import { rankedStructure } from "../../shared/research/chart-structure";
 import { defaults } from "../../shared/research/config";
 import { modules, type Signal } from "../../shared/research/engine";
-import { cleanFlash } from "./flash-presentation";
+import { cleanFlash, flashOrbChecks, isOrbMove } from "./flash-presentation";
 import { identifyIndex, normalizeAngelBars } from "./angel-series";
 import { chartAccess } from "./daily-levels";
 import { syncLayer, chartWindow, type Mark } from "./five-minute-patterns";
@@ -25,6 +32,7 @@ import {
   type TradeLayer,
 } from "../../shared/research/toolbar-backtest";
 import { drawings } from "./research";
+import { orbBandFraction, type OrbCheck } from "./orb-reversals";
 import type { Request } from "../../shared/research/request";
 
 // Runs in the selected broker page. Only export the chart series, never DOM
@@ -114,6 +122,8 @@ export function flashMarks(
   structure = true,
   clean = true,
   options: {
+    confirmOrb?: boolean;
+    bigBarEma?: BigBarEmaConfig;
     reference?: Candle[];
     problem?: string;
     focus?: string;
@@ -163,6 +173,7 @@ export function flashMarks(
   };
   const api = bySession(options.reference ?? []);
   const paths: Mark[] = [];
+  const orbChecks: OrbCheck[] = [];
   let context: Candle[] = [];
   for (const [start, bars] of bySession(
     tape.filter((b) => b.time <= view.to),
@@ -204,13 +215,38 @@ export function flashMarks(
       toolbar: true,
       showHistory: true,
       precisionSweep: true,
+      confirmOrb: options.confirmOrb,
       draw: false,
       follow: false,
       layers,
       stopPoints,
     };
     const checks: BigBarCheck[] = [];
-    const run = toolbarRun(series, start, request, index, checks);
+    const run = toolbarRun(series, start, request, index, checks, orbChecks);
+    // Show only the latest session's opening bands, starting once the
+    // opening range is known. Retain the historical signal markers.
+    const orb = run.zones.find((z) => z.name === "ORB");
+    if (orb && layers.includes("orb") && start === dayOpen(latest.time)) {
+      const first = visible.find((b) => b.time >= start + 900);
+      const band = (orb.high - orb.low) * orbBandFraction;
+      if (first && first.time < latest.time && band > 0) {
+        for (const [text, direction, low, high] of [
+          ["ORB support", "bullish", orb.low, orb.low + band],
+          ["ORB resistance", "bearish", orb.high - band, orb.high],
+        ] as const) {
+          paths.push({
+            group: "orb",
+            shape: "rectangle",
+            text,
+            direction,
+            points: [
+              { time: first.time, price: low },
+              { time: latest.time, price: high },
+            ],
+          });
+        }
+      }
+    }
     const averages = sessionAverages(series, step);
     const shown = averages.filter((v) => v.time >= view.from);
     if (start === dayOpen(latest.time)) {
@@ -220,30 +256,18 @@ export function flashMarks(
       if (Number.isFinite(at.ema15)) insight.ema15 = at.ema15;
       insight.volume = series.at(-1)?.volume;
     }
-    if (layers.includes("bigbar")) {
+    if (layers.includes("bigbar") && !options.bigBarEma?.enabled) {
       for (const check of checks) {
-        if (check.confirmed - step < view.from) continue;
+        if (
+          check.setup < view.from &&
+          (!check.confirmed || check.confirmed - step < view.from)
+        ) continue;
         insight.lastBigBar = check;
-        if (check.reason || check.setup < view.from) continue;
+        if (check.status === "rejected" || check.setup < view.from) continue;
         const setup = series[(check.setup - start) / step]!;
-        paths.push({
-          group: "bigbar",
-          shape: "text",
-          text: "BB",
-          color: check.side === 1 ? "#008576" : "#d13a53",
-          points: [
-            {
-              time: check.setup,
-              price: check.side === 1 ? setup.high : setup.low,
-            },
-          ],
-        });
+        paths.push(bigBarMarker(setup, check));
       }
-      for (const [k, text, color] of [
-        ["sma9", "SMA 9", "#9333ea"],
-        ["ema9", "EMA 9", "#2563eb"],
-        ["ema15", "EMA 15", "#d97706"],
-      ] as const) {
+      for (const [k, text, color] of trendLines) {
         const points = shown
           .filter((v) => Number.isFinite(v[k]))
           .map((v) => ({ time: v.time, price: Number(v[k].toFixed(2)) }));
@@ -257,7 +281,11 @@ export function flashMarks(
           });
       }
     }
-    for (const s of run.signals) {
+    const sessionSignals =
+      layers.includes("bigbar") && options.bigBarEma?.enabled
+        ? run.signals.filter((s) => s.strategy !== "Big Bar")
+        : run.signals;
+    for (const s of sessionSignals) {
       const t = s.confirmed - step;
       if (t < view.from || t > view.to) continue;
       const { sma9, ema9, ema15 } = averages[(t - start) / step]!;
@@ -280,7 +308,7 @@ export function flashMarks(
       });
     }
     signals.push(
-      ...run.signals.filter(
+      ...sessionSignals.filter(
         (s) => s.confirmed - step >= view.from && s.confirmed - step <= view.to,
       ),
     );
@@ -289,7 +317,7 @@ export function flashMarks(
     // Preserve the full history of signal arrows. Limit the more detailed
     // entry/stop/target annotations to recent setups on the last visible day.
     const recent = isLast
-      ? run.signals.filter((s) => s.confirmed - step >= view.from).slice(-3)
+      ? sessionSignals.filter((s) => s.confirmed - step >= view.from).slice(-3)
       : [];
     if (isLast) {
       const detail = drawings(
@@ -308,7 +336,7 @@ export function flashMarks(
         marks.push(mark);
       }
     }
-    for (const s of run.signals) {
+    for (const s of sessionSignals) {
       const time = s.confirmed - step;
       if (time < view.from || time > view.to) continue;
       marks.push({
@@ -320,15 +348,72 @@ export function flashMarks(
       });
     }
   }
+  if (
+    layers.includes("bigbar") &&
+    options.bigBarEma?.enabled &&
+    (primary === 1 || primary === 5) &&
+    context.length
+  ) {
+    const emaResult = runBigBarEmaStrategy(context, step, options.bigBarEma);
+    const activeDay = dayOpen(latest.time);
+    const emaMarks = buildBigBarEmaMarks(
+      context,
+      emaResult,
+      view.from,
+      view.to,
+      step,
+      options.bigBarEma,
+    );
+    paths.push(...emaMarks);
+    const latestEmaF = emaResult.emaFast.at(-1);
+    const latestEmaS = emaResult.emaSlow.at(-1);
+    if (Number.isFinite(latestEmaF)) insight.ema9 = latestEmaF;
+    if (Number.isFinite(latestEmaS)) insight.ema15 = latestEmaS;
+    insight.bigBarEmaSignals = emaResult.signals.filter(
+      (s) => s.day === activeDay || s.entryBarTime >= view.from,
+    );
+    insight.bigBarEmaSetups = emaResult.setups.filter(
+      (s) => s.day === activeDay,
+    );
+    insight.bigBarEmaSummary = summarizeBigBarEmaBacktest(
+      insight.bigBarEmaSignals,
+    );
+    for (const s of emaResult.signals) {
+      if (s.entryBarTime < view.from || s.entryBarTime > view.to) continue;
+      picks.push({
+        id: s.id,
+        strategy: "Big Bar",
+        side: s.side,
+        confirmed: s.confirmed,
+        entry: s.entry,
+        stop: s.stop,
+        target: s.target,
+        outcome:
+          s.settlement.outcome === "breakeven"
+            ? "expired"
+            : s.settlement.outcome,
+        exit: s.settlement.exitPrice,
+        exitBar: s.settlement.exitTime,
+        points: s.settlement.points,
+        ema9: s.emaFast,
+        ema15: s.emaSlow,
+      });
+    }
+  }
   if (!insight.candles && !insight.problem)
     insight.problem = options.reference
       ? "No matching sessions. Check the timeframe and API history."
       : "Incomplete candles. Zoom out to the session open.";
   const zones = structure ? rankedStructure(context, primary) : [];
   insight.levels = zones.map(({ name, low, high }) => ({ name, low, high }));
+  const lastClose = signals.at(-1)?.confirmed;
+  const move = signals.find((s) => s.confirmed === lastClose && isOrbMove(s));
   insight.selected =
-    picks.find((p) => p.id === options.focus)?.id ?? picks.at(-1)?.id;
+    picks.find((p) => p.id === options.focus)?.id ??
+    (move ? move.strategy + "/" + move.confirmed : picks.at(-1)?.id);
   const zoom = Math.min(1.5, Math.max(0.4, options.zoom ?? 1));
+  const confirmation = flashOrbChecks(orbChecks, visible, step, clean);
+  paths.push(...confirmation.marks);
   if (clean) {
     const presentation = cleanFlash(
       visible,
@@ -344,12 +429,12 @@ export function flashMarks(
       insight,
       signals: signals.length,
       ...presentation,
+      detail: [confirmation.detail, presentation.detail].filter(Boolean).join(" · "),
       marks: [...paths, ...presentation.marks].map((m) =>
         m.shape === "text" ? { ...m, fontSize: Math.round(12 / zoom) } : m,
       ),
     };
   }
-  marks.push(...paths);
   for (const zone of zones) {
     const first = visible.find((b) => b.time >= zone.from);
     if (!first || first.time >= zone.to) continue;
@@ -375,7 +460,8 @@ export function flashMarks(
       },
     );
   }
-  const compact = compactMarks(marks, tape, step, view);
+  // Collision filtering is for optional labels, never for setup candles.
+  const compact = [...paths, ...compactMarks(marks, tape, step, view)];
   if (compact.length > 350) throw Error("Zoom in to reduce drawings.");
   return {
     view,
@@ -385,7 +471,7 @@ export function flashMarks(
     ),
     signals: signals.length,
     shown: signals.length,
-    detail: "",
+    detail: confirmation.detail,
   };
 }
 
@@ -394,6 +480,58 @@ const lastDraw = new WeakMap<
   object,
   { key: string; stamp: string; until: number; display: Display }
 >();
+
+// Serialized into the verified Flash chart. Leave candles, studies and
+// drawings in place. Older widgets only expose overrides on the widget.
+export function enableCandleWicks(
+  access: (
+    readOnly: boolean,
+    flash: boolean,
+  ) => {
+    chart: Pick<
+      ReturnType<typeof chartAccess>["chart"],
+      "chartType" | "dataReady"
+    >;
+    applyOverrides?: ReturnType<typeof chartAccess>["applyOverrides"];
+  },
+) {
+  const { chart, applyOverrides } = access(true, true);
+  if (chart.chartType?.() !== 1 || chart.dataReady?.(() => {}) === false)
+    return "not-ready";
+  if (!applyOverrides) return "unsupported";
+  applyOverrides({
+    "mainSeriesProperties.candleStyle.drawWick": true,
+    "mainSeriesProperties.candleStyle.wickUpColor": "#008576",
+    "mainSeriesProperties.candleStyle.wickDownColor": "#d13a53",
+  });
+  return "applied";
+}
+
+export function flashWickZoom(zoom: number, displayScale: number) {
+  return zoom * displayScale < 1 ? Math.max(1, zoom) : zoom;
+}
+
+export async function showFlashWicks(capture: Capture, tab: string) {
+  const live = await capture.verify();
+  if (live.source !== "ind-flash" || live.current.tab.id !== tab)
+    throw Error("Select the original INDmoney Flash chart.");
+  const result = await live.wc
+    .executeJavaScript(
+      "(" + enableCandleWicks.toString() + ")(" + chartAccess.toString() + ")",
+    )
+    .catch(() => undefined);
+  const after = await capture.verify();
+  if (
+    after.wc !== live.wc ||
+    after.version !== live.version ||
+    after.url !== live.url
+  )
+    throw Error("Flash chart changed. Retry on the selected chart.");
+  if (result === "not-ready") throw Error("Wait for regular candles to load.");
+  lastDraw.delete(live.wc);
+  return result === "applied";
+}
+
 export async function drawFlash(
   capture: Capture,
   tab: string,
@@ -404,8 +542,26 @@ export async function drawFlash(
   clean = true,
   focus?: string,
   scanner?: Pick<IndexScanner, "researchHistory" | "flashSession">,
+  confirmOrb = false,
+  bigBarEma?: BigBarEmaConfig,
 ): Promise<Display | undefined> {
-  const current = await capture.verify();
+  let current: Awaited<ReturnType<Capture["verify"]>> | undefined;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      current = await capture.verify();
+      break;
+    } catch (e) {
+      lastErr = e;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/chart page is unavailable/i.test(msg) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+      throw e;
+    }
+  }
+  if (!current) throw lastErr instanceof Error ? lastErr : Error("The chart page is unavailable.");
   if (current.source !== "ind-flash" || current.current.tab.id !== tab)
     throw Error("Select the original INDmoney Flash chart.");
   const access = "(()=>(" + chartAccess.toString() + ")(false,true))";
@@ -421,6 +577,8 @@ export async function drawFlash(
     structure,
     clean,
     revision,
+    confirmOrb,
+    bigBarEma,
     focus,
     zoom,
   ]);
@@ -498,6 +656,8 @@ export async function drawFlash(
       if (scanner.flashSession !== revision) return;
     }
     plan = flashMarks(raw, now, stop, layers, structure, clean, {
+      confirmOrb,
+      bigBarEma,
       zoom,
       reference,
       problem,

@@ -1,9 +1,10 @@
 import type { Send } from "../../services/desktop";
 import type { Result } from "../../../shared/schemas/ipc";
+import { orbDescription } from "../../../shared/research/toolbar-backtest";
 
 export const strategies = [
   ["levels", "Daily Levels", "plotDailyLevels", "Previous session"],
-  ["orb", "15m ORB", "scanOrb", "First 15m range · 5m close"],
+  ["orb", "15m ORB", "scanOrb", orbDescription],
   ["fvg", "FVG", "scanFvg", "Selected timeframe"],
   [
     "bigbar",

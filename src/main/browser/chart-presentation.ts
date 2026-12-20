@@ -2,6 +2,7 @@ import type { Candle } from "../../shared/chart-strategies";
 import type { Signal } from "../../shared/research/engine";
 import type { Zone } from "../../shared/research/model";
 import type { ToolbarLayer } from "../../shared/research/request";
+import { tradeSignals } from "../../shared/research/toolbar-backtest";
 import type { Mark } from "./five-minute-patterns";
 
 // Display rules only. Never change the candle tape, strategy result or candidate.
@@ -41,18 +42,7 @@ export function zoneLayer(name: string): ToolbarLayer | undefined {
 }
 
 export function signalLayer(name: string): ToolbarLayer | undefined {
-  switch (name) {
-    case "15m ORB":
-      return "orb";
-    case "Big Bar":
-      return "bigbar";
-    case "Liquidity Sweep":
-      return "sweep";
-    case "Morning Scalp":
-      return "scalp";
-    case "FVG":
-      return "fvg";
-  }
+  return tradeSignals.find(([, strategy]) => name === strategy)?.[0];
 }
 
 export function zoneColor(name: string): string | undefined {

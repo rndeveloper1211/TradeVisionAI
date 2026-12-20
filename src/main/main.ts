@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { loadIndChart } from "./indices/ind-chart";
-import {drawFlash} from "./browser/flash";
+import { drawFlash, flashWickZoom, showFlashWicks } from "./browser/flash";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
 import { runChartBacktest } from "./browser/toolbar-backtest";
@@ -561,13 +561,32 @@ async function run() {
       return { ok: true, diagnostics: await indexScanner.diagnostics(command.test) };
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "flashWicks": {
+        if (plotting) throw Error("Chart busy. Retry shortly.");
+        plotting = true;
+        try {
+          const applied = await showFlashWicks(capture, command.tab);
+          const active = browser.current;
+          if (!active || active.tab.id !== command.tab) throw Error("Flash tab changed.");
+          // Keep at least one device pixel per chart pixel for thin wicks.
+          // Only change the open view, preserving the saved site preference.
+          const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor;
+          const zoom = flashWickZoom(active.tab.zoom, scale);
+          if (zoom !== active.tab.zoom) browser.zoom(zoom);
+          return { ok: true, flashStatus: applied
+            ? "Wicks enabled"
+            : "Open chart settings → Symbol → Candles → Wick" };
+        } finally {
+          plotting = false;
+        }
+      }
       case "flashDraw": {
         if(plotting)throw Error("Chart busy. Retry shortly.");
         plotting=true;
         try {
           const display = await drawFlash(
             capture, command.tab, command.clear, settings.trading.stop, command.layers, command.structure, command.clean,
-            command.focus,
+            command.focus, undefined, command.confirmOrb, command.bigBarEma,
           );
           const flashStatus = display?.status;
           if (mode.flash && !flashLogged && !command.clear && flashStatus) {

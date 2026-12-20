@@ -54,6 +54,17 @@
   border-bottom: 1px solid #b9cbd9;
   line-height: 1.65;
 }
+.ind-chart .backtest-scroll {
+  overflow: auto;
+  max-height: 350px;
+  white-space: nowrap;
+}
+.ind-chart .backtest-target {
+  color: #087969;
+}
+.ind-chart .backtest-stop {
+  color: #ab2e62;
+}
 .ind-chart [role="alert"] {
   color: #bf354e;
 }

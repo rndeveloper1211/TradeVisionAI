@@ -26,6 +26,7 @@ async function readSeries(
     const { chart, symbol } = access();
     if (!["1", "5"].includes(before.resolution))
       throw Error("Select 1m or 5m for strategy backtest.");
+    const warmupOffset = 6 * 86400;
     if (chart.setVisibleRange) {
       await chart.setVisibleRange(
         {
@@ -39,6 +40,55 @@ async function readSeries(
         chart.resolution?.() !== before.resolution
       )
         throw Error("Chart changed during date navigation.");
+      // TradingView lazy-loads older bars asynchronously after setVisibleRange.
+      // Wait for dataReady and stable bar count before exporting (up to 6s).
+      if (chart.dataReady) {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          const timer = setTimeout(done, 2500);
+          if (
+            chart.dataReady!(() => {
+              clearTimeout(timer);
+              done();
+            })
+          ) {
+            clearTimeout(timer);
+            done();
+          }
+        });
+      }
+      if (chart.exportData) {
+        let lastCount = -1;
+        let stableTicks = 0;
+        const deadline = Date.now() + 6000;
+        while (Date.now() < deadline && stableTicks < 2) {
+          try {
+            const probe = await chart.exportData({
+              includeTime: true,
+              includeSeries: true,
+              includedStudies: [],
+              from: range.from - warmupOffset,
+              to: Math.min(range.to, Math.floor(Date.now() / 1000)),
+            });
+            const count = probe.data.length;
+            const firstTime =
+              count > 0 && typeof probe.data[0]?.[0] === "number"
+                ? probe.data[0]![0]!
+                : Infinity;
+            if (count === lastCount && count > 0) {
+              stableTicks++;
+            } else {
+              lastCount = count;
+              stableTicks = firstTime <= range.from ? 1 : 0;
+            }
+            if (stableTicks >= 2) break;
+          } catch {
+            // Stop waiting if the chart explicitly rejects history export
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
     }
   }
   const view = windowInfo(access);

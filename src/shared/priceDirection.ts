@@ -8,25 +8,28 @@ export function medianRange(prior: readonly Bar[]) {
 export function isBigBar(prior: readonly Bar[], bar: Bar) {
   const median = medianRange(prior);
   const range = bar.high - bar.low;
+  // Subtracting decimal prices can put an exact 1.8× or 70% just below
+  // the threshold. Allow only floating-point noise at this price scale.
+  const tolerance =
+    8 * Number.EPSILON * Math.max(Math.abs(bar.high), Math.abs(bar.low));
   return (
     median > 0 &&
-    range >= 1.8 * median &&
-    Math.abs(bar.close - bar.open) >= 0.7 * range
+    range > 0 &&
+    range + tolerance >= 1.8 * median &&
+    Math.abs(bar.close - bar.open) + tolerance >= 0.7 * range
   );
 }
-// Both rules use the ten bars BEFORE the setup. Confirmation must be the
-// next contiguous close. The plotted time is the confirmation candle.
-export function direction(
+// The breakout can be identified at the setup close, before the next bar exists.
+export function setupDirection(
   mode: PriceMode,
-  prior: Bar[],
+  prior: readonly Bar[],
   setup: Bar,
-  next: Bar,
-) {
+): 1 | -1 | 0 {
   const high = Math.max(...prior.map((b) => b.high));
   const low = Math.min(...prior.map((b) => b.low));
   const range = setup.high - setup.low;
   if (range <= 0 || (setup.high > high && setup.low < low)) return 0;
-  let side = 0;
+  let side: 1 | -1 | 0 = 0;
   if (mode === "bigbar") {
     if (!isBigBar(prior, setup)) return 0;
     if (setup.close > high && setup.close > setup.open) side = 1;
@@ -38,6 +41,10 @@ export function direction(
     if (setup.low < low && lower >= 0.35 * range) side = 1;
     if (setup.high > high && upper >= 0.35 * range) side = -1;
   }
+  return side;
+}
+
+export function followsThrough(side: 1 | -1, setup: Bar, next: Bar) {
   if (
     side === 1 &&
     next.close > setup.high &&
@@ -53,4 +60,14 @@ export function direction(
   )
     return -1;
   return 0;
+}
+
+export function direction(
+  mode: PriceMode,
+  prior: Bar[],
+  setup: Bar,
+  next: Bar,
+) {
+  const side = setupDirection(mode, prior, setup);
+  return side && followsThrough(side, setup, next);
 }

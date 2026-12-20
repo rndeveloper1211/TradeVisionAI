@@ -1,9 +1,20 @@
 import { Candle, IndWatch } from "./IndWatch";
 import { BacktestPanel } from "./BacktestPanel";
+import {
+  BigBarEmaSettings,
+  notifyBigBarSignal,
+  playBigBarAlertSound,
+} from "./BigBarEmaPanel";
+import {
+  defaultBigBarEmaConfig,
+  type BigBarEmaConfig,
+  type BigBarEmaSignal,
+} from "../../../shared/research/big-bar-ema";
 import { restoreBacktestViewport, type ChartLayout } from "./backtest-layout";
 import { flushSync } from "react-dom";
 import type { CandleFeed } from "../../../shared/schemas/ipc";
 import {
+  Fragment,
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -50,7 +61,8 @@ import type {
   Request as ResearchRequest,
 } from "../../../shared/research/request";
 import { dayOpen } from "../../../shared/chart-strategies";
-import { tradeStrategies } from "../../../shared/research/toolbar-backtest";
+import { trendDirection } from "../../../shared/research/big-bar";
+import { bigBarLabels, bigBarStatus, orbConfirmDescription, orbDescription, tradeStrategies } from "../../../shared/research/toolbar-backtest";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -79,9 +91,11 @@ const isFlash = (url?: string) =>
   );
 const flashDefaults = {
   on: true,
+  confirmOrb: true,
   clean: true,
   layers: tradeStrategies.map(([key]) => key),
   structure: true,
+  bigBarEma: defaultBigBarEmaConfig as BigBarEmaConfig,
 };
 type FlashState = typeof flashDefaults;
 function FlashControls({
@@ -97,13 +111,24 @@ function FlashControls({
   config: FlashState;
   change: (patch: Partial<FlashState>) => void;
 }) {
-  const { on, layers, structure, clean } = config;
+  const { on, layers, structure, clean, confirmOrb, bigBarEma } = config;
   const [status, update] = useState(
     "Select regular candles · 1m/5m for strategies",
   );
+  const [bbSettingsOpen, setBbSettingsOpen] = useState(false);
+  const [bbSignals, setBbSignals] = useState<BigBarEmaSignal[]>([]);
+  const seenBbIds = useRef<Set<string>>(new Set());
+  const retryCount = useRef(0);
   const pending = useRef<Promise<void> | undefined>(undefined);
+  const [wickStatus, setWickStatus] = useState("");
+  const [restoringWicks, setRestoringWicks] = useState(false);
   useEffect(() => {
-    if (!on || paused) return;
+    if (!wickStatus) return;
+    const timer = setTimeout(() => setWickStatus(""), 6000);
+    return () => clearTimeout(timer);
+  }, [wickStatus]);
+  useEffect(() => {
+    if (!on || paused || restoringWicks) return;
     let stopped = false;
     const draw = () => {
       if (pending.current) return;
@@ -111,37 +136,97 @@ function FlashControls({
         type: "flashDraw",
         tab,
         clear: false,
+        confirmOrb,
+        bigBarEma,
         layers,
         structure,
         clean,
       })
         .then((r) => {
           if (stopped) return;
-          if (!r.ok) update(r.error);
-          else if (r.flashStatus) {
+          if (!r.ok) {
+            if (/chart page is unavailable/i.test(r.error)) {
+              retryCount.current++;
+              update(
+                `Chart unavailable — retrying (${retryCount.current})…`,
+              );
+            } else {
+              retryCount.current = 0;
+              update(r.error);
+            }
+          } else if (r.flashStatus) {
+            retryCount.current = 0;
             const info = r.flashInsight;
+            if (info?.bigBarEmaSignals) {
+              setBbSignals(info.bigBarEmaSignals);
+              if (bigBarEma.alertsEnabled && seenBbIds.current.size > 0) {
+                for (const s of info.bigBarEmaSignals) {
+                  if (!seenBbIds.current.has(s.id) && s.settlement.outcome === "active") {
+                    notifyBigBarSignal(s);
+                    playBigBarAlertSound(s.side);
+                  }
+                }
+              }
+              seenBbIds.current = new Set(
+                info.bigBarEmaSignals.map((s) => s.id),
+              );
+            }
             if (!info || !layers.includes("bigbar") || info.resolution > 5) {
               update(r.flashStatus);
+              return;
+            }
+            if (bigBarEma.enabled && info.bigBarEmaSummary) {
+              const sum = info.bigBarEmaSummary;
+              const last = info.bigBarEmaSignals?.at(-1);
+              const parts = [r.flashStatus];
+              if (info.ema9 !== undefined && info.ema15 !== undefined) {
+                parts.push(
+                  `EMA ${bigBarEma.emaFastPeriod} ${info.ema9.toFixed(2)}`,
+                  `EMA ${bigBarEma.emaSlowPeriod} ${info.ema15.toFixed(2)}`,
+                );
+              }
+              if (last) {
+                const dir = last.side === 1 ? "BUY" : "SELL";
+                parts.unshift(
+                  `${dir} ${last.entry.toFixed(2)}`,
+                  `SL ${last.stop.toFixed(2)}`,
+                  `Target ${last.target.toFixed(2)}`,
+                  `1:${last.rewardRatio}`,
+                  last.grade + (last.highConviction ? " ★HC" : ""),
+                );
+              }
+              if (sum.totalTrades > 0) {
+                parts.push(
+                  `BB+EMA ${sum.totalTrades} trade(s) · P&L ${sum.totalPnl >= 0 ? "+" : ""}${sum.totalPnl.toFixed(1)}`,
+                );
+              }
+              update(parts.join(" · "));
               return;
             }
             const { sma9, ema9, ema15, lastBigBar } = info;
             const parts = [r.flashStatus];
             if (info.problem) parts.push(info.problem);
             else if (sma9 !== undefined && ema9 !== undefined && ema15 !== undefined) {
-              const trend = Math.min(sma9, ema9) > ema15 ? "Up" :
-                Math.max(sma9, ema9) < ema15 ? "Down" : "Mixed";
+              const trend = trendDirection({ sma9, ema9, ema15 });
               parts.push(
-                "MA " + trend,
+                "Latest MA " + trend,
                 "SMA 9 " + sma9.toFixed(2),
                 "EMA 9 " + ema9.toFixed(2),
                 "EMA 15 " + ema15.toFixed(2),
               );
             } else parts.push(info.excluded ? "Check session data" : "MA warm-up");
             if (lastBigBar) {
-              const time = new Date((lastBigBar.setup + 19800) * 1000)
+              const stamp = (t: number) => new Date((t + 19800) * 1000)
                 .toISOString().slice(5, 16).replace("T", " ");
-              parts.push("BB " + time + " IST " + (lastBigBar.side === 1 ? "Long" : "Short") +
-                " · " + (lastBigBar.reason ?? "Trend passed"));
+              parts.unshift(
+                bigBarLabels[lastBigBar.status] + (lastBigBar.side === 1 ? " Long" : " Short"),
+                "Setup close " + stamp(lastBigBar.setupClose) + " IST · " + lastBigBar.close.toFixed(2),
+                bigBarStatus(lastBigBar) + (lastBigBar.confirmed ? " " + stamp(lastBigBar.confirmed).slice(-5) + " IST" : ""),
+                "Candle " + stamp(lastBigBar.setup).slice(-5),
+                "Prior MA " + lastBigBar.priorTrend,
+                lastBigBar.rangeMultiple.toFixed(2) + "× median",
+                lastBigBar.bodyPercent.toFixed(1) + "% body",
+              );
             }
             update(parts.join(" · "));
           }
@@ -160,7 +245,7 @@ function FlashControls({
       stopped = true;
       clearInterval(timer);
     };
-  }, [tab, send, on, paused, layers, structure, clean]);
+  }, [tab, send, on, paused, layers, structure, clean, confirmOrb, bigBarEma, restoringWicks]);
   const [clearing, setClearing] = useState(false);
   return (
     <>
@@ -178,6 +263,11 @@ function FlashControls({
           try {
             await pending.current;
             const r = await send({ type: "flashDraw", tab, clear: true });
+            if (r.ok) {
+              setBbSignals([]);
+              seenBbIds.current.clear();
+              retryCount.current = 0;
+            }
             update(r.ok ? "Flash drawings cleared" : r.error);
           } finally {
             setClearing(false);
@@ -185,6 +275,26 @@ function FlashControls({
         }}
       >
         {on ? "Stop & clear" : "Auto draw · Flash"}
+      </Button>
+      <Button
+        size="small"
+        disabled={paused || clearing || restoringWicks}
+        title="Restore high and low wicks. Use 100% zoom when thin lines are below one screen pixel."
+        onClick={async () => {
+          setRestoringWicks(true);
+          setWickStatus("");
+          try {
+            await pending.current;
+            const r = await send({ type: "flashWicks", tab });
+            setWickStatus(r.ok ? (r.flashStatus ?? "") : r.error);
+          } catch {
+            setWickStatus("Could not update wicks. Check chart settings.");
+          } finally {
+            setRestoringWicks(false);
+          }
+        }}
+      >
+        {restoringWicks ? "Updating…" : "Show wicks"}
       </Button>
       <div className="flash-view" role="group" aria-label="Flash marking style">
         {([true, false] as const).map((simple) => (
@@ -207,26 +317,59 @@ function FlashControls({
       {tradeStrategies.map(([key, name]) => {
         const selected = layers.includes(key);
         return (
-          <Button
-            key={key}
-            size="small"
-            className="flash-layer"
-            title={key === "bigbar"
-              ? "BB marks the setup only after confirmation. Purple SMA 9 and blue EMA 9 must both be above orange EMA 15 for longs or below for shorts."
-              : undefined}
-            disabled={clearing}
-            aria-pressed={selected}
-            variant={selected ? "primary" : undefined}
-            onClick={() =>
-              change({
-                layers: selected
-                  ? layers.filter((k) => k !== key)
-                  : [...layers, key],
-              })
-            }
-          >
-            {name}
-          </Button>
+          <Fragment key={key}>
+            <Button
+              size="small"
+              className="flash-layer"
+              title={
+                key === "orb"
+                  ? confirmOrb
+                    ? orbConfirmDescription
+                    : orbDescription
+                  : key === "bigbar"
+                    ? "Big Bar Pro · EMA 9/15 + EMA 50 + ADX(14) + Supertrend(10,3) · min Grade A · strong close confirm · max 2/day · stop after 1 SL"
+                    : undefined
+              }
+              disabled={clearing}
+              aria-pressed={selected}
+              variant={selected ? "primary" : undefined}
+              onClick={() =>
+                change({
+                  layers: selected
+                    ? layers.filter((k) => k !== key)
+                    : [...layers, key],
+                })
+              }
+            >
+              {name}
+            </Button>
+            {key === "orb" && selected && (
+              <Button
+                size="small"
+                className="flash-layer"
+                title={orbConfirmDescription}
+                disabled={clearing}
+                aria-pressed={confirmOrb}
+                variant={confirmOrb ? "primary" : undefined}
+                onClick={() => change({ confirmOrb: !confirmOrb })}
+              >
+                ORB Confirm
+              </Button>
+            )}
+            {key === "bigbar" && selected && (
+              <Button
+                size="small"
+                className="flash-layer"
+                title="Configure Big Bar + 9/15 EMA strategy & view live signal log"
+                disabled={clearing}
+                aria-pressed={bbSettingsOpen}
+                variant={bbSettingsOpen ? "primary" : undefined}
+                onClick={() => setBbSettingsOpen((v) => !v)}
+              >
+                BB Settings
+              </Button>
+            )}
+          </Fragment>
         );
       })}
       <Button
@@ -239,8 +382,19 @@ function FlashControls({
       >
         S/R &amp; Zones
       </Button>
-      <div className="flash-readout" role="status" title={status}>
+      {bbSettingsOpen && layers.includes("bigbar") && (
+        <BigBarEmaSettings
+          config={bigBarEma}
+          signals={bbSignals}
+          onChange={(patch) =>
+            change({ bigBarEma: { ...bigBarEma, ...patch } })
+          }
+          onClose={() => setBbSettingsOpen(false)}
+        />
+      )}
+      <div className="flash-readout" role="status" title={wickStatus || status}>
         <strong>{on ? "Flash" : "Paused"}</strong>
+        {wickStatus && <strong>{wickStatus}</strong>}
         {status.split(" · ").map((part, i) => (
           <span
             key={i}
@@ -1888,6 +2042,8 @@ export function Workspace({
           <BacktestPanel
             key={backtestTab + (flashReport ? "-flash" : "-angel")}
             flash={flashReport}
+            confirmOrb={flashReport && (flashTabs[backtestTab] ?? flashDefaults).confirmOrb}
+            bigBarEma={flashReport ? (flashTabs[backtestTab] ?? flashDefaults).bigBarEma : undefined}
             initialLayers={
               flashReport ? flashTabs[backtestTab]?.layers : undefined
             }
