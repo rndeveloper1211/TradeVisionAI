@@ -6,10 +6,22 @@ import {
   playBigBarAlertSound,
 } from "./BigBarEmaPanel";
 import {
+  OrbProSettings,
+  notifyOrbProSignal,
+  playOrbProAlertSound,
+} from "./OrbProPanel";
+import { DailyPlaybookPopover } from "./DailyPlaybook";
+import {
   defaultBigBarEmaConfig,
   type BigBarEmaConfig,
   type BigBarEmaSignal,
 } from "../../../shared/research/big-bar-ema";
+import {
+  defaultOrbProConfig,
+  type OrbProConfig,
+  type OrbProRangeInfo,
+  type OrbProSignal,
+} from "../../../shared/research/orb-pro";
 import { restoreBacktestViewport, type ChartLayout } from "./backtest-layout";
 import { flushSync } from "react-dom";
 import type { CandleFeed } from "../../../shared/schemas/ipc";
@@ -95,6 +107,7 @@ const flashDefaults = {
   clean: true,
   layers: tradeStrategies.map(([key]) => key),
   structure: true,
+  orbPro: defaultOrbProConfig as OrbProConfig,
   bigBarEma: defaultBigBarEmaConfig as BigBarEmaConfig,
 };
 type FlashState = typeof flashDefaults;
@@ -111,13 +124,25 @@ function FlashControls({
   config: FlashState;
   change: (patch: Partial<FlashState>) => void;
 }) {
-  const { on, layers, structure, clean, confirmOrb, bigBarEma } = config;
+  const { on, layers, structure, clean, confirmOrb, orbPro, bigBarEma } = config;
   const [status, update] = useState(
     "Select regular candles · 1m/5m for strategies",
   );
+  const [playbookOpen, setPlaybookOpen] = useState(false);
+  const [liveMeta, setLiveMeta] = useState<{
+    ema9?: number;
+    ema15?: number;
+    close?: number;
+  }>({});
+  const [orbSettingsOpen, setOrbSettingsOpen] = useState(false);
+  const [orbSignals, setOrbSignals] = useState<OrbProSignal[]>([]);
+  const [orbRanges, setOrbRanges] = useState<OrbProRangeInfo[]>([]);
+  const seenOrbIds = useRef<Set<string>>(new Set());
+  const orbAlertsReady = useRef(false);
   const [bbSettingsOpen, setBbSettingsOpen] = useState(false);
   const [bbSignals, setBbSignals] = useState<BigBarEmaSignal[]>([]);
   const seenBbIds = useRef<Set<string>>(new Set());
+  const bbAlertsReady = useRef(false);
   const retryCount = useRef(0);
   const pending = useRef<Promise<void> | undefined>(undefined);
   const [wickStatus, setWickStatus] = useState("");
@@ -137,6 +162,7 @@ function FlashControls({
         tab,
         clear: false,
         confirmOrb,
+        orbPro,
         bigBarEma,
         layers,
         structure,
@@ -157,9 +183,30 @@ function FlashControls({
           } else if (r.flashStatus) {
             retryCount.current = 0;
             const info = r.flashInsight;
+            if (info) {
+              setLiveMeta({
+                ema9: info.ema9,
+                ema15: info.ema15,
+                close: info.close,
+              });
+            }
+            if (info?.orbProSignals) {
+              setOrbSignals(info.orbProSignals);
+              setOrbRanges(info.orbProRanges ?? []);
+              if (orbPro.alertsEnabled && orbAlertsReady.current) {
+                for (const s of info.orbProSignals) {
+                  if (!seenOrbIds.current.has(s.id) && s.settlement.outcome === "active") {
+                    notifyOrbProSignal(s);
+                    playOrbProAlertSound(s.side);
+                  }
+                }
+              }
+              orbAlertsReady.current = true;
+              for (const s of info.orbProSignals) seenOrbIds.current.add(s.id);
+            }
             if (info?.bigBarEmaSignals) {
               setBbSignals(info.bigBarEmaSignals);
-              if (bigBarEma.alertsEnabled && seenBbIds.current.size > 0) {
+              if (bigBarEma.alertsEnabled && bbAlertsReady.current) {
                 for (const s of info.bigBarEmaSignals) {
                   if (!seenBbIds.current.has(s.id) && s.settlement.outcome === "active") {
                     notifyBigBarSignal(s);
@@ -167,11 +214,35 @@ function FlashControls({
                   }
                 }
               }
-              seenBbIds.current = new Set(
-                info.bigBarEmaSignals.map((s) => s.id),
-              );
+              bbAlertsReady.current = true;
+              for (const s of info.bigBarEmaSignals) seenBbIds.current.add(s.id);
             }
-            if (!info || !layers.includes("bigbar") || info.resolution > 5) {
+            if (!info || info.resolution > 5) {
+              update(r.flashStatus);
+              return;
+            }
+            if (layers.includes("orb") && orbPro.enabled && info.orbProSummary && !layers.includes("bigbar")) {
+              const sum = info.orbProSummary;
+              const last = info.orbProSignals?.at(-1);
+              const parts = [r.flashStatus];
+              if (last) {
+                parts.unshift(
+                  `ORB ${last.setupKind.toUpperCase()} ${last.side === 1 ? "BUY" : "SELL"} ${last.entry.toFixed(2)}`,
+                  `SL ${last.stop.toFixed(2)}`,
+                  `Target ${last.target.toFixed(2)}`,
+                  `1:${last.rewardRatio}`,
+                  last.grade + (last.highConviction ? " ★HC" : ""),
+                );
+              }
+              if (sum.totalTrades > 0) {
+                parts.push(
+                  `ORB Pro ${sum.totalTrades} trade(s) · P&L ${sum.totalPnl >= 0 ? "+" : ""}${sum.totalPnl.toFixed(1)}`,
+                );
+              }
+              update(parts.join(" · "));
+              return;
+            }
+            if (!layers.includes("bigbar")) {
               update(r.flashStatus);
               return;
             }
@@ -245,7 +316,7 @@ function FlashControls({
       stopped = true;
       clearInterval(timer);
     };
-  }, [tab, send, on, paused, layers, structure, clean, confirmOrb, bigBarEma, restoringWicks]);
+  }, [tab, send, on, paused, layers, structure, clean, confirmOrb, orbPro, bigBarEma, restoringWicks]);
   const [clearing, setClearing] = useState(false);
   return (
     <>
@@ -266,6 +337,12 @@ function FlashControls({
             if (r.ok) {
               setBbSignals([]);
               seenBbIds.current.clear();
+              bbAlertsReady.current = false;
+              setOrbSignals([]);
+              setOrbRanges([]);
+              seenOrbIds.current.clear();
+              orbAlertsReady.current = false;
+              setLiveMeta({});
               retryCount.current = 0;
             }
             update(r.ok ? "Flash drawings cleared" : r.error);
@@ -343,7 +420,7 @@ function FlashControls({
             >
               {name}
             </Button>
-            {key === "orb" && selected && (
+            {key === "orb" && selected && !orbPro.enabled && (
               <Button
                 size="small"
                 className="flash-layer"
@@ -356,6 +433,23 @@ function FlashControls({
                 ORB Confirm
               </Button>
             )}
+            {key === "orb" && selected && (
+              <Button
+                size="small"
+                className="flash-layer"
+                title="Configure Advanced 15m ORB Pro (Breakout + Retest + Momentum + Reversal) & live log"
+                disabled={clearing}
+                aria-pressed={orbSettingsOpen}
+                variant={orbSettingsOpen ? "primary" : undefined}
+                onClick={() => {
+                  setOrbSettingsOpen((v) => !v);
+                  setBbSettingsOpen(false);
+                  setPlaybookOpen(false);
+                }}
+              >
+                ORB Pro
+              </Button>
+            )}
             {key === "bigbar" && selected && (
               <Button
                 size="small"
@@ -364,7 +458,11 @@ function FlashControls({
                 disabled={clearing}
                 aria-pressed={bbSettingsOpen}
                 variant={bbSettingsOpen ? "primary" : undefined}
-                onClick={() => setBbSettingsOpen((v) => !v)}
+                onClick={() => {
+                  setBbSettingsOpen((v) => !v);
+                  setOrbSettingsOpen(false);
+                  setPlaybookOpen(false);
+                }}
               >
                 BB Settings
               </Button>
@@ -382,6 +480,51 @@ function FlashControls({
       >
         S/R &amp; Zones
       </Button>
+      <Button
+        size="small"
+        disabled={clearing}
+        aria-pressed={playbookOpen}
+        className="flash-layer"
+        variant={playbookOpen ? "primary" : undefined}
+        title="Daily Playbook, live Market Regime, IST window & hard risk-rule tracker"
+        onClick={() => {
+          setPlaybookOpen((v) => !v);
+          setOrbSettingsOpen(false);
+          setBbSettingsOpen(false);
+        }}
+      >
+        Playbook
+      </Button>
+      {playbookOpen && (
+        <DailyPlaybookPopover
+          orbSignals={orbSignals}
+          orbRanges={orbRanges}
+          bbSignals={bbSignals}
+          ema9={liveMeta.ema9}
+          ema15={liveMeta.ema15}
+          close={liveMeta.close}
+          onApplyRoutine={(next) => {
+            change({
+              layers: next.layers,
+              orbPro: next.orbPro,
+              bigBarEma: next.bigBarEma,
+            });
+            update("Daily Pro Routine applied · Max 2/day · Lunch skip · 1 SL stop");
+          }}
+          onClose={() => setPlaybookOpen(false)}
+        />
+      )}
+      {orbSettingsOpen && layers.includes("orb") && (
+        <OrbProSettings
+          config={orbPro}
+          signals={orbSignals}
+          ranges={orbRanges}
+          onChange={(patch) =>
+            change({ orbPro: { ...orbPro, ...patch } })
+          }
+          onClose={() => setOrbSettingsOpen(false)}
+        />
+      )}
       {bbSettingsOpen && layers.includes("bigbar") && (
         <BigBarEmaSettings
           config={bigBarEma}
@@ -1189,7 +1332,9 @@ export function Workspace({
   const backtesting = backtestScreen !== "chart";
   const prefs = state.workspace;
   const full = state.window.fullscreen;
-  const panelVisible = prefs.analysisVisible && !full && !backtestRunning;
+  const [chartMax, setChartMax] = useState(false);
+  const panelVisible =
+    prefs.analysisVisible && !full && !chartMax && !backtestRunning;
   const [url, setURL] = useState(active?.url ?? "");
   useEffect(() => {
     for (const id of tabControls.keys())
@@ -1472,6 +1617,7 @@ export function Workspace({
     <div
       className="work"
       data-full={full}
+      data-chart-max={chartMax}
       data-backtest-screen={backtestScreen}
     >
       {backtestRunning && (
@@ -1592,6 +1738,21 @@ export function Workspace({
           </Icon>
         </div>
         <div className="display-controls">
+          <Button
+            size="small"
+            className="max-chart-btn"
+            variant={chartMax ? "primary" : undefined}
+            aria-pressed={chartMax}
+            title={
+              chartMax
+                ? "Show tabs, address bar & telemetry"
+                : "Maximize chart space (hide tabs, address bar & telemetry)"
+            }
+            onClick={() => setChartMax((v) => !v)}
+          >
+            <Maximize2 size={12} />
+            <span>{chartMax ? "Exit Max" : "Max Chart"}</span>
+          </Button>
           {!full && (
             <Icon
               label={
@@ -2043,6 +2204,7 @@ export function Workspace({
             key={backtestTab + (flashReport ? "-flash" : "-angel")}
             flash={flashReport}
             confirmOrb={flashReport && (flashTabs[backtestTab] ?? flashDefaults).confirmOrb}
+            orbPro={flashReport ? (flashTabs[backtestTab] ?? flashDefaults).orbPro : undefined}
             bigBarEma={flashReport ? (flashTabs[backtestTab] ?? flashDefaults).bigBarEma : undefined}
             initialLayers={
               flashReport ? flashTabs[backtestTab]?.layers : undefined

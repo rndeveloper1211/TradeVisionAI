@@ -291,7 +291,7 @@ async function run() {
     join(app.getPath("userData"), "screenshots"),
   );
   const projectRoot = app.isPackaged
-    ? "E:\\TradeVisionAI"
+    ? app.getPath("userData")
     : resolve(__dirname, "../..");
   const reportRoot = testProfile
     ? resolve(testProfile)
@@ -586,7 +586,7 @@ async function run() {
         try {
           const display = await drawFlash(
             capture, command.tab, command.clear, settings.trading.stop, command.layers, command.structure, command.clean,
-            command.focus, undefined, command.confirmOrb, command.bigBarEma,
+            command.focus, undefined, command.confirmOrb, command.bigBarEma, command.orbPro,
           );
           const flashStatus = display?.status;
           if (mode.flash && !flashLogged && !command.clear && flashStatus) {

@@ -3,6 +3,7 @@ import type { Signal } from "./engine";
 import type { BacktestRisk } from "./backtest-risk";
 import type { PremiumBacktestResult } from "./option-backtest";
 import type { BigBarEmaSignal, BigBarEmaSummary } from "./big-bar-ema";
+import type { OrbProRangeInfo, OrbProSignal, OrbProSummary } from "./orb-pro";
 
 export const tradeStrategies = [
   ["orb", "15m ORB"],
@@ -22,6 +23,7 @@ export type TradeLayer = (typeof tradeStrategies)[number][0];
 export type Outcome =
   | "target"
   | "stop"
+  | "breakeven"
   | "ambiguous"
   | "expired"
   | "active"
@@ -30,6 +32,7 @@ export type Outcome =
 export const outcomeText: Record<Outcome, string> = {
   target: "TARGET HIT",
   stop: "SL HIT",
+  breakeven: "BREAKEVEN",
   ambiguous: "AMBIGUOUS",
   expired: "TIME EXIT",
   active: "ACTIVE",
@@ -109,6 +112,9 @@ export type BacktestReport = {
   bigBarChecks?: BigBarCheck[];
   bigBarEmaSignals?: BigBarEmaSignal[];
   bigBarEmaSummary?: BigBarEmaSummary;
+  orbProSignals?: OrbProSignal[];
+  orbProRanges?: OrbProRangeInfo[];
+  orbProSummary?: OrbProSummary;
   markers: number;
   markerIssue?: string;
   risk?: BacktestRisk;

@@ -1,6 +1,26 @@
 import { z } from "zod";
 import { dayOpen, type Candle } from "../chart-strategies";
-import type { Mark } from "../../main/browser/five-minute-patterns";
+
+// Structurally compatible with `Mark` in src/main/browser/five-minute-patterns.ts
+// so shared/ never imports from main/.
+type Mark = {
+  shape:
+    | "rectangle"
+    | "text"
+    | "arrow_up"
+    | "arrow_down"
+    | "trend_line"
+    | "path";
+  points: { time: number; price: number }[];
+  text: string;
+  direction?: "bullish" | "bearish";
+  color?: string;
+  hideText?: boolean;
+  fontSize?: number;
+  dashed?: boolean;
+  extendRight?: boolean;
+  group?: "bigbar";
+};
 
 // ---------------------------------------------------------------------------
 // Config schema (shared by IPC, Flash toolbar, Settings panel & BacktestPanel)
@@ -53,7 +73,23 @@ export const bigBarEmaConfigSchema = z
     lots: z.number().int().min(1).max(50).default(1),
     roundTripFee: z.number().min(0).max(500).default(40),
   })
-  .strict();
+  .strict()
+  .superRefine((cfg, ctx) => {
+    if (cfg.emaFastPeriod >= cfg.emaSlowPeriod) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Fast EMA period must be less than Slow EMA period.",
+        path: ["emaFastPeriod"],
+      });
+    }
+    if (cfg.maxAdx > 0 && cfg.minAdx > cfg.maxAdx) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Min ADX cannot exceed Max ADX.",
+        path: ["minAdx"],
+      });
+    }
+  });
 
 export type BigBarEmaConfig = z.infer<typeof bigBarEmaConfigSchema>;
 
@@ -421,7 +457,12 @@ export function calcATR(bars: readonly Candle[], period = 14): number[] {
           Math.abs(b.low - prev.close),
         )
       : b.high - b.low;
-    if (!Number.isFinite(tr) || tr < 0) continue;
+    if (!Number.isFinite(tr) || tr < 0) {
+      count = 0;
+      sum = 0;
+      atr = NaN;
+      continue;
+    }
     count++;
     if (count < period) {
       sum += tr;
@@ -964,15 +1005,27 @@ function checkTrendAlignment(
     Number.isFinite(pdi) &&
     Number.isFinite(mdi) &&
     (side === 1 ? pdi > mdi : mdi > pdi);
-  if (config.requireDiAlignment && Number.isFinite(pdi) && !diAligned) {
-    return {
-      ...baseFail,
-      emaGapPct,
-      slopeAligned,
-      emaTrendAligned,
-      filterKey: "di",
-      reason: `DI mismatch (+DI ${pdi.toFixed(1)} / -DI ${mdi.toFixed(1)})`,
-    };
+  if (config.requireDiAlignment) {
+    if (!Number.isFinite(pdi) || !Number.isFinite(mdi)) {
+      return {
+        ...baseFail,
+        emaGapPct,
+        slopeAligned,
+        emaTrendAligned,
+        filterKey: "warmup",
+        reason: `Warm-up (+DI/-DI ${config.adxPeriod} ready nahi)`,
+      };
+    }
+    if (!diAligned) {
+      return {
+        ...baseFail,
+        emaGapPct,
+        slopeAligned,
+        emaTrendAligned,
+        filterKey: "di",
+        reason: `DI mismatch (+DI ${pdi.toFixed(1)} / -DI ${mdi.toFixed(1)})`,
+      };
+    }
   }
 
   const supertrendAligned = st === side;
@@ -1497,12 +1550,7 @@ export function summarizeBigBarEmaBacktest(
     winRate: resolved.length ? round2((wins / resolved.length) * 100) : null,
     totalPnl: round2(equity),
     maxDrawdown: round2(maxDrawdown),
-    profitFactor:
-      grossLoss > 0
-        ? round2(grossProfit / grossLoss)
-        : grossProfit > 0
-          ? null
-          : null,
+    profitFactor: grossLoss > 0 ? round2(grossProfit / grossLoss) : null,
     avgR: resolved.length ? round2(totalR / resolved.length) : null,
     highConvictionTrades: hc.length,
     highConvictionWinRate: hc.length
@@ -1560,6 +1608,7 @@ export function runBigBarEmaStrategy(
   let dayHadLoss = false;
   let dayHadWin = false;
   const lastSignalIndexBySide: Record<1 | -1, number> = { 1: -999, [-1]: -999 };
+  let activeTradeEntryTime = -1;
   let activeTradeExitTime = -1;
   let lastTradeLossTime = Number.MAX_SAFE_INTEGER;
   let lastTradeWinTime = Number.MAX_SAFE_INTEGER;
@@ -1574,6 +1623,7 @@ export function runBigBarEmaStrategy(
       dayHadWin = false;
       lastSignalIndexBySide[1] = -999;
       lastSignalIndexBySide[-1] = -999;
+      activeTradeEntryTime = -1;
       activeTradeExitTime = -1;
       lastTradeLossTime = Number.MAX_SAFE_INTEGER;
       lastTradeWinTime = Number.MAX_SAFE_INTEGER;
@@ -1739,7 +1789,8 @@ export function runBigBarEmaStrategy(
       const idx = i + k;
       if (idx >= bars.length) break;
       const cand = bars[idx]!;
-      if (dayOpen(cand.time) !== day) break;
+      const prevCand = bars[idx - 1]!;
+      if (dayOpen(cand.time) !== day || cand.time !== prevCand.time + step) break;
       sawNext = true;
 
       if (config.stopDayAfterLoss && dayHadLoss && cand.time >= lastTradeLossTime) {
@@ -1759,7 +1810,11 @@ export function runBigBarEmaStrategy(
         continue;
       }
 
-      if (activeTradeExitTime > 0 && cand.time <= activeTradeExitTime) {
+      if (
+        activeTradeExitTime > 0 &&
+        cand.time >= activeTradeEntryTime &&
+        cand.time <= activeTradeExitTime
+      ) {
         skipReason = "Previous Big Bar trade active";
         skipKey = "activeTrade";
         continue;
@@ -1801,20 +1856,25 @@ export function runBigBarEmaStrategy(
         signals.push(generated.signal);
         daySignalCount++;
         lastSignalIndexBySide[side] = idx;
+        activeTradeEntryTime = cand.time;
         activeTradeExitTime =
           generated.signal.settlement.exitTime ?? Number.MAX_SAFE_INTEGER;
         if (generated.signal.settlement.outcome === "stop") {
           dayHadLoss = true;
-          lastTradeLossTime =
-            generated.signal.settlement.exitTime ?? cand.time;
+          lastTradeLossTime = Math.min(
+            lastTradeLossTime,
+            generated.signal.settlement.exitTime ?? cand.time,
+          );
         }
         if (
           generated.signal.settlement.points !== undefined &&
           generated.signal.settlement.points > 0
         ) {
           dayHadWin = true;
-          lastTradeWinTime =
-            generated.signal.settlement.exitTime ?? cand.time;
+          lastTradeWinTime = Math.min(
+            lastTradeWinTime,
+            generated.signal.settlement.exitTime ?? cand.time,
+          );
         }
         confirmed = true;
         break;
@@ -2164,7 +2224,7 @@ export function createBigBarEmaController(
       const idx = bars.findIndex((b) => b.time === candle.time);
       if (idx >= 0) bars[idx] = candle;
       else bars.push(candle);
-      if (bars.length > 600) bars = bars.slice(-600);
+      if (bars.length > 1000) bars = bars.slice(-1000);
 
       lastResult = runBigBarEmaStrategy(bars, step, config, levels);
       let newSignal: BigBarEmaSignal | undefined;

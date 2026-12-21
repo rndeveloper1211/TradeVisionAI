@@ -23,7 +23,6 @@ import {
   PanelLeftOpen,
   ShieldCheck,
   Radio,
-  ArrowUpRight,
   CandlestickChart,
   Clock3,
   FlaskConical,
@@ -32,7 +31,8 @@ import { Button } from "../components/ui/button";
 import { terminal, store, type RootState } from "../store/store";
 import { desktop, type Send } from "../services/desktop";
 import { themes } from "../theme/tokens";
-import { Workspace, ist, modes } from "../features/browser/Workspace";
+import { Workspace, ist } from "../features/browser/Workspace";
+import { LandingPage } from "../features/dashboard/LandingPage";
 import { Analysis } from "../features/analysis/Analysis";
 import { Settings, Strategies } from "../features/settings/Settings";
 import "../styles/app.css";
@@ -69,9 +69,16 @@ function App() {
     backtestLock.current = busy;
     setBacktestBusy(busy);
   }, []);
-  const [page, setPage] = useState<Page>("Trading Browser"),
+  const [page, setPage] = useState<Page>("Dashboard"),
     [clock, setClock] = useState(Date.now()),
     [connection, setConnection] = useState("");
+  const startRouted = useRef(false);
+  useEffect(() => {
+    if (!state || startRouted.current) return;
+    startRouted.current = true;
+    // Keep offline synthetic broker test sessions directly on the chart workspace.
+    if (state.offlineBrokerTest) setPage("Trading Browser");
+  }, [state]);
   const send = useCallback<Send>(
     async (command) => {
       try {
@@ -166,7 +173,18 @@ function App() {
   if (!state)
     return (
       <div className="loading-app" role="status">
-        {connection || "Starting TradeVision AI…"}
+        <div className="loading-card">
+          <div className="loading-orb" aria-hidden="true">
+            <Activity size={26} />
+          </div>
+          <strong>
+            TradeVision <em>AI</em>
+          </strong>
+          <span>{connection || "Initializing AI chart workstation…"}</span>
+          <div className="loading-bar" aria-hidden="true">
+            <i />
+          </div>
+        </div>
       </div>
     );
   const style = Object.fromEntries(
@@ -350,42 +368,7 @@ function App() {
         ) : page === "Strategies" ? (
           <Strategies state={state} send={send} />
         ) : page === "Dashboard" ? (
-          <div className="page">
-            <div className="page-head">
-              <div>
-                <div className="eyebrow">WORKSPACE</div>
-                <h1>Dashboard</h1>
-              </div>
-              <Button variant="primary" onClick={() => go("Trading Browser")}>
-                Open Trading Browser <ArrowUpRight size={15} />
-              </Button>
-            </div>
-            <div className="dashboard-metrics">
-              {[
-                ["Screenshots captured", state.scan.total],
-                ["Duplicates skipped", state.scan.skipped],
-                ["Capture mode", modes[state.settings.scanner.mode]],
-                ["Last capture (IST)", ist(state.scan.last)],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <span>{label}</span>
-                  <strong>{value}</strong>
-                </div>
-              ))}
-            </div>
-            <div className="module">
-              <CandlestickChart size={28} />
-              <h2>Chart Scanner</h2>
-              <p>
-                {state.region
-                  ? "Chart region approved"
-                  : "Choose a chart and approve the region to begin."}
-              </p>
-              <Button onClick={() => go("Chart Scanner")}>
-                Capture and Scanning Settings
-              </Button>
-            </div>
-          </div>
+          <LandingPage state={state} clock={clock} onNavigate={go} />
         ) : (
           <div className="page">
             <div className="page-head">

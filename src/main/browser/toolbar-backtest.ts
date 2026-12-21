@@ -41,6 +41,13 @@ import {
   summarizeBigBarEmaBacktest,
   type BigBarEmaSignal,
 } from "../../shared/research/big-bar-ema";
+import {
+  drawOrbProSignal,
+  runOrbProStrategy,
+  summarizeOrbProBacktest,
+  type OrbProRangeInfo,
+  type OrbProSignal,
+} from "../../shared/research/orb-pro";
 import { traceStep, type BacktestTrace } from "./backtest-trace";
 
 type Series = Awaited<ReturnType<typeof readVerifiedChart>>;
@@ -78,6 +85,12 @@ export function backtestPlan(
   const bigBarEmaSignals: BigBarEmaSignal[] | undefined =
     req.layers.includes("bigbar") && req.bigBarEma?.enabled ? [] : undefined;
   let bigBarEmaFilterStats: Record<string, number> = {};
+  const orbProSignals: OrbProSignal[] | undefined =
+    req.layers.includes("orb") && req.orbPro?.enabled ? [] : undefined;
+  const orbProRanges: OrbProRangeInfo[] | undefined = orbProSignals
+    ? []
+    : undefined;
+  let orbProFilterStats: Record<string, number> = {};
   const marks: Mark[] = [];
   const historical: Request = {
     type: "research",
@@ -140,10 +153,6 @@ export function backtestPlan(
         dayFilters,
       );
       for (const s of daySignals) {
-        const outcome =
-          s.settlement.outcome === "breakeven"
-            ? "expired"
-            : s.settlement.outcome;
         trades.push({
           strategy: "Big Bar",
           confirmed: s.confirmed,
@@ -151,13 +160,41 @@ export function backtestPlan(
           entry: s.entry,
           stop: s.stop,
           target: s.target,
-          outcome,
+          outcome: s.settlement.outcome,
           barTime: s.settlement.exitTime,
           exit: s.settlement.exitPrice,
           points: s.settlement.points,
         });
         if (req.draw) {
           marks.push(...drawSignal(s, bars.at(-1)!.time, step));
+        }
+      }
+    }
+    if (orbProSignals && req.orbPro) {
+      const orbResult = runOrbProStrategy(sessionBars, step, req.orbPro);
+      const daySignals = orbResult.signals.filter((s) => s.day === open);
+      const dayRanges = orbResult.ranges.filter((r) => r.day === open);
+      orbProSignals.push(...daySignals);
+      orbProRanges?.push(...dayRanges);
+      orbProFilterStats = mergeFilterStats(
+        orbProFilterStats,
+        orbResult.filterStatsByDay[open],
+      );
+      for (const s of daySignals) {
+        trades.push({
+          strategy: s.strategy,
+          confirmed: s.confirmed,
+          side: s.side,
+          entry: s.entry,
+          stop: s.stop,
+          target: s.target,
+          outcome: s.settlement.outcome,
+          barTime: s.settlement.exitTime,
+          exit: s.settlement.exitPrice,
+          points: s.settlement.points,
+        });
+        if (req.draw) {
+          marks.push(...drawOrbProSignal(s, bars.at(-1)!.time, step));
         }
       }
     }
@@ -174,7 +211,9 @@ export function backtestPlan(
       if (
         !group || !req.layers.some((key) => key === group) ||
         dayOpen(s.confirmed - 1) !== open ||
-        (bigBarEmaSignals && s.strategy === "Big Bar")
+        (bigBarEmaSignals && s.strategy === "Big Bar") ||
+        (orbProSignals &&
+          (s.strategy === "15m ORB" || s.strategy === "15m ORB Reversal"))
       )
         continue;
       // Index R:R is a backtest-only override; never mutate toolbar signals.
@@ -251,6 +290,16 @@ export function backtestPlan(
           bigBarEmaSummary: summarizeBigBarEmaBacktest(
             bigBarEmaSignals,
             bigBarEmaFilterStats,
+          ),
+        }
+      : {}),
+    ...(orbProSignals
+      ? {
+          orbProSignals,
+          orbProRanges,
+          orbProSummary: summarizeOrbProBacktest(
+            orbProSignals,
+            orbProFilterStats,
           ),
         }
       : {}),
@@ -540,6 +589,19 @@ export async function runChartBacktest(
         );
         report.bigBarEmaSummary = summarizeBigBarEmaBacktest(
           report.bigBarEmaSignals,
+          mergedFilters,
+        );
+      }
+      if (plan.report.orbProSignals) {
+        (report.orbProSignals ??= []).push(...plan.report.orbProSignals);
+        if (plan.report.orbProRanges)
+          (report.orbProRanges ??= []).push(...plan.report.orbProRanges);
+        const mergedFilters = mergeFilterStats(
+          report.orbProSummary?.filterStats,
+          plan.report.orbProSummary?.filterStats,
+        );
+        report.orbProSummary = summarizeOrbProBacktest(
+          report.orbProSignals,
           mergedFilters,
         );
       }

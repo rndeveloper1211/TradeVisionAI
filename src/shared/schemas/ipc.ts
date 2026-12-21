@@ -30,6 +30,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("flashDraw"),
     confirmOrb: z.boolean().optional(),
+    orbPro: chartBacktestRequest.shape.orbPro,
     bigBarEma: chartBacktestRequest.shape.bigBarEma,
     tab: id,
     clear: z.boolean(),

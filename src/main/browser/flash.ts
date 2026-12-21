@@ -13,6 +13,12 @@ import {
   summarizeBigBarEmaBacktest,
   type BigBarEmaConfig,
 } from "../../shared/research/big-bar-ema";
+import {
+  buildOrbProMarks,
+  runOrbProStrategy,
+  summarizeOrbProBacktest,
+  type OrbProConfig,
+} from "../../shared/research/orb-pro";
 import { bigBarMarker } from "./price-action";
 import type { IndexScanner } from "../indices/scanner";
 import { flashReference } from "./toolbar-backtest";
@@ -123,6 +129,7 @@ export function flashMarks(
   clean = true,
   options: {
     confirmOrb?: boolean;
+    orbPro?: OrbProConfig;
     bigBarEma?: BigBarEmaConfig;
     reference?: Candle[];
     problem?: string;
@@ -226,7 +233,12 @@ export function flashMarks(
     // Show only the latest session's opening bands, starting once the
     // opening range is known. Retain the historical signal markers.
     const orb = run.zones.find((z) => z.name === "ORB");
-    if (orb && layers.includes("orb") && start === dayOpen(latest.time)) {
+    if (
+      orb &&
+      layers.includes("orb") &&
+      !options.orbPro?.enabled &&
+      start === dayOpen(latest.time)
+    ) {
       const first = visible.find((b) => b.time >= start + 900);
       const band = (orb.high - orb.low) * orbBandFraction;
       if (first && first.time < latest.time && band > 0) {
@@ -281,10 +293,21 @@ export function flashMarks(
           });
       }
     }
-    const sessionSignals =
-      layers.includes("bigbar") && options.bigBarEma?.enabled
-        ? run.signals.filter((s) => s.strategy !== "Big Bar")
-        : run.signals;
+    const sessionSignals = run.signals.filter((s) => {
+      if (
+        layers.includes("bigbar") &&
+        options.bigBarEma?.enabled &&
+        s.strategy === "Big Bar"
+      )
+        return false;
+      if (
+        layers.includes("orb") &&
+        options.orbPro?.enabled &&
+        (s.strategy === "15m ORB" || s.strategy === "15m ORB Reversal")
+      )
+        return false;
+      return true;
+    });
     for (const s of sessionSignals) {
       const t = s.confirmed - step;
       if (t < view.from || t > view.to) continue;
@@ -388,10 +411,54 @@ export function flashMarks(
         entry: s.entry,
         stop: s.stop,
         target: s.target,
-        outcome:
-          s.settlement.outcome === "breakeven"
-            ? "expired"
-            : s.settlement.outcome,
+        outcome: s.settlement.outcome,
+        exit: s.settlement.exitPrice,
+        exitBar: s.settlement.exitTime,
+        points: s.settlement.points,
+        ema9: s.emaFast,
+        ema15: s.emaSlow,
+      });
+    }
+  }
+  if (
+    layers.includes("orb") &&
+    options.orbPro?.enabled &&
+    (primary === 1 || primary === 5) &&
+    context.length
+  ) {
+    const orbResult = runOrbProStrategy(context, step, options.orbPro);
+    const activeDay = dayOpen(latest.time);
+    paths.push(
+      ...buildOrbProMarks(
+        context,
+        orbResult,
+        view.from,
+        view.to,
+        step,
+        options.orbPro.showKeyLevels,
+      ),
+    );
+    insight.orbProSignals = orbResult.signals.filter(
+      (s) => s.day === activeDay || s.entryBarTime >= view.from,
+    );
+    insight.orbProRanges = orbResult.ranges.filter(
+      (r) => r.day === activeDay || r.to >= view.from,
+    );
+    insight.orbProSummary = summarizeOrbProBacktest(
+      insight.orbProSignals,
+      orbResult.filterStats,
+    );
+    for (const s of orbResult.signals) {
+      if (s.entryBarTime < view.from || s.entryBarTime > view.to) continue;
+      picks.push({
+        id: s.id,
+        strategy: s.strategy,
+        side: s.side,
+        confirmed: s.confirmed,
+        entry: s.entry,
+        stop: s.stop,
+        target: s.target,
+        outcome: s.settlement.outcome,
         exit: s.settlement.exitPrice,
         exitBar: s.settlement.exitTime,
         points: s.settlement.points,
@@ -412,7 +479,10 @@ export function flashMarks(
     picks.find((p) => p.id === options.focus)?.id ??
     (move ? move.strategy + "/" + move.confirmed : picks.at(-1)?.id);
   const zoom = Math.min(1.5, Math.max(0.4, options.zoom ?? 1));
-  const confirmation = flashOrbChecks(orbChecks, visible, step, clean);
+  const confirmation =
+    layers.includes("orb") && options.orbPro?.enabled
+      ? { marks: [] as Mark[], detail: "" }
+      : flashOrbChecks(orbChecks, visible, step, clean);
   paths.push(...confirmation.marks);
   if (clean) {
     const presentation = cleanFlash(
@@ -544,6 +614,7 @@ export async function drawFlash(
   scanner?: Pick<IndexScanner, "researchHistory" | "flashSession">,
   confirmOrb = false,
   bigBarEma?: BigBarEmaConfig,
+  orbPro?: OrbProConfig,
 ): Promise<Display | undefined> {
   let current: Awaited<ReturnType<Capture["verify"]>> | undefined;
   let lastErr: unknown;
@@ -578,6 +649,7 @@ export async function drawFlash(
     clean,
     revision,
     confirmOrb,
+    orbPro,
     bigBarEma,
     focus,
     zoom,
@@ -657,6 +729,7 @@ export async function drawFlash(
     }
     plan = flashMarks(raw, now, stop, layers, structure, clean, {
       confirmOrb,
+      orbPro,
       bigBarEma,
       zoom,
       reference,

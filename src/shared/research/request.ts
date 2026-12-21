@@ -3,6 +3,7 @@ import { indices, type Index } from "../indices";
 import { parameters } from "./config";
 import { backtestModeSchema, backtestRiskSchema } from "./backtest-risk";
 import { bigBarEmaConfigSchema } from "./big-bar-ema";
+import { orbProConfigSchema } from "./orb-pro";
 import type { Run } from "./engine";
 import type { compareBars, Candle } from "../chart-strategies";
 const toolbarLayer = z.enum([
@@ -29,6 +30,7 @@ export const researchRequest = z
     paper: z.boolean().optional(),
     toolbar: z.literal(true).optional(),
     confirmOrb: z.boolean().optional(),
+    orbPro: orbProConfigSchema.optional(),
     bigBarEma: bigBarEmaConfigSchema.optional(),
     precisionSweep: z.boolean().optional(),
     showHistory: z.boolean().optional(),
@@ -83,6 +85,7 @@ export const chartBacktestRequest = z
     type: z.literal("chartBacktest"),
     flashHistory: z.enum(["chart", "indstocks"]).optional(),
     confirmOrb: z.boolean().optional(),
+    orbPro: orbProConfigSchema.optional(),
     bigBarEma: bigBarEmaConfigSchema.optional(),
     mode: backtestModeSchema.optional(),
     risk: backtestRiskSchema.optional(),

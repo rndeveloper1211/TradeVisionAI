@@ -6,6 +6,11 @@ import type {
   BigBarEmaSignal,
   BigBarEmaSummary,
 } from "./big-bar-ema";
+import type {
+  OrbProRangeInfo,
+  OrbProSignal,
+  OrbProSummary,
+} from "./orb-pro";
 
 export type FlashPick = {
   id: string;
@@ -49,6 +54,9 @@ export type FlashInsight = {
   bigBarEmaSignals?: BigBarEmaSignal[];
   bigBarEmaSetups?: BigBarEmaSetup[];
   bigBarEmaSummary?: BigBarEmaSummary;
+  orbProSignals?: OrbProSignal[];
+  orbProRanges?: OrbProRangeInfo[];
+  orbProSummary?: OrbProSummary;
   sma9?: number;
   ema9?: number;
   ema15?: number;
