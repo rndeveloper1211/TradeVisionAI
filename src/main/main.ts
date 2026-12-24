@@ -6,9 +6,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dailySchema } from "../shared/daily-trade";
 import { loadIndChart } from "./indices/ind-chart";
 import { drawFlash, flashWickZoom, showFlashWicks } from "./browser/flash";
+import { drawFibV3 } from "./browser/fib-v3";
 import { research, plotStructure } from "./browser/research";
 import { plotViewportHistory } from "./browser/viewport-history";
 import { runChartBacktest } from "./browser/toolbar-backtest";
+import { restrictFlashBacktest } from "../shared/research/request";
 import { traceStep, type BacktestTraceEntry } from "./browser/backtest-trace";
 import { saveBacktestRun } from "./storage/backtest-reports";
 import { configSchema, defaults as indexDefaults } from "../shared/indices";
@@ -561,6 +563,28 @@ async function run() {
       return { ok: true, diagnostics: await indexScanner.diagnostics(command.test) };
     if (!["state", "bounds"].includes(command.type)) error = "";
     switch (command.type) {
+      case "fibV3Draw": {
+        if (plotting) throw Error("Chart busy. Retry shortly.");
+        plotting = true;
+        try {
+          const notify = command.alerts && Notification.isSupported()
+            ? (symbol: string, message: string) => {
+                const study = "profile" in command.config
+                  ? command.config.profile === "pulseCombined"
+                    ? "Combined Fib · Paper"
+                    : command.config.profile === "pulseV42"
+                      ? "V4.2 EMA + Fib Enhanced"
+                      : "FibPulse Pro 9/21"
+                  : "Fib V3 Clean";
+                new Notification({ title: study + " · " + symbol, body: message }).show();
+              }
+            : undefined;
+          const fibV3 = await drawFibV3(capture, command.tab, command.clear, command.config, notify);
+          return { ok: true, fibV3 };
+        } finally {
+          plotting = false;
+        }
+      }
       case "flashWicks": {
         if (plotting) throw Error("Chart busy. Retry shortly.");
         plotting = true;
@@ -585,8 +609,8 @@ async function run() {
         plotting=true;
         try {
           const display = await drawFlash(
-            capture, command.tab, command.clear, settings.trading.stop, command.layers, command.structure, command.clean,
-            command.focus, undefined, command.confirmOrb, command.bigBarEma, command.orbPro,
+            capture, command.tab, command.clear, settings.trading.stop, command.layers, command.clean,
+            command.focus, undefined, command.confirmOrb, command.orbPro, command.autoFib, command.fibOnly,
           );
           const flashStatus = display?.status;
           if (mode.flash && !flashLogged && !command.clear && flashStatus) {
@@ -612,9 +636,10 @@ async function run() {
         if (plotting) throw Error("Chart scan in progress. Retry the backtest.");
         plotting = true;
         const started = Date.now();
-        const effective = command.mode && !command.clear
-          ? { ...command, risk: command.risk ?? settings.backtestRisk, draw: option ? false : command.draw }
-          : command;
+        const request = restrictFlashBacktest(command);
+        const effective = request.mode && !request.clear
+          ? { ...request, risk: request.risk ?? settings.backtestRisk, draw: option ? false : request.draw }
+          : request;
         const trace: BacktestTraceEntry[] = [];
         const save = async (chartBacktest?: Awaited<ReturnType<typeof runChartBacktest>>) => {
           if (command.clear) return {};
@@ -632,7 +657,7 @@ async function run() {
           const chartBacktest = await runChartBacktest(effective, capture, entry => trace.push(entry), indexScanner);
           if (option && chartBacktest) {
             chartBacktest.premium = await traceStep(entry => trace.push(entry), "premium-history",
-              () => indexScanner.historicalPremiumBacktest(chartBacktest, effective.risk ?? settings.backtestRisk, command.layers),
+              () => indexScanner.historicalPremiumBacktest(chartBacktest, effective.risk ?? settings.backtestRisk, effective.layers),
               undefined, result => ({
                 verifiedSessions: result.coverage.filter(day => day.status === "verified").length,
                 trades: result.trades.filter(row => row.points !== undefined).length,

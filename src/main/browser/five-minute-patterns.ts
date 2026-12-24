@@ -480,6 +480,7 @@ export type Mark = {
   color?: string;
   hideText?: boolean;
   fontSize?: number;
+  fillOpacity?: number;
   dashed?: boolean;
   extendRight?: boolean;
   group?: ToolbarLayer;
@@ -680,6 +681,7 @@ export async function syncLayer(
     | "backtest"
     | "smoke"
     | "structure"
+    | "fib-v3"
     | PriceMode,
   access: typeof chartAccess,
   marks: Mark[],
@@ -687,14 +689,17 @@ export async function syncLayer(
   resolution: string,
   viewport?: { from: number; to: number },
   flash = false,
+  keepVerifiedMarks = false,
 ) {
   const { chart, fvg } = access();
+  const failed = { drawings: 0, arrows: 0 };
   const verifyGeometry =
     layer === "research" ||
     layer === "structure" ||
     layer === "history" ||
     layer === "backtest" ||
-    layer === "smoke";
+    layer === "smoke" ||
+    layer === "fib-v3";
   const check = (checkView = true) => {
     if (
       chart.symbol() !== symbol ||
@@ -722,6 +727,7 @@ export async function syncLayer(
       historyWatch?: number;
       backtestWatch?: number;
       smokeWatch?: number;
+      fibV3Watch?: number;
     };
     const timer =
       layer === "research"
@@ -732,7 +738,7 @@ export async function syncLayer(
             ? "backtestWatch"
             : layer === "smoke"
               ? "smokeWatch"
-              : "structureWatch";
+              : layer === "fib-v3" ? "fibV3Watch" : "structureWatch";
     window.clearInterval(registry[timer]);
     if (marks.length) {
       registry[timer] = window.setInterval(() => {
@@ -763,6 +769,7 @@ export async function syncLayer(
       m.color,
       m.hideText,
       m.fontSize,
+      m.fillOpacity,
       m.dashed,
       m.extendRight,
       m.group,
@@ -827,69 +834,81 @@ export async function syncLayer(
     if (existing.has(k)) continue;
     const { points, shape, direction } = mark;
     const up = direction === "bullish";
-    const id =
-      shape === "path" || (shape === "trend_line" && verifyGeometry)
-        ? await chart.createMultipointShape?.(points, {
-            shape,
-            text: "",
-            disableSave: true,
-            overrides: {
-              linecolor:
-                mark.color ??
-                (mark.text === "EMA 9" || mark.text === "Fast EMA"
-                  ? "#2563eb"
-                  : shape === "trend_line"
-                    ? "#9673cb"
-                    : "#f97316"),
-              linewidth: flash ? 1 : 2,
-              linestyle: mark.dashed ? 2 : 0,
-              extendRight: Boolean(mark.extendRight),
-              showLabel: false,
-            },
-          })
-        : shape === "rectangle"
+    let id: string | undefined;
+    try {
+      id =
+        shape === "path" || (shape === "trend_line" && verifyGeometry)
           ? await chart.createMultipointShape?.(points, {
               shape,
               text: "",
               disableSave: true,
               overrides: {
-                color: mark.color ?? (up ? "#169579" : "#d45c65"),
-                backgroundColor: mark.color
-                  ? "rgba(" +
-                    [1, 3, 5]
-                      .map((i) => parseInt(mark.color!.slice(i, i + 2), 16))
-                      .join(",") +
-                    (flash ? ",0.055)" : ",0.10)")
-                  : up
-                    ? "rgba(22,149,121,0.10)"
-                    : "rgba(212,92,101,0.10)",
-                fillBackground: true,
-                linewidth: 1,
+                linecolor:
+                  mark.color ??
+                  (mark.text === "EMA 9" || mark.text === "Fast EMA"
+                    ? "#2563eb"
+                    : shape === "trend_line"
+                      ? "#9673cb"
+                      : "#f97316"),
+                linewidth: flash ? 1 : 2,
+                linestyle: mark.dashed ? 2 : 0,
+                extendRight: Boolean(mark.extendRight),
                 showLabel: false,
-                extendRight: false,
-                extendLeft: false,
               },
             })
-          : shape === "text"
-            ? await chart.createShape(points[0]!, {
+          : shape === "rectangle"
+            ? await chart.createMultipointShape?.(points, {
                 shape,
-                text: mark.text,
+                text: "",
                 disableSave: true,
                 overrides: {
-                  color: mark.color ?? "#c47c12",
-                    fontsize: mark.fontSize ?? 10,
-                  bold: true,
+                  color: mark.color ?? (up ? "#169579" : "#d45c65"),
+                  backgroundColor: mark.color
+                    ? "rgba(" +
+                      [1, 3, 5]
+                        .map((i) => parseInt(mark.color!.slice(i, i + 2), 16))
+                        .join(",") +
+                      (mark.fillOpacity !== undefined
+                        ? "," + mark.fillOpacity + ")"
+                        : flash ? ",0.055)" : ",0.10)")
+                    : up
+                      ? "rgba(22,149,121,0.10)"
+                      : "rgba(212,92,101,0.10)",
+                  fillBackground: true,
+                  linewidth: 1,
+                  showLabel: false,
+                  extendRight: false,
+                  extendLeft: false,
                 },
               })
-            : shape === "arrow_up" || shape === "arrow_down"
+            : shape === "text"
               ? await chart.createShape(points[0]!, {
                   shape,
-                  text: layer === "fvg" || mark.hideText ? "" : mark.text,
+                  text: mark.text,
                   disableSave: true,
-                  ...(mark.color ? { overrides: { color: mark.color } } : {}),
+                  overrides: {
+                    color: mark.color ?? "#c47c12",
+                      fontsize: mark.fontSize ?? 10,
+                    bold: true,
+                  },
                 })
-              : undefined;
-    if (!id) throw Error("Cannot draw " + layer + " on this chart.");
+              : shape === "arrow_up" || shape === "arrow_down"
+                ? await chart.createShape(points[0]!, {
+                    shape,
+                    text: layer === "fvg" || mark.hideText ? "" : mark.text,
+                    disableSave: true,
+                    ...(mark.color ? { overrides: { color: mark.color } } : {}),
+                  })
+                : undefined;
+    } catch (error) {
+      if (!keepVerifiedMarks) throw error;
+    }
+    if (!id) {
+      if (!keepVerifiedMarks) throw Error("Cannot draw " + layer + " on this chart.");
+      failed.drawings++;
+      if (shape === "arrow_up" || shape === "arrow_down") failed.arrows++;
+      continue;
+    }
     fvg.set(id, {
       layer,
       group: mark.group,
@@ -898,15 +917,27 @@ export async function syncLayer(
       current: true,
     });
     check();
-    const actual = chart.getShapeById(id).getPoints();
-    if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
-    if (verifyGeometry && !aligned(id, mark)) {
-      chart.getShapeById(id).setProperties?.({ visible: false });
+    try {
+      const actual = chart.getShapeById(id).getPoints();
+      if (!actual.length) throw Error("Cannot verify " + layer + " drawing.");
+      if (verifyGeometry && !aligned(id, mark))
+        throw Error("Chart drawing coordinates do not match the reference.");
+    } catch (error) {
       fvg.get(id)!.key = "misaligned";
-      throw Error("Chart drawing coordinates do not match the reference.");
+      if (chart.removeEntity) {
+        chart.removeEntity(id);
+        fvg.delete(id);
+      } else {
+        chart.getShapeById(id).setProperties?.({ visible: false });
+      }
+      if (!keepVerifiedMarks) throw error;
+      failed.drawings++;
+      if (shape === "arrow_up" || shape === "arrow_down") failed.arrows++;
+      continue;
     }
     existing.add(k);
   }
+  return failed;
 }
 
 async function plotPatternMark(

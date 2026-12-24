@@ -1,32 +1,22 @@
 import { Candle, IndWatch } from "./IndWatch";
 import { BacktestPanel } from "./BacktestPanel";
-import {
-  BigBarEmaSettings,
-  notifyBigBarSignal,
-  playBigBarAlertSound,
-} from "./BigBarEmaPanel";
+import { FibV3Controls } from "./FibV3Controls";
 import {
   OrbProSettings,
   notifyOrbProSignal,
   playOrbProAlertSound,
 } from "./OrbProPanel";
-import { DailyPlaybookPopover } from "./DailyPlaybook";
-import {
-  defaultBigBarEmaConfig,
-  type BigBarEmaConfig,
-  type BigBarEmaSignal,
-} from "../../../shared/research/big-bar-ema";
 import {
   defaultOrbProConfig,
-  type OrbProConfig,
+  orbProConfigSchema,
   type OrbProRangeInfo,
   type OrbProSignal,
+  type OrbProSkippedSetup,
 } from "../../../shared/research/orb-pro";
 import { restoreBacktestViewport, type ChartLayout } from "./backtest-layout";
 import { flushSync } from "react-dom";
 import type { CandleFeed } from "../../../shared/schemas/ipc";
 import {
-  Fragment,
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -73,8 +63,8 @@ import type {
   Request as ResearchRequest,
 } from "../../../shared/research/request";
 import { dayOpen } from "../../../shared/chart-strategies";
-import { trendDirection } from "../../../shared/research/big-bar";
-import { bigBarLabels, bigBarStatus, orbConfirmDescription, orbDescription, tradeStrategies } from "../../../shared/research/toolbar-backtest";
+import type { OrbAutoBacktest } from "../../../shared/research/flash";
+import { orbConfirmDescription, orbDescription } from "../../../shared/research/toolbar-backtest";
 import { captureLabels } from "../../../shared/types/capture";
 import {
   analysisWidths,
@@ -101,18 +91,33 @@ const isFlash = (url?: string) =>
   /^https:\/\/www\.indmoney\.com\/indstocks\/app\/flash\/(?:nifty-50|bank-nifty|nifty-bank|finnifty|midcpnifty|sensex|bankex)\/?$/i.test(
     url,
   );
+const orbProStorageKey = "tradevision.flash.orbPro";
+
+function loadOrbProSettings() {
+  try {
+    const saved = localStorage.getItem(orbProStorageKey);
+    if (saved) {
+      const config = orbProConfigSchema.safeParse(JSON.parse(saved));
+      if (config.success) return { ...config.data, rangeMinutes: 15 as const };
+    }
+  } catch {
+    // A disabled store or invalid saved value can use the default settings.
+  }
+  return defaultOrbProConfig;
+}
+
 const flashDefaults = {
   on: true,
   confirmOrb: true,
+  autoFib: true,
   clean: true,
-  layers: tradeStrategies.map(([key]) => key),
-  structure: true,
-  orbPro: defaultOrbProConfig as OrbProConfig,
-  bigBarEma: defaultBigBarEmaConfig as BigBarEmaConfig,
+  orbSelected: true,
+  orbPro: loadOrbProSettings(),
 };
 type FlashState = typeof flashDefaults;
 function FlashControls({
   tab,
+  fibOnly,
   send,
   paused,
   config,
@@ -122,27 +127,21 @@ function FlashControls({
   send: Send;
   paused: boolean;
   config: FlashState;
+  fibOnly: boolean;
   change: (patch: Partial<FlashState>) => void;
 }) {
-  const { on, layers, structure, clean, confirmOrb, orbPro, bigBarEma } = config;
+  const { on, orbSelected, clean, confirmOrb, autoFib, orbPro } = config;
   const [status, update] = useState(
-    "Select regular candles · 1m/5m for strategies",
+    "Select a 1m or 5m candle chart for 15m ORB",
   );
-  const [playbookOpen, setPlaybookOpen] = useState(false);
-  const [liveMeta, setLiveMeta] = useState<{
-    ema9?: number;
-    ema15?: number;
-    close?: number;
-  }>({});
   const [orbSettingsOpen, setOrbSettingsOpen] = useState(false);
+  const [orbHistory, setOrbHistory] = useState<OrbAutoBacktest>();
+  const [orbVwap, setOrbVwap] = useState<number>();
+  const [orbSkipped, setOrbSkipped] = useState<OrbProSkippedSetup[]>([]);
   const [orbSignals, setOrbSignals] = useState<OrbProSignal[]>([]);
   const [orbRanges, setOrbRanges] = useState<OrbProRangeInfo[]>([]);
   const seenOrbIds = useRef<Set<string>>(new Set());
   const orbAlertsReady = useRef(false);
-  const [bbSettingsOpen, setBbSettingsOpen] = useState(false);
-  const [bbSignals, setBbSignals] = useState<BigBarEmaSignal[]>([]);
-  const seenBbIds = useRef<Set<string>>(new Set());
-  const bbAlertsReady = useRef(false);
   const retryCount = useRef(0);
   const pending = useRef<Promise<void> | undefined>(undefined);
   const [wickStatus, setWickStatus] = useState("");
@@ -153,24 +152,28 @@ function FlashControls({
     return () => clearTimeout(timer);
   }, [wickStatus]);
   useEffect(() => {
+    setOrbHistory(undefined);
+    setOrbVwap(undefined);
     if (!on || paused || restoringWicks) return;
     let stopped = false;
     const draw = () => {
       if (pending.current) return;
       pending.current = send({
         type: "flashDraw",
+        fibOnly,
         tab,
         clear: false,
         confirmOrb,
+        autoFib,
         orbPro,
-        bigBarEma,
-        layers,
-        structure,
+        layers: orbSelected ? ["orb"] : [],
         clean,
       })
         .then((r) => {
           if (stopped) return;
           if (!r.ok) {
+            setOrbHistory(undefined);
+            setOrbVwap(undefined);
             if (/chart page is unavailable/i.test(r.error)) {
               retryCount.current++;
               update(
@@ -183,19 +186,20 @@ function FlashControls({
           } else if (r.flashStatus) {
             retryCount.current = 0;
             const info = r.flashInsight;
-            if (info) {
-              setLiveMeta({
-                ema9: info.ema9,
-                ema15: info.ema15,
-                close: info.close,
-              });
-            }
+            setOrbHistory(info?.orbAutoBacktest);
+            setOrbVwap(info?.orbProVwap);
+            setOrbSignals(info?.orbProSignals ?? []);
+            setOrbSkipped(info?.orbProSkippedSetups ?? []);
+            setOrbRanges(info?.orbProRanges ?? []);
             if (info?.orbProSignals) {
-              setOrbSignals(info.orbProSignals);
-              setOrbRanges(info.orbProRanges ?? []);
               if (orbPro.alertsEnabled && orbAlertsReady.current) {
                 for (const s of info.orbProSignals) {
-                  if (!seenOrbIds.current.has(s.id) && s.settlement.outcome === "active") {
+                  if (
+                    s.day === dayOpen(Date.now() / 1000) &&
+                    s.entryBarTime === info.last &&
+                    !seenOrbIds.current.has(s.id) &&
+                    s.settlement.outcome === "active"
+                  ) {
                     notifyOrbProSignal(s);
                     playOrbProAlertSound(s.side);
                   }
@@ -204,24 +208,11 @@ function FlashControls({
               orbAlertsReady.current = true;
               for (const s of info.orbProSignals) seenOrbIds.current.add(s.id);
             }
-            if (info?.bigBarEmaSignals) {
-              setBbSignals(info.bigBarEmaSignals);
-              if (bigBarEma.alertsEnabled && bbAlertsReady.current) {
-                for (const s of info.bigBarEmaSignals) {
-                  if (!seenBbIds.current.has(s.id) && s.settlement.outcome === "active") {
-                    notifyBigBarSignal(s);
-                    playBigBarAlertSound(s.side);
-                  }
-                }
-              }
-              bbAlertsReady.current = true;
-              for (const s of info.bigBarEmaSignals) seenBbIds.current.add(s.id);
-            }
-            if (!info || info.resolution > 5) {
+            if (!info || info.resolution > 5 || (fibOnly && clean && info.resolution === 5)) {
               update(r.flashStatus);
               return;
             }
-            if (layers.includes("orb") && orbPro.enabled && info.orbProSummary && !layers.includes("bigbar")) {
+            if (orbSelected && orbPro.enabled && info.orbProSummary) {
               const sum = info.orbProSummary;
               const last = info.orbProSignals?.at(-1);
               const parts = [r.flashStatus];
@@ -239,67 +230,15 @@ function FlashControls({
                   `ORB Pro ${sum.totalTrades} trade(s) · P&L ${sum.totalPnl >= 0 ? "+" : ""}${sum.totalPnl.toFixed(1)}`,
                 );
               }
-              update(parts.join(" · "));
-              return;
-            }
-            if (!layers.includes("bigbar")) {
-              update(r.flashStatus);
-              return;
-            }
-            if (bigBarEma.enabled && info.bigBarEmaSummary) {
-              const sum = info.bigBarEmaSummary;
-              const last = info.bigBarEmaSignals?.at(-1);
-              const parts = [r.flashStatus];
-              if (info.ema9 !== undefined && info.ema15 !== undefined) {
-                parts.push(
-                  `EMA ${bigBarEma.emaFastPeriod} ${info.ema9.toFixed(2)}`,
-                  `EMA ${bigBarEma.emaSlowPeriod} ${info.ema15.toFixed(2)}`,
-                );
-              }
-              if (last) {
-                const dir = last.side === 1 ? "BUY" : "SELL";
-                parts.unshift(
-                  `${dir} ${last.entry.toFixed(2)}`,
-                  `SL ${last.stop.toFixed(2)}`,
-                  `Target ${last.target.toFixed(2)}`,
-                  `1:${last.rewardRatio}`,
-                  last.grade + (last.highConviction ? " ★HC" : ""),
-                );
-              }
-              if (sum.totalTrades > 0) {
-                parts.push(
-                  `BB+EMA ${sum.totalTrades} trade(s) · P&L ${sum.totalPnl >= 0 ? "+" : ""}${sum.totalPnl.toFixed(1)}`,
-                );
+              if (orbPro.vwapConfirmation !== "off") {
+                parts.push(info.orbProVwap === undefined
+                  ? "VWAP unavailable"
+                  : `VWAP ${info.orbProVwap.toFixed(2)}`);
               }
               update(parts.join(" · "));
               return;
             }
-            const { sma9, ema9, ema15, lastBigBar } = info;
-            const parts = [r.flashStatus];
-            if (info.problem) parts.push(info.problem);
-            else if (sma9 !== undefined && ema9 !== undefined && ema15 !== undefined) {
-              const trend = trendDirection({ sma9, ema9, ema15 });
-              parts.push(
-                "Latest MA " + trend,
-                "SMA 9 " + sma9.toFixed(2),
-                "EMA 9 " + ema9.toFixed(2),
-                "EMA 15 " + ema15.toFixed(2),
-              );
-            } else parts.push(info.excluded ? "Check session data" : "MA warm-up");
-            if (lastBigBar) {
-              const stamp = (t: number) => new Date((t + 19800) * 1000)
-                .toISOString().slice(5, 16).replace("T", " ");
-              parts.unshift(
-                bigBarLabels[lastBigBar.status] + (lastBigBar.side === 1 ? " Long" : " Short"),
-                "Setup close " + stamp(lastBigBar.setupClose) + " IST · " + lastBigBar.close.toFixed(2),
-                bigBarStatus(lastBigBar) + (lastBigBar.confirmed ? " " + stamp(lastBigBar.confirmed).slice(-5) + " IST" : ""),
-                "Candle " + stamp(lastBigBar.setup).slice(-5),
-                "Prior MA " + lastBigBar.priorTrend,
-                lastBigBar.rangeMultiple.toFixed(2) + "× median",
-                lastBigBar.bodyPercent.toFixed(1) + "% body",
-              );
-            }
-            update(parts.join(" · "));
+            update(info.problem ? r.flashStatus + " · " + info.problem : r.flashStatus);
           }
         })
         .finally(() => {
@@ -316,7 +255,7 @@ function FlashControls({
       stopped = true;
       clearInterval(timer);
     };
-  }, [tab, send, on, paused, layers, structure, clean, confirmOrb, orbPro, bigBarEma, restoringWicks]);
+  }, [tab, send, on, paused, orbSelected, clean, confirmOrb, autoFib, orbPro, restoringWicks, fibOnly]);
   const [clearing, setClearing] = useState(false);
   return (
     <>
@@ -335,14 +274,11 @@ function FlashControls({
             await pending.current;
             const r = await send({ type: "flashDraw", tab, clear: true });
             if (r.ok) {
-              setBbSignals([]);
-              seenBbIds.current.clear();
-              bbAlertsReady.current = false;
               setOrbSignals([]);
+              setOrbSkipped([]);
               setOrbRanges([]);
               seenOrbIds.current.clear();
               orbAlertsReady.current = false;
-              setLiveMeta({});
               retryCount.current = 0;
             }
             update(r.ok ? "Flash drawings cleared" : r.error);
@@ -382,7 +318,7 @@ function FlashControls({
             disabled={clearing}
             title={
               simple
-                ? "Group nearby signals and show the latest setup"
+                ? fibOnly ? "Show FibPulse without Flash drawings" : "Group nearby signals and show the latest setup"
                 : "Show individual arrows, labels and recent setups"
             }
             onClick={() => change({ clean: simple })}
@@ -391,153 +327,81 @@ function FlashControls({
           </button>
         ))}
       </div>
-      {tradeStrategies.map(([key, name]) => {
-        const selected = layers.includes(key);
-        return (
-          <Fragment key={key}>
-            <Button
-              size="small"
-              className="flash-layer"
-              title={
-                key === "orb"
-                  ? confirmOrb
-                    ? orbConfirmDescription
-                    : orbDescription
-                  : key === "bigbar"
-                    ? "Big Bar Pro · EMA 9/15 + EMA 50 + ADX(14) + Supertrend(10,3) · min Grade A · strong close confirm · max 2/day · stop after 1 SL"
-                    : undefined
-              }
-              disabled={clearing}
-              aria-pressed={selected}
-              variant={selected ? "primary" : undefined}
-              onClick={() =>
-                change({
-                  layers: selected
-                    ? layers.filter((k) => k !== key)
-                    : [...layers, key],
-                })
-              }
-            >
-              {name}
-            </Button>
-            {key === "orb" && selected && !orbPro.enabled && (
-              <Button
-                size="small"
-                className="flash-layer"
-                title={orbConfirmDescription}
-                disabled={clearing}
-                aria-pressed={confirmOrb}
-                variant={confirmOrb ? "primary" : undefined}
-                onClick={() => change({ confirmOrb: !confirmOrb })}
-              >
-                ORB Confirm
-              </Button>
-            )}
-            {key === "orb" && selected && (
-              <Button
-                size="small"
-                className="flash-layer"
-                title="Configure Advanced 15m ORB Pro (Breakout + Retest + Momentum + Reversal) & live log"
-                disabled={clearing}
-                aria-pressed={orbSettingsOpen}
-                variant={orbSettingsOpen ? "primary" : undefined}
-                onClick={() => {
-                  setOrbSettingsOpen((v) => !v);
-                  setBbSettingsOpen(false);
-                  setPlaybookOpen(false);
-                }}
-              >
-                ORB Pro
-              </Button>
-            )}
-            {key === "bigbar" && selected && (
-              <Button
-                size="small"
-                className="flash-layer"
-                title="Configure Big Bar + 9/15 EMA strategy & view live signal log"
-                disabled={clearing}
-                aria-pressed={bbSettingsOpen}
-                variant={bbSettingsOpen ? "primary" : undefined}
-                onClick={() => {
-                  setBbSettingsOpen((v) => !v);
-                  setOrbSettingsOpen(false);
-                  setPlaybookOpen(false);
-                }}
-              >
-                BB Settings
-              </Button>
-            )}
-          </Fragment>
-        );
-      })}
       <Button
         size="small"
-        disabled={clearing}
-        aria-pressed={structure}
         className="flash-layer"
-        variant={structure ? "primary" : undefined}
-        onClick={() => change({ structure: !structure })}
-      >
-        S/R &amp; Zones
-      </Button>
-      <Button
-        size="small"
+        title={confirmOrb ? orbConfirmDescription : orbDescription}
         disabled={clearing}
-        aria-pressed={playbookOpen}
-        className="flash-layer"
-        variant={playbookOpen ? "primary" : undefined}
-        title="Daily Playbook, live Market Regime, IST window & hard risk-rule tracker"
-        onClick={() => {
-          setPlaybookOpen((v) => !v);
-          setOrbSettingsOpen(false);
-          setBbSettingsOpen(false);
-        }}
+        aria-pressed={orbSelected}
+        variant={orbSelected ? "primary" : undefined}
+        onClick={() => change({ orbSelected: !orbSelected })}
       >
-        Playbook
+        15m ORB
       </Button>
-      {playbookOpen && (
-        <DailyPlaybookPopover
-          orbSignals={orbSignals}
-          orbRanges={orbRanges}
-          bbSignals={bbSignals}
-          ema9={liveMeta.ema9}
-          ema15={liveMeta.ema15}
-          close={liveMeta.close}
-          onApplyRoutine={(next) => {
-            change({
-              layers: next.layers,
-              orbPro: next.orbPro,
-              bigBarEma: next.bigBarEma,
-            });
-            update("Daily Pro Routine applied · Max 2/day · Lunch skip · 1 SL stop");
-          }}
-          onClose={() => setPlaybookOpen(false)}
-        />
+      {orbSelected && !orbPro.enabled && (
+        <Button
+          size="small"
+          className="flash-layer"
+          title={orbConfirmDescription}
+          disabled={clearing}
+          aria-pressed={confirmOrb}
+          variant={confirmOrb ? "primary" : undefined}
+          onClick={() => change({ confirmOrb: !confirmOrb })}
+        >
+          ORB Confirm
+        </Button>
       )}
-      {orbSettingsOpen && layers.includes("orb") && (
+      {orbSelected && (
+        <Button
+          size="small"
+          className="flash-layer"
+          title="Configure 15m ORB Pro, 5 Intraday Setups and live log"
+          disabled={clearing}
+          aria-pressed={orbSettingsOpen}
+          variant={orbSettingsOpen ? "primary" : undefined}
+          onClick={() => setOrbSettingsOpen((open) => !open)}
+        >
+          ORB Pro
+        </Button>
+      )}
+      <Button
+        size="small"
+        className="flash-layer"
+        title="Clean Auto PDH–PDL Fibonacci (0, 0.382, Golden Zone 0.5–0.618, 0.786, 1.0 + dynamic 1.618) with Reversal, Bounce & Breakout signals"
+        disabled={clearing}
+        aria-pressed={autoFib}
+        variant={autoFib ? "primary" : undefined}
+        onClick={() => change({ autoFib: !autoFib })}
+      >
+        Auto Fib
+      </Button>
+      {orbSettingsOpen && orbSelected && (
         <OrbProSettings
           config={orbPro}
           signals={orbSignals}
+          skippedSetups={orbSkipped}
           ranges={orbRanges}
+          history={orbHistory}
+          vwap={orbVwap}
           onChange={(patch) =>
             change({ orbPro: { ...orbPro, ...patch } })
           }
           onClose={() => setOrbSettingsOpen(false)}
         />
       )}
-      {bbSettingsOpen && layers.includes("bigbar") && (
-        <BigBarEmaSettings
-          config={bigBarEma}
-          signals={bbSignals}
-          onChange={(patch) =>
-            change({ bigBarEma: { ...bigBarEma, ...patch } })
-          }
-          onClose={() => setBbSettingsOpen(false)}
-        />
-      )}
       <div className="flash-readout" role="status" title={wickStatus || status}>
         <strong>{on ? "Flash" : "Paused"}</strong>
         {wickStatus && <strong>{wickStatus}</strong>}
+        {orbHistory && orbHistory.days.length > 0 && (
+          <button
+            type="button"
+            className="month-pill"
+            title="Open ORB Pro for the automatic backtest and day-wise trades"
+            onClick={() => setOrbSettingsOpen(true)}
+          >
+            ORB Backtest · {orbHistory.days.length} days · {orbHistory.summary.totalTrades} trades · {orbHistory.summary.totalPnl.toFixed(2)} pts
+          </button>
+        )}
         {status.split(" · ").map((part, i) => (
           <span
             key={i}
@@ -1319,7 +1183,13 @@ export function Workspace({
   const [indOpen, setIndOpen] = useState(false);
   const [backtestTab, setBacktestTab] = useState<string>();
   const [flashTabs, setFlashTabs] = useState<Record<string, FlashState>>({});
+  const [fibTabs, setFibTabs] = useState<Record<string, boolean>>({});
+  const [reversalTab, setReversalTab] = useState<string>();
+  const [combinedTab, setCombinedTab] = useState<string>();
   const flash = isFlash(active?.url);
+  const niftyFlash = active?.url.replace(/\/$/, "").toLowerCase() === flashUrl;
+  const fibTab = (active?.id ?? "") + (niftyFlash ? ":nifty50" : "");
+  const fibChart = flash || /^https:\/\/www\.angelone\.in\/trade\/tradeone\/chart(?:\/[\w.:%-]+)*\/?(?:[?#].*)?$/i.test(active?.url ?? "");
   const flashReport = isFlash(
     state.tabs.find((t) => t.id === backtestTab)?.url,
   );
@@ -1942,22 +1812,30 @@ export function Workspace({
                 {backtestRunning ? "Backtest running…" : "Backtest"}
               </Button>
             )}
-            {active && flash && (
+            {active && flash && combinedTab !== active.id && (
               <FlashControls
                 key={active.id}
                 tab={active.id}
                 send={send}
                 paused={backtesting || active.loading}
+                fibOnly={niftyFlash && reversalTab === active.id}
                 config={flashTabs[active.id] ?? flashDefaults}
-                change={(patch) =>
+                change={(patch) => {
+                  if (patch.orbPro) {
+                    try {
+                      localStorage.setItem(orbProStorageKey, JSON.stringify(patch.orbPro));
+                    } catch {
+                      // Settings still apply to the current tab.
+                    }
+                  }
                   setFlashTabs((tabs) => ({
                     ...tabs,
                     [active.id]: {
                       ...(tabs[active.id] ?? flashDefaults),
                       ...patch,
                     },
-                  }))
-                }
+                  }));
+                }}
               />
             )}
             {active?.url === chartUrl && (
@@ -2033,6 +1911,20 @@ export function Workspace({
               Custom Chart
             </Button>
           </div>
+          {active && fibChart && (
+            <FibV3Controls
+              key={fibTab}
+              tab={active.id}
+              niftyFlash={niftyFlash}
+              onReversalTab={setReversalTab}
+              onCombinedTab={setCombinedTab}
+              flash={flash}
+              enabled={fibTabs[fibTab]}
+              setEnabled={(enabled) => setFibTabs((tabs) => ({ ...tabs, [fibTab]: enabled }))}
+              paused={backtesting || active.loading}
+              send={send}
+            />
+          )}
           {indOpen && !backtestRunning && (
             <IndWatch send={send} close={() => setIndOpen(false)} />
           )}
@@ -2202,14 +2094,10 @@ export function Workspace({
         >
           <BacktestPanel
             key={backtestTab + (flashReport ? "-flash" : "-angel")}
+            tab={backtestTab}
             flash={flashReport}
             confirmOrb={flashReport && (flashTabs[backtestTab] ?? flashDefaults).confirmOrb}
             orbPro={flashReport ? (flashTabs[backtestTab] ?? flashDefaults).orbPro : undefined}
-            bigBarEma={flashReport ? (flashTabs[backtestTab] ?? flashDefaults).bigBarEma : undefined}
-            initialLayers={
-              flashReport ? flashTabs[backtestTab]?.layers : undefined
-            }
-            tab={backtestTab}
             stopPoints={state.settings.trading.stop}
             settings={state.settings}
             send={send}

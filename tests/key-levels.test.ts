@@ -207,7 +207,7 @@ describe("ORB Pro Step 1 integration", () => {
     expect(res.signals[0]?.confluence).toContain("★SUPER");
     expect(res.signals[0]?.confluence).toContain("PSYCH 24500");
 
-    const marks = buildOrbProMarks(bars, res, day2, day2 + 4 * 300, 300, true);
+    const marks = buildOrbProMarks(bars, res, day2, day2 + 4 * 300);
     expect(marks.some((m) => m.text.startsWith("PDH "))).toBe(true);
     expect(marks.some((m) => m.text.startsWith("PDL "))).toBe(true);
     expect(marks.some((m) => m.text.startsWith("PSYCH 24500"))).toBe(true);

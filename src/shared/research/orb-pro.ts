@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { levelSetupNames, OrbLevelTracker, type LevelSetup } from "./orb-level-setups";
+import { sessionVolumeStats } from "./indicators";
 import { dayOpen, type Candle } from "../chart-strategies";
 import {
   calcADX,
@@ -45,7 +47,10 @@ export const orbProConfigSchema = z
   .object({
     enabled: z.boolean().default(true),
     rangeMinutes: z.union([z.literal(15), z.literal(30)]).default(15),
-    // Setup toggles (All 3+ enabled by default)
+    autoBacktest: z.boolean().default(true),
+    showWeeklyOnChart: z.boolean().default(true),
+    vwapConfirmation: z.enum(["off", "whenAvailable", "required"]).default("off"),
+    levelSetups: z.array(z.enum(levelSetupNames)).default([]),
     enableBreakout: z.boolean().default(true),
     enableMomentum: z.boolean().default(true),
     enableRetest: z.boolean().default(true),
@@ -107,6 +112,8 @@ export const orbProConfigSchema = z
     // SL / Target / Trade management
     slType: z.enum(["tight", "edge", "mid", "opposite"]).default("tight"),
     maxRiskPct: z.number().min(0.0005).max(0.02).default(0.0045),
+    minLevelRewardRisk: z.number().min(0).max(5).default(1),
+    confirmLevelNextCandle: z.boolean().default(true),
     rewardRatio: z.union([z.literal(1.5), z.literal(2), z.literal(3)]).default(2),
     trailAtR: z.number().min(0.5).max(1.5).default(1.0),
     trailingToBreakeven: z.boolean().default(true),
@@ -158,6 +165,7 @@ export type OrbProConfig = z.infer<typeof orbProConfigSchema>;
 export const defaultOrbProConfig: OrbProConfig = orbProConfigSchema.parse({});
 
 export type OrbProPreset =
+  | "intraday"
   | "lowLoss"
   | "allConfirm"
   | "scalp"
@@ -169,11 +177,51 @@ export const orbProPresets: Record<
   OrbProPreset,
   { label: string; description: string; patch: Partial<OrbProConfig> }
 > = {
+  intraday: {
+    label: "5 Intraday Setups",
+    description: "ORB low breakdowns, reclaim, mid-range rejection and PDL bounce with level-based stops and targets",
+    patch: {
+      enabled: true,
+      rangeMinutes: 15,
+      levelSetups: [...levelSetupNames],
+      minLevelRewardRisk: 1,
+      confirmLevelNextCandle: true,
+      vwapConfirmation: "whenAvailable",
+      enableBreakout: false,
+      enableMomentum: false,
+      enableRetest: false,
+      enableReversal: false,
+      enablePdhPdlSweep: false,
+      showKeyLevels: true,
+      scalpMode: false,
+      requireStrongCandle: false,
+      requireHtfTrend: false,
+      requireEmaAlignment: false,
+      requireEmaSlope: false,
+      requireEmaTrend: false,
+      requireDiAlignment: false,
+      requireSupertrend: false,
+      requireGapAlignment: false,
+      requirePdhPdlConfluence: false,
+      requireSuperLevel: false,
+      minAdx: 0,
+      maxAdx: 0,
+      minGrade: "B",
+      skipLateFirstTrade: false,
+      skipLunchChop: false,
+      maxSignalsPerDay: 5,
+      stopDayAfterLoss: false,
+      stopDayAfterWin: false,
+      trailingToBreakeven: false,
+      partialBookAtOneR: false,
+    },
+  },
   lowLoss: {
     label: "Low Loss (Anti-Fakeout)",
     description:
       "Lowest fakeout mode · Retest + Liquidity Sweep Reversal ONLY · 15m HTF + EMA 50 + ADX 18–45 + Grade A+ · No chasing · Trail BE @ 0.8R + 50% @ 1R · Max 2/day · Stop after 1 SL",
     patch: {
+      levelSetups: [],
       scalpMode: false,
       enableBreakout: false,
       enableMomentum: false,
@@ -219,6 +267,7 @@ export const orbProPresets: Record<
     description:
       "Breakout + Retest + Momentum + Reversal · Strong candle + EMA 9/15 + ADX 16–55 + Range/Gap filter + Lunch skip · Grade A+ · 1:2 R:R",
     patch: {
+      levelSetups: [],
       scalpMode: false,
       enableBreakout: true,
       enableMomentum: true,
@@ -249,6 +298,7 @@ export const orbProPresets: Record<
     description:
       "10 pt premium SL / 20 pt premium Target mapped via Delta (0.50Δ → 20 idx SL / 40 idx TGT) · All 15m ORB setups",
     patch: {
+      levelSetups: [],
       scalpMode: true,
       premiumSlPoints: 10,
       premiumTargetPoints: 20,
@@ -278,6 +328,7 @@ export const orbProPresets: Record<
     description:
       "Retest + Reversal focus · 50% book @ 1R + SL→BE · 1:1.5 R:R · 1 Best Trade/Day (stop after 1W/1L)",
     patch: {
+      levelSetups: [],
       scalpMode: false,
       enableBreakout: false,
       enableMomentum: false,
@@ -305,6 +356,7 @@ export const orbProPresets: Record<
     description:
       "All setups · relaxed ADX/EMA filters · Grade B+ · max 4/day · 1:2 R:R",
     patch: {
+      levelSetups: [],
       scalpMode: false,
       enableBreakout: true,
       enableMomentum: true,
@@ -336,6 +388,7 @@ export const orbProPresets: Record<
     description:
       "EMA 9/15 + EMA 50 + Supertrend(10,3) + ADX 20–45 + Grade A+ only · Lunch skip · max 2/day",
     patch: {
+      levelSetups: [],
       scalpMode: false,
       enableBreakout: true,
       enableMomentum: true,
@@ -369,14 +422,25 @@ export const orbProPresets: Record<
 // 2. Types
 // ---------------------------------------------------------------------------
 
-export type OrbProSetupKind = "Breakout" | "Retest" | "Momentum" | "Reversal";
+export type OrbProSetupKind = "Breakout" | "Retest" | "Momentum" | "Reversal" | LevelSetup;
+
+function isReversalSetup(kind: OrbProSetupKind) {
+  return (
+    kind === "Reversal" ||
+    kind === "ORB L Reclaim" ||
+    kind === "Mid-Range Rejection" ||
+    kind === "PDL Support Bounce"
+  );
+}
+
 export type OrbProOutcome =
   | "target"
   | "stop"
   | "breakeven"
   | "expired"
   | "active"
-  | "ambiguous";
+  | "ambiguous"
+  | "unavailable";
 
 export type OrbProRangeInfo = {
   day: number;
@@ -410,6 +474,7 @@ export type OrbProSettlement = {
   trailedToBreakeven: boolean;
   partialBooked?: boolean;
   trailTime?: number;
+  trailEffectiveTime?: number;
 };
 
 export type OrbProSignal = {
@@ -427,13 +492,14 @@ export type OrbProSignal = {
   entry: number;
   stop: number;
   target: number;
-  slSource: "tight" | "edge" | "mid" | "opposite" | "premium";
+  slSource: "tight" | "edge" | "mid" | "opposite" | "premium" | "level";
   premiumSl?: number;
   premiumTarget?: number;
   optionDelta?: number;
   risk: number;
   riskPct: number;
   rewardRatio: number;
+  vwap?: number;
   emaFast?: number;
   emaSlow?: number;
   emaTrend?: number;
@@ -486,10 +552,19 @@ export type OrbProSummary = {
   filterStats?: Record<string, number>;
 };
 
+export type OrbProSkippedSetup = {
+  day: number;
+  candleTime: number;
+  setupKind: LevelSetup;
+  reason: string;
+};
+
 export type OrbProResult = {
   ranges: OrbProRangeInfo[];
   watches: OrbProWatch[];
   signals: OrbProSignal[];
+  vwapByTime: ReadonlyMap<number, number>;
+  skippedSetups: OrbProSkippedSetup[];
   emaFast: number[];
   emaSlow: number[];
   emaTrend: number[];
@@ -636,7 +711,7 @@ function computeOrbScore(input: {
   optimalRange: boolean;
 }): { score: number; grade: "A+" | "A" | "B" } {
   let score = 20;
-  if (input.setupKind === "Retest" || input.setupKind === "Reversal") score += 8;
+  if (input.setupKind === "Retest" || isReversalSetup(input.setupKind)) score += 8;
   else if (input.setupKind === "Momentum") score += 6;
   if (input.emaAligned) score += 12;
   if (input.slopeAligned) score += 10;
@@ -698,6 +773,11 @@ export function summarizeOrbProBacktest(
     Retest: { trades: 0, wins: 0, pnl: 0 },
     Momentum: { trades: 0, wins: 0, pnl: 0 },
     Reversal: { trades: 0, wins: 0, pnl: 0 },
+    "1st ORB L Breakdown": { trades: 0, wins: 0, pnl: 0 },
+    "ORB L Reclaim": { trades: 0, wins: 0, pnl: 0 },
+    "Mid-Range Rejection": { trades: 0, wins: 0, pnl: 0 },
+    "2nd ORB L Breakdown": { trades: 0, wins: 0, pnl: 0 },
+    "PDL Support Bounce": { trades: 0, wins: 0, pnl: 0 },
   };
 
   for (const s of signals) {
@@ -788,7 +868,7 @@ export function formatOrbProLog(s: OrbProSignal): string {
  * - Zero lookahead: evaluates every closed bar strictly in chronological order.
  *   Active trades are settled bar-by-bar so future exits NEVER block earlier entries.
  * - Supports both 1m (`step = 60`) and 5m (`step = 300`) closed candles.
- * - Combines all 4 setups: Breakout, Momentum, Retest, and Fakeout Reversal.
+ * - Shares trade management across classic ORB and level-based intraday setups.
  */
 export function runOrbProStrategy(
   rawBars: readonly Candle[],
@@ -816,6 +896,8 @@ export function runOrbProStrategy(
   const ranges: OrbProRangeInfo[] = [];
   const watches: OrbProWatch[] = [];
   const signals: OrbProSignal[] = [];
+  const vwapByTime = new Map<number, number>();
+  const skippedSetups: OrbProSkippedSetup[] = [];
   const filterStats: Record<string, number> = {};
   const filterStatsByDay: Record<number, Record<string, number>> = {};
   let currentDay = -1;
@@ -832,6 +914,8 @@ export function runOrbProStrategy(
       ranges,
       watches,
       signals,
+      vwapByTime,
+      skippedSetups,
       emaFast,
       emaSlow,
       emaTrend,
@@ -847,6 +931,19 @@ export function runOrbProStrategy(
     };
   }
 
+  if (config.vwapConfirmation !== "off") {
+    const volumeStats = sessionVolumeStats();
+    let contiguous = false;
+    let previousTime: number | undefined;
+    for (const bar of bars) {
+      contiguous = bar.time === dayOpen(bar.time) ||
+        (contiguous && previousTime !== undefined && bar.time === previousTime + step);
+      previousTime = bar.time;
+      const { vwap } = volumeStats(bar);
+      if (contiguous && Number.isFinite(vwap)) vwapByTime.set(bar.time, vwap);
+    }
+  }
+
   const rangeDuration = config.rangeMinutes * 60;
   const expectedRangeBars = rangeDuration / step;
 
@@ -859,6 +956,9 @@ export function runOrbProStrategy(
 
   let rangeInfo: OrbProRangeInfo | undefined;
   let rangeReady = false;
+  let levelTracker: OrbLevelTracker | undefined;
+  let previousLevel: ReturnType<OrbLevelTracker["next"]>;
+  const tradedLevels = new Set<LevelSetup>();
   let daySignalCount = 0;
   let dayHadLoss = false;
   let dayHadWin = false;
@@ -870,7 +970,6 @@ export function runOrbProStrategy(
     | {
         signal: OrbProSignal;
         activeStop: number;
-        oneR: number;
         trailedToBreakeven: boolean;
         partialBooked: boolean;
         trailTime?: number;
@@ -899,6 +998,7 @@ export function runOrbProStrategy(
         trailedToBreakeven,
         partialBooked,
         trailTime,
+        ...(trailTime === undefined ? {} : { trailEffectiveTime: trailTime + step }),
       },
       config,
     );
@@ -912,14 +1012,20 @@ export function runOrbProStrategy(
     const b = bars[i]!;
     const day = dayOpen(b.time);
     const sessionEnd = day + SESSION_LEN;
+    const previous = bars[i - 1];
+    if (activeTrade && previous && b.time !== previous.time + step) {
+      finalizeTrade("unavailable", previous.time);
+    }
 
     if (day !== currentDay) {
-      // Close any leftover trade from prior day (should already be expired at EOD)
-      activeTrade = undefined;
+      // Complete sessions settle at the close. Any interrupted trade was marked above.
       watch = undefined;
       currentDay = day;
       rangeInfo = undefined;
       rangeReady = false;
+      levelTracker = config.levelSetups.length ? new OrbLevelTracker() : undefined;
+      tradedLevels.clear();
+      previousLevel = undefined;
       daySignalCount = 0;
       dayHadLoss = false;
       dayHadWin = false;
@@ -991,6 +1097,15 @@ export function runOrbProStrategy(
             activeTrade.partialBooked = true;
             activeTrade.trailTime ??= b.time;
           }
+        }
+        if (activeTrade.trailTime !== undefined) {
+          signal.settlement = {
+            outcome: "active",
+            trailedToBreakeven: true,
+            partialBooked: activeTrade.partialBooked,
+            trailTime: activeTrade.trailTime,
+            trailEffectiveTime: activeTrade.trailTime + step,
+          };
         }
         // EOD exit on final session candle
         if (b.time + step >= sessionEnd) {
@@ -1098,6 +1213,9 @@ export function runOrbProStrategy(
     if (i === 0) continue;
     const prev = bars[i - 1]!;
     if (dayOpen(prev.time) !== day || prev.time + step !== b.time) {
+      // Missing bars make the first breakdown and swing extremes uncertain.
+      levelTracker = undefined;
+      previousLevel = undefined;
       if (watch) {
         watch.status = "expired";
         watch = undefined;
@@ -1172,51 +1290,57 @@ export function runOrbProStrategy(
       side: 1 | -1,
       stopCandidate: number,
       slLabel: OrbProSignal["slSource"],
+      levelTarget?: number,
+      onReject?: (reason: string) => void,
     ): boolean => {
-      if (!withinWindow) {
-        bump("window");
+      const reject = (reason: string) => {
+        bump(reason);
+        onReject?.(reason);
         return false;
+      };
+      if (!withinWindow) {
+        return reject("window");
       }
       if (inLunch) {
-        bump("lunch");
-        return false;
+        return reject("lunch");
       }
       if (
         config.skipLateFirstTrade &&
         daySignalCount === 0 &&
         b.time >= day + LATE_FIRST_TRADE_OFFSET
       ) {
-        bump("lateFirstTrade");
-        return false;
+        return reject("lateFirstTrade");
       }
       if (daySignalCount >= config.maxSignalsPerDay) {
-        bump("dailyLimit");
-        return false;
+        return reject("dailyLimit");
       }
       if (config.stopDayAfterLoss && dayHadLoss) {
-        bump("stopAfterLoss");
-        return false;
+        return reject("stopAfterLoss");
       }
       if (config.stopDayAfterWin && dayHadWin) {
-        bump("stopAfterWin");
-        return false;
+        return reject("stopAfterWin");
       }
       if (activeTrade) {
-        bump("activeTrade");
-        return false;
+        return reject("activeTrade");
       }
       if (i - lastSignalIndexBySide[side] < config.sameDirectionCooldown) {
-        bump("cooldown");
-        return false;
+        return reject("cooldown");
       }
 
       const strength = checkCandleStrength(b, side, config);
       if (!strength.ok) {
-        bump("weakCandle");
-        return false;
+        return reject("weakCandle");
       }
 
-      const isReversal = setupKind === "Reversal";
+      const vwap = vwapByTime.get(b.time);
+      if (vwap === undefined && config.vwapConfirmation === "required") {
+        return reject("vwapUnavailable");
+      }
+      if (vwap !== undefined && side * (b.close - vwap) <= EPS) {
+        return reject("vwapMismatch");
+      }
+
+      const isReversal = isReversalSetup(setupKind);
       const a = atr[i]!;
 
       // Anti-fakeout: decisive close margin beyond ORB edge (skip tiny pokes)
@@ -1224,8 +1348,7 @@ export function runOrbProStrategy(
         const edge = side === 1 ? high : low;
         const margin = Math.max(0.01, b.close * config.requireBreakoutMarginPct);
         if (side * (b.close - edge) < margin) {
-          bump("weakBreakMargin");
-          return false;
+          return reject("weakBreakMargin");
         }
       }
 
@@ -1237,16 +1360,14 @@ export function runOrbProStrategy(
         a > 0 &&
         b.high - b.low > config.maxEntryAtr * a
       ) {
-        bump("exhaustedCandle");
-        return false;
+        return reject("exhaustedCandle");
       }
 
       // Anti-fakeout: stop chasing price far outside ORB range
       if (config.skipExtendedFromOrb && !isReversal && width > 0) {
         const edge = side === 1 ? high : low;
         if (side * (b.close - edge) > config.maxChaseRangeMultiple * width) {
-          bump("chasingRange");
-          return false;
+          return reject("chasingRange");
         }
       }
 
@@ -1254,12 +1375,10 @@ export function runOrbProStrategy(
       if (config.requireHtfTrend && !isReversal) {
         const htf = htfTrend[i] ?? 0;
         if (htf === 0) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (htf !== side) {
-          bump("htfTrend");
-          return false;
+          return reject("htfTrend");
         }
       }
 
@@ -1296,40 +1415,33 @@ export function runOrbProStrategy(
 
       if (config.requireEmaAlignment) {
         if (!emaReady) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (!emaAligned) {
-          bump("emaMismatch");
-          return false;
+          return reject("emaMismatch");
         }
       }
       if (config.requireEmaSlope && !slopeAligned) {
-        bump("slope");
-        return false;
+        return reject("slope");
       }
 
       const emaTrendAligned =
         Number.isFinite(t) && (side === 1 ? b.close > t : b.close < t);
       if (config.requireEmaTrend && !isReversal) {
         if (!Number.isFinite(t)) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (!emaTrendAligned) {
-          bump("emaTrend");
-          return false;
+          return reject("emaTrend");
         }
       }
 
       if (config.minAdx > 0 && !isReversal) {
         if (!Number.isFinite(adxVal)) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (adxVal < config.minAdx) {
-          bump("adx");
-          return false;
+          return reject("adx");
         }
       }
       if (
@@ -1338,8 +1450,7 @@ export function runOrbProStrategy(
         Number.isFinite(adxVal) &&
         adxVal > config.maxAdx
       ) {
-        bump("adxExhausted");
-        return false;
+        return reject("adxExhausted");
       }
 
       const diAligned =
@@ -1348,24 +1459,20 @@ export function runOrbProStrategy(
         (side === 1 ? pdi > mdi : mdi > pdi);
       if (config.requireDiAlignment && !isReversal) {
         if (!Number.isFinite(pdi) || !Number.isFinite(mdi)) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (!diAligned) {
-          bump("di");
-          return false;
+          return reject("di");
         }
       }
 
       const supertrendAligned = st === side;
       if (config.requireSupertrend && !isReversal) {
         if (st === 0) {
-          bump("warmup");
-          return false;
+          return reject("warmup");
         }
         if (!supertrendAligned) {
-          bump("supertrend");
-          return false;
+          return reject("supertrend");
         }
       }
 
@@ -1385,12 +1492,10 @@ export function runOrbProStrategy(
       });
       const confluence = superMatch.confluence;
       if (config.requirePdhPdlConfluence && !superMatch.nearPdh && !superMatch.nearPdl && !confluence.some((c) => c.includes("PDH") || c.includes("PDL"))) {
-        bump("pdhPdl");
-        return false;
+        return reject("pdhPdl");
       }
       if (config.requireSuperLevel && !superMatch.isSuperLevel) {
-        bump("notSuperLevel");
-        return false;
+        return reject("notSuperLevel");
       }
 
       const gapAligned =
@@ -1398,8 +1503,7 @@ export function runOrbProStrategy(
         (side === 1 && gapDir === "up") ||
         (side === -1 && gapDir === "down");
       if (config.requireGapAlignment && !isReversal && !gapAligned) {
-        bump("gapMismatch");
-        return false;
+        return reject("gapMismatch");
       }
 
       const optimalRange =
@@ -1424,8 +1528,7 @@ export function runOrbProStrategy(
         score >= 78 ? "A+" : score >= 62 ? "A" : "B";
 
       if (GRADE_RANK[grade] < GRADE_RANK[config.minGrade]) {
-        bump("grade");
-        return false;
+        return reject("grade");
       }
 
       // Calculate SL / Target / Risk
@@ -1454,13 +1557,14 @@ export function runOrbProStrategy(
         premiumTarget = config.premiumTargetPoints;
         optionDelta = mapped.delta;
       } else {
-        if (config.slType === "opposite") {
+        const slType = slLabel === "level" ? "level" : config.slType;
+        if (slType === "opposite") {
           stop = side === 1 ? low : high;
           slSource = "opposite";
-        } else if (config.slType === "mid") {
+        } else if (slType === "mid") {
           stop = mid;
           slSource = "mid";
-        } else if (config.slType === "edge") {
+        } else if (slType === "edge") {
           stop = isReversal
             ? side === 1
               ? Math.min(b.low, low) - width * 0.02
@@ -1472,23 +1576,31 @@ export function runOrbProStrategy(
         }
         stop = round2(stop);
         if (!Number.isFinite(stop) || stop <= 0 || side * (entry - stop) <= 0) {
-          bump("riskCap");
-          return false;
+          return reject("riskCap");
         }
         risk = round2(Math.abs(entry - stop));
         if (risk / entry > config.maxRiskPct) {
-          bump("riskCap");
-          return false;
+          return reject("riskCap");
         }
-        target = round2(entry + side * risk * config.rewardRatio);
+        target = round2(levelTarget ?? (entry + side * risk * config.rewardRatio));
+        if (levelTarget !== undefined) {
+          const reward = side * (target - entry);
+          if (reward <= 0) return reject("invalidTarget");
+          const actualRewardRisk = reward / risk;
+          if (actualRewardRisk + EPS < config.minLevelRewardRisk)
+            return reject("lowLevelRewardRisk");
+          rewardRatio = round2(actualRewardRisk);
+        }
       }
 
       if (!Number.isFinite(target) || target <= 0 || risk <= 0) {
-        bump("riskCap");
-        return false;
+        return reject("riskCap");
       }
 
       const tags: string[] = [setupKind.toUpperCase()];
+      if (levelTarget !== undefined && config.confirmLevelNextCandle) tags.push("Next candle confirmed");
+      if (vwap !== undefined) tags.push(`VWAP ${round2(vwap)}`);
+      else if (config.vwapConfirmation === "whenAvailable") tags.push("VWAP unavailable");
       if (config.scalpMode) {
         tags.push(`SCALP ${config.premiumSlPoints}/${config.premiumTargetPoints}p`);
       }
@@ -1497,7 +1609,7 @@ export function runOrbProStrategy(
       tags.push(grade);
 
       const signal: OrbProSignal = {
-        id: `orb-pro-${setupKind.toLowerCase()}-${b.time + step}`,
+        id: `orb-pro-${setupKind.toLowerCase().replaceAll(" ", "-")}-${b.time + step}`,
         strategy: isReversal ? "15m ORB Reversal" : "15m ORB",
         setupKind,
         day,
@@ -1518,6 +1630,7 @@ export function runOrbProStrategy(
         risk,
         riskPct: risk / entry,
         rewardRatio,
+        ...(vwap !== undefined ? { vwap: round2(vwap) } : {}),
         ...(Number.isFinite(f) ? { emaFast: round2(f) } : {}),
         ...(Number.isFinite(s) ? { emaSlow: round2(s) } : {}),
         ...(Number.isFinite(t) ? { emaTrend: round2(t) } : {}),
@@ -1543,12 +1656,61 @@ export function runOrbProStrategy(
       activeTrade = {
         signal,
         activeStop: stop,
-        oneR: entry + side * risk,
         trailedToBreakeven: false,
         partialBooked: false,
       };
       return true;
     };
+
+    // Specific level setups take precedence over generic signals on the same close.
+    const evaluateLevel = (setup: NonNullable<ReturnType<OrbLevelTracker["next"]>>) => {
+      const record = (reason: string) => skippedSetups.push({
+        day, candleTime: b.time, setupKind: setup.kind, reason,
+      });
+      if (tradedLevels.has(setup.kind)) {
+        record("alreadyTraded");
+        return false;
+      }
+      if (setup.target === undefined || setup.side * (setup.target - b.close) <= 0) {
+        record(setup.target === undefined ? "pdlUnavailable" : "targetAlreadyPassed");
+        return false;
+      }
+      return evaluateCandidate(setup.kind, setup.side, setup.stop, "level", setup.target, record);
+    };
+    const detected = levelTracker?.next(prev, b, rangeInfo);
+    const enabledSetup =
+      detected && config.levelSetups.includes(detected.kind) ? detected : undefined;
+    const level = config.confirmLevelNextCandle ? previousLevel : enabledSetup;
+    previousLevel = config.confirmLevelNextCandle ? enabledSetup : undefined;
+
+    const confirmLevel = (setup: NonNullable<typeof level>) => {
+      if (!config.confirmLevelNextCandle || setup.target === undefined ||
+          tradedLevels.has(setup.kind)) return evaluateLevel(setup);
+      if (setup.side * (setup.target - prev.close) <= 0) {
+        skippedSetups.push({ day, candleTime: prev.time, setupKind: setup.kind, reason: "targetAlreadyPassed" });
+        return false;
+      }
+      const crosses = setup.side === 1 ? b.close > prev.high : b.close < prev.low;
+      const touchesExit = setup.side === 1
+        ? b.low <= setup.stop || b.high >= setup.target
+        : b.high >= setup.stop || b.low <= setup.target;
+      if (!crosses || touchesExit) {
+        skippedSetups.push({
+          day, candleTime: b.time, setupKind: setup.kind,
+          reason: touchesExit ? "levelInvalidatedBeforeConfirmation" : "levelNoFollowThrough",
+        });
+        return false;
+      }
+      return evaluateLevel(setup);
+    };
+    if (level && confirmLevel(level)) {
+      tradedLevels.add(level.kind);
+      if (watch) {
+        watch.status = "expired";
+        watch = undefined;
+      }
+      continue;
+    }
 
     // Priority 1: Retest confirmation
     if (retestCandidate) {
@@ -1673,6 +1835,8 @@ export function runOrbProStrategy(
     ranges,
     watches,
     signals,
+    vwapByTime,
+    skippedSetups,
     emaFast,
     emaSlow,
     emaTrend,
@@ -1695,11 +1859,14 @@ export function runOrbProStrategy(
 export function drawOrbProSignal(
   signal: OrbProSignal,
   lastVisibleTime: number,
-  step = 300,
+  visibleFrom = signal.entryBarTime,
+  labelLevels = false,
 ): OrbProMark[] {
   const marks: OrbProMark[] = [];
   const up = signal.side === 1;
-  const color = up ? "#0ea5e9" : "#e11d48";
+  const color = up
+    ? signal.slSource === "level" ? "#16a34a" : "#0ea5e9"
+    : "#e11d48";
   const prefix =
     signal.setupKind === "Reversal"
       ? "ORB REV"
@@ -1707,20 +1874,27 @@ export function drawOrbProSignal(
         ? "ORB RETEST"
         : signal.setupKind === "Momentum"
           ? "ORB MOM"
-          : "ORB BRK";
-  marks.push({
-    group: "orb",
-    shape: up ? "arrow_up" : "arrow_down",
-    text: `${prefix} ${up ? "BUY" : "SELL"} ${signal.entry.toFixed(2)} · ${signal.grade}${signal.highConviction ? " ★HC" : ""}`,
-    color,
-    points: [{ time: signal.entryBarTime, price: signal.entry }],
-  });
+          : signal.setupKind === "Breakout"
+            ? "ORB BRK"
+            : signal.setupKind;
+  if (signal.entryBarTime >= visibleFrom && signal.entryBarTime <= lastVisibleTime) {
+    marks.push({
+      group: "orb",
+      shape: up ? "arrow_up" : "arrow_down",
+      text: `${prefix} ${up ? "BUY" : "SELL"} ${signal.entry.toFixed(2)} · ${signal.grade}${signal.highConviction ? " ★HC" : ""}`,
+      color,
+      hideText: labelLevels,
+      points: [{ time: signal.entryBarTime, price: signal.entry }],
+    });
+  }
 
-  const lineEnd = Math.max(
-    signal.entryBarTime + step,
-    signal.settlement.exitTime ?? lastVisibleTime,
-  );
-  if (lineEnd > signal.entryBarTime) {
+  const lineStart = Math.max(signal.entryBarTime, visibleFrom);
+  const lineEnd = Math.min(lastVisibleTime, signal.settlement.exitTime ?? lastVisibleTime);
+  const active = signal.settlement.outcome === "active";
+  const trailEffective = signal.settlement.trailEffectiveTime;
+  const initialStopEnd = Math.min(lineEnd, trailEffective ?? lineEnd);
+  const breakevenStart = Math.max(lineStart, trailEffective ?? Infinity);
+  if (initialStopEnd > lineStart) {
     marks.push({
       group: "orb",
       shape: "trend_line",
@@ -1730,12 +1904,28 @@ export function drawOrbProSignal(
           : `SL ${signal.stop.toFixed(2)}`,
       color: "#dc2626",
       dashed: true,
-      extendRight: signal.settlement.outcome === "active",
+      extendRight: active && trailEffective === undefined,
       points: [
-        { time: signal.entryBarTime, price: signal.stop },
-        { time: lineEnd, price: signal.stop },
+        { time: lineStart, price: signal.stop },
+        { time: initialStopEnd, price: signal.stop },
       ],
     });
+  }
+  if (lineEnd > breakevenStart) {
+    marks.push({
+      group: "orb",
+      shape: "trend_line",
+      text: `SL at breakeven ${signal.entry.toFixed(2)}`,
+      color: "#d97706",
+      dashed: true,
+      extendRight: active,
+      points: [
+        { time: breakevenStart, price: signal.entry },
+        { time: lineEnd, price: signal.entry },
+      ],
+    });
+  }
+  if (lineEnd > lineStart) {
     marks.push({
       group: "orb",
       shape: "trend_line",
@@ -1747,16 +1937,35 @@ export function drawOrbProSignal(
       dashed: true,
       extendRight: signal.settlement.outcome === "active",
       points: [
-        { time: signal.entryBarTime, price: signal.target },
+        { time: lineStart, price: signal.target },
         { time: lineEnd, price: signal.target },
       ],
     });
   }
 
+  if (labelLevels && lineEnd >= lineStart) {
+    const atBreakeven = breakevenStart === lineStart;
+    for (const { label, price, color } of [
+      { label: `Entry${atBreakeven ? " / SL at BE" : ""} ${signal.entry.toFixed(2)} · ${prefix} ${up ? "BUY" : "SELL"}`, price: signal.entry, color: "#2563eb" },
+      ...(atBreakeven ? [] : [{ label: `SL ${signal.stop.toFixed(2)}`, price: signal.stop, color: "#dc2626" }]),
+      { label: `Target ${signal.target.toFixed(2)}`, price: signal.target, color: "#16a34a" },
+    ]) {
+      marks.push({
+        group: "orb",
+        shape: "text",
+        text: label,
+        color,
+        points: [{ time: lineStart, price }],
+      });
+    }
+  }
+
   if (
     signal.settlement.trailedToBreakeven &&
     signal.settlement.trailTime !== undefined &&
-    signal.settlement.outcome === "active"
+    signal.settlement.trailTime >= visibleFrom &&
+    signal.settlement.trailTime <= lastVisibleTime &&
+    (active || labelLevels)
   ) {
     marks.push({
       group: "orb",
@@ -1768,7 +1977,12 @@ export function drawOrbProSignal(
   }
 
   const outcome = signal.settlement.outcome;
-  if (outcome !== "active" && signal.settlement.exitTime !== undefined) {
+  if (
+    outcome !== "active" &&
+    signal.settlement.exitTime !== undefined &&
+    signal.settlement.exitTime >= visibleFrom &&
+    signal.settlement.exitTime <= lastVisibleTime
+  ) {
     const label =
       outcome === "target"
         ? "Target Hit"
@@ -1780,7 +1994,9 @@ export function drawOrbProSignal(
               : "BE Hit"
             : outcome === "expired"
               ? "EOD Exit"
-              : "Ambiguous";
+              : outcome === "unavailable"
+                ? "Data missing"
+                : "Ambiguous";
     const oColor =
       outcome === "target" || (outcome === "breakeven" && signal.settlement.partialBooked)
         ? "#16a34a"
@@ -1809,14 +2025,17 @@ export function buildOrbProMarks(
   result: OrbProResult,
   viewFrom: number,
   viewTo: number,
-  step = 300,
   showKeyLevels = true,
+  labelLatest = true,
 ): OrbProMark[] {
   const marks: OrbProMark[] = [];
-  const lastBar = bars.at(-1);
+  const visibleBars = bars.filter((b) => b.time >= viewFrom && b.time <= viewTo);
+  const lastBar = visibleBars.at(-1);
   if (!lastBar) return marks;
   const activeDay = dayOpen(lastBar.time);
-  const lastVisibleTime = Math.min(lastBar.time, viewTo);
+  const lastVisibleTime = lastBar.time;
+  // TradingView requires timestamps aligned to actual candles even after a pan.
+  viewFrom = visibleBars[0]!.time;
 
   const range = result.ranges.find((r) => r.day === activeDay);
   if (range) {
@@ -1911,10 +2130,31 @@ export function buildOrbProMarks(
     }
   }
 
-  for (const signal of result.signals) {
-    if (signal.day !== activeDay) continue;
-    if (signal.entryBarTime < viewFrom) continue;
-    marks.push(...drawOrbProSignal(signal, lastVisibleTime, step));
+  const vwapPoints = visibleBars.flatMap(({ time }) => {
+    if (dayOpen(time) !== activeDay) return [];
+    const price = result.vwapByTime.get(time);
+    return price === undefined ? [] : [{ time, price: round2(price) }];
+  });
+  for (let i = 0; i + 1 < vwapPoints.length; i += 199) {
+    marks.push({
+      group: "orb",
+      shape: "path",
+      text: "Session VWAP",
+      color: "#0891b2",
+      points: vwapPoints.slice(i, i + 200),
+    });
+  }
+
+  const visibleTrades = result.signals.filter((signal) =>
+    signal.day === activeDay &&
+    signal.entryBarTime <= lastVisibleTime &&
+    (signal.settlement.exitTime ?? lastVisibleTime) >= viewFrom,
+  );
+  const latest = visibleTrades.at(-1);
+  for (const signal of visibleTrades) {
+    marks.push(
+      ...drawOrbProSignal(signal, lastVisibleTime, viewFrom, labelLatest && signal === latest),
+    );
   }
 
   return marks;

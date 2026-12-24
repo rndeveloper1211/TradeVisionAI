@@ -249,17 +249,37 @@ button:disabled {
   gap: 2px;
   container: workspace / inline-size;
 }
+.work[data-chart-max="true"] {
+  padding: 1px 2px 0;
+  gap: 1px;
+}
 .work[data-chart-max="true"] .tabs-bar,
 .work[data-chart-max="true"] .address,
 .work[data-chart-max="true"] .telemetry {
   display: none;
 }
+.work[data-chart-max="true"] .browser {
+  border-radius: 6px;
+}
+.work[data-chart-max="true"] .scanner-bar .tv-small span {
+  display: none;
+}
+.work[data-chart-max="true"] .scanner-bar .tv-small {
+  min-width: 22px;
+  padding-inline: 3px;
+}
 .work[data-chart-max="true"] .flash-row {
-  padding-top: 2px;
+  padding: 1px 3px 0;
+  gap: 2px;
+}
+.work[data-chart-max="true"] .flash-row .tv-small {
+  min-height: 19px;
+  padding: 0 5px;
+  font-size: 10px;
 }
 .work[data-chart-max="true"] .flash-readout {
-  height: 20px;
-  font-size: 11px;
+  height: 18px;
+  font-size: 10px;
 }
 .max-chart-btn {
   margin-right: 3px;
@@ -294,20 +314,21 @@ h2 {
 .status-pill {
   border: 1px solid var(--tv-border);
   border-radius: 99px;
-  padding: 2px 5px;
+  padding: 1px 5px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   color: var(--tv-muted);
-  font-size: 11px;
+  font-size: 10px;
+  line-height: 1.2;
 }
 .status-pill span {
   text-transform: capitalize;
 }
 .status-pill i,
 .engine i {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   background: var(--tv-warning);
   border-radius: 50%;
   flex: none;
@@ -319,14 +340,14 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 3px 6px;
+  gap: 2px 4px;
   flex-wrap: wrap;
   flex: none;
   min-width: 0;
 }
 .scanner-bar,
 .display-controls {
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 .display-controls {
@@ -335,16 +356,24 @@ h2 {
   margin-left: auto;
 }
 .work :is(.tv-small, .tv-icon) {
-  min-height: 25px;
+  min-height: 20px;
 }
 .work .tv-small {
-  padding: 2px 5px;
-  gap: 4px;
+  padding: 1px 5px;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  border-radius: 5px;
 }
 .work .tv-icon {
-  width: 26px;
-  height: 25px;
+  width: 22px;
+  height: 20px;
   flex: none;
+}
+.work .tv-icon svg,
+.work .tv-small svg {
+  width: 12px;
+  height: 12px;
 }
 .work .tv-btn svg {
   flex: none;
@@ -353,13 +382,15 @@ h2 {
   background: var(--tv-card);
   border: 1px solid var(--tv-border);
   border-radius: 4px;
-  padding: 2px 3px;
-  min-height: 24px;
+  padding: 1px 3px;
+  min-height: 20px;
+  height: 20px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.1;
 }
 .display-controls select {
-  width: 158px;
+  width: 132px;
 }
 .divider {
   width: 1px;
@@ -542,14 +573,17 @@ textarea {
   white-space: nowrap;
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 4px;
+  gap: 2px;
+  padding: 1px 3px;
   border-bottom: 1px solid var(--tv-border);
   min-width: 0;
 }
 .work .broker-row .tv-btn,
 .broker-row select {
-  min-height: 21px;
+  min-height: 19px;
+  height: 19px;
+  font-size: 10px;
+  padding: 0 5px;
 }
 .broker-row select {
   display: none;
@@ -565,6 +599,62 @@ textarea {
   gap: 3px;
   padding: 3px 5px 0;
   overflow: visible;
+}
+.fib-v3-controls {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--tv-border);
+  font-size: 11px;
+}
+.fib-v3-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.fib-v3-plan {
+  padding: 4px 0 1px;
+  font-variant-numeric: tabular-nums;
+}
+.fib-v3-plan .fib-risk,
+.fib-v3-plan .fib-reward {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.fib-v3-plan .fib-risk {
+  background: rgba(229, 57, 53, 0.18);
+}
+.fib-v3-plan .fib-reward {
+  background: rgba(20, 148, 71, 0.18);
+}
+.fib-v3-settings {
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+.fib-v3-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 5px 8px;
+  margin-bottom: 6px;
+}
+.fib-v3-fields label {
+  display: grid;
+  gap: 2px;
+}
+.fib-v3-fields input,
+.fib-v3-fields select {
+  width: 100%;
+  min-width: 0;
+}
+.fib-v3-audit {
+  padding-top: 3px;
+}
+.fib-v3-skipped ul {
+  max-height: 110px;
+  overflow-y: auto;
+  margin: 3px 0;
+  padding-left: 18px;
 }
 .flash-row .tv-small {
   min-height: 22px;
@@ -639,6 +729,9 @@ textarea {
   white-space: normal;
   max-height: 58vh;
   overflow-y: auto;
+}
+.flash-row .bigbar-ema-popover {
+  max-height: clamp(96px, calc(100dvh - 565px), 270px);
 }
 .broker-row .bigbar-ema-popover select {
   display: inline-block;

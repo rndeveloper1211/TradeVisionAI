@@ -1,12 +1,11 @@
 import { dayOpen, type Candle } from "../../shared/chart-strategies";
 import type { Signal } from "../../shared/research/engine";
-import type { Zone } from "../../shared/research/model";
 import {
   orbReversal,
   outcomeText,
   settleSetup,
 } from "../../shared/research/toolbar-backtest";
-import { palette, signalLayer, zoneColor } from "./chart-presentation";
+import { palette } from "./chart-presentation";
 import type { Mark } from "./five-minute-patterns";
 import type { OrbCheck } from "./orb-reversals";
 
@@ -108,21 +107,11 @@ type Entry = Pick<
 export const isOrbMove = (s: Entry) =>
   (s.strategy === "15m ORB" && s.note === "Momentum") ||
   (s.strategy === orbReversal && s.note === "Zone reclaim");
-const names: Record<string, string> = {
-  "15m ORB": "ORB",
-  [orbReversal]: "ORB REV",
-  "Big Bar": "BB",
-  "Liquidity Sweep": "Sweep",
-  "Morning Scalp": "Scalp",
-  FVG: "FVG",
-};
-
 // A chart compresses nights and weekends. Space markers by visible candle
 // index, never by elapsed wall time or by changing a trade price.
 export function cleanFlash(
   visible: Candle[],
   signals: Entry[],
-  zones: Zone[],
   step: number,
   width: number,
   height: number,
@@ -148,8 +137,7 @@ export function cleanFlash(
   const budget = Math.max(3, Math.min(10, Math.floor((width - 128) / 120)));
   const active = signals.find((s) => s.strategy + "/" + s.confirmed === focus);
   const ordered = [...signals].reverse();
-  // Preserve the focused trade, then reserve space for both ORB directions
-  // before nearby FVGs or other layers consume the small Clean view budget.
+  // Preserve the focused trade and prioritize confirmed ORB moves.
   const main = active ?? ordered[0];
   const priority = (s: Entry) => (s === main ? 0 : isOrbMove(s) ? 1 : 2);
   ordered.sort((a, b) => priority(a) - priority(b));
@@ -185,7 +173,7 @@ export function cleanFlash(
     const number = signals.indexOf(signal) + 1;
     marks.push({
       shape: "text",
-      group: signalLayer(signal.strategy),
+      group: "orb",
       color: up ? "#008576" : "#d13a53",
       text:
         (up ? "▲" : "▼") +
@@ -204,48 +192,10 @@ export function cleanFlash(
               : short
                 ? ""
                 : " " +
-                  names[signal.strategy] +
+                  "ORB" +
                   (count > 1 ? " ×" + count : "")),
       points: [{ time: bar.time, price: Math.max(0.01, Number(y.toFixed(2))) }],
     });
-  }
-  // Keep one non-overlapping reference per type. Their prices and start
-  // times come from the same ranked levels used by the detailed view.
-  const chosen: Zone[] = [];
-  for (const z of zones) {
-    const first = visible.find((b) => b.time >= z.from);
-    if (
-      !first ||
-      first.time >= z.to ||
-      chosen.some(
-        (other) =>
-          other.name === z.name ||
-          Math.max(other.low, z.low) - Math.min(other.high, z.high) < px * 12,
-      )
-    )
-      continue;
-    chosen.push(z);
-    marks.push({
-      shape: z.low === z.high ? "trend_line" : "rectangle",
-      text: z.name,
-      group: "structure",
-      direction: z.side === 1 ? "bullish" : "bearish",
-      color: zoneColor(z.name),
-      points: [
-        { time: first.time, price: z.low },
-        { time: z.to, price: z.high },
-      ],
-    });
-    const firstIndex=positions.get(first.time)!;
-    if(visible.length-firstIndex>stride*2){
-      const point=visible.slice(firstIndex+Math.ceil(stride/2),-Math.ceil(stride/2)).find((b,i)=>{
-        const pos=firstIndex+Math.ceil(stride/2)+i;
-        return !groups.some(g=>Math.abs(g.at-pos)<stride) &&
-          visible.slice(pos-Math.ceil(stride/2),pos+Math.ceil(stride/2)+1).every(c=>z.side===1?c.low>z.high+px*19:c.high<z.low-px*19);
-      });
-      if(point) marks.push({shape:"text",text:z.name,group:"structure",color:zoneColor(z.name),
-        points:[{time:point.time,price:z.side===1?z.high:z.low}]});
-    }
   }
   const newest = groups[0];
   let detail = "";
@@ -271,7 +221,7 @@ export function cleanFlash(
           shape: "trend_line",
           text,
           color,
-          group: signalLayer(s.strategy),
+          group: "orb",
           points: [
             { time: start.time, price },
             { time: end, price },
@@ -280,7 +230,7 @@ export function cleanFlash(
       }
       if(result.exit!==undefined&&result.barTime!==undefined)marks.push({
         shape:"text",text:"◆",color:result.outcome==="target"?palette.target:result.outcome==="stop"?palette.stop:palette.warning,
-        group:signalLayer(s.strategy),points:[{time:result.barTime,price:result.exit}]
+        group:"orb",points:[{time:result.barTime,price:result.exit}]
       });
     }
     const time = new Date((s.confirmed + 19800) * 1000)

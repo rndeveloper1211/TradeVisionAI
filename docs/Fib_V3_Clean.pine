@@ -1,0 +1,600 @@
+//@version=6
+
+
+
+indicator("Fib V3 Clean · Combo 2 · Split + 15m EMA20",shorttitle="V3 Combo 2",overlay=true,max_lines_count=500,max_labels_count=500,max_bars_back=500)
+// Standard 5m candles, IST. CE = bullish, PE = bearish. Simulated index levels only.
+// A label appears at the next confirmed close. Solid colours are active.
+// Grey labels show closed plans with their original levels. Hover for the result.
+// Open SL updates from the bar after T1 if the close remains beyond entry.
+// SWEEP, LH, PRE and REJ use Balanced next-close confirmation. REJ also needs 40% directional wick.
+// Only fully closed 15m buckets feed EMA20. The EMA carries across regular IST sessions.
+// Entry blue, SL red, T1 dashed green, T2 solid green. No orders are placed.
+const string G="01   Signals"
+const string R="02   Risk in chart points"
+const string TZ="Asia/Kolkata"
+const color BULL=#00775D, const color BEAR=#B32E45
+const color SKY=#2962D8, const color RED=#D12442, const color GREEN=#008567
+const color TXT=#FFFFFF
+const string mode="Balanced"
+const bool selective=false
+historyN=input.int(100,"Recent confirmed trades",minval=1,maxval=100,group=G,display=display.none)
+const bool longOn=true, const bool shortOn=true, const bool pmOn=true
+const string vwMode="Off"
+const float customA=0, const float customB=0
+const string opening="0915-0930", const string entries="0930-1130"
+const string afternoon="1200-1500", const string square="1515-1530"
+const float capATR=1.5, const float hardStop=0
+const float t1R=1, const float t2R=2, const float part=0.5
+cost=input.float(2,"Round-trip cost + slippage (points)",minval=0,step=0.25,group=R,display=display.none)
+const float minPay=1, const float budget=0
+const int maxLosses=2, const int coolBars=4
+// Keep the same level and confirmation parameters as the app preset.
+bool preOn=true, bool vwSet=vwMode != "Off", bool swingOn=true
+bool flipOn=false, bool sweepOn=true, bool fakeOn=false, bool pmPull=false
+bool levelOn=true, bool keyOn=false, bool usePrior=true, bool useOC=true
+bool useSwings=true, bool retOn=false, bool pullOn=false, bool revOn=false
+bool halfOn=true, bool extOn=true, bool emaOn=true, bool rsiOn=true
+bool volOn=false, bool adxOn=false, bool strongOnly=true, bool adaptive=true
+bool avoidChop=true, bool strengthOn=true, int votes=2
+float maxBeyond=0.55, float chase=0.8, float minAdx=18.0, float slBuf=1.0
+float wickMin=0.15, float strongMin=0.32, float strongClose=0.67
+int erBars=10, float erFloor=0.25, float spreadMin=0.15
+float minRiskATR=0.45, int swingN=2, int swingLife=4
+int flipLife=12, int failLife=3, float touchATR=0.12
+float zonePct=6, float padATR=0.10, float minBody=0.45
+float minWick=0.25, int life=10, int rsiFloor=52
+float volMult=1.15, float bufATR=0.10
+f_min(string s,int n) =>
+    int(str.tonumber(str.substring(s,n,n+2)))*60+int(str.tonumber(str.substring(s,n+2,n+4)))
+pxs(float x) =>
+    na(x)?"-":str.tostring(x,format.mintick)
+fmt(float x) =>
+    na(x)?"-":str.tostring(x,"#.##")
+bias(int d) =>
+    d==1?"CE":"PE"
+day0=timestamp(TZ,year(time,TZ),month(time,TZ),dayofmonth(time,TZ),0,0)
+newDay=barstate.isfirst or day0 != day0[1], orStart=day0+60000*f_min(opening,0)
+endOR=day0+60000*f_min(opening,5), fromAM=day0+60000*f_min(entries,0)
+toAM=day0+60000*f_min(entries,5), cut=day0+60000*f_min(square,0)
+endDay=day0+60000*f_min(square,5), pmStart=day0+60000*f_min(afternoon,0)
+pmEnd=day0+60000*f_min(afternoon,5), am=time>=fromAM and time_close<=toAM and time_close<cut
+pm=pmOn and time>=pmStart and time_close<=pmEnd and time_close<cut
+timed=am or pm, endWin=pm?pmEnd:toAM, inOR=time>=orStart and time_close<=endOR
+if barstate.isfirst
+    if not timeframe.isminutes or timeframe.multiplier != 5 or not chart.is_standard
+        runtime.error("Use standard 5m candles for Combo 2.")
+    if orStart>=endOR or endOR>=toAM or fromAM>=toAM or toAM>cut or cut>=endDay
+        runtime.error("Check IST session times.")
+    if pmOn and (pmStart<toAM or pmStart>=pmEnd or pmEnd>cut)
+        runtime.error("Check PM window.")
+    if (endOR-orStart)%(60000*timeframe.multiplier) != 0
+        runtime.error("Use bars aligned with the opening range.")
+    if t1R>=t2R
+        runtime.error("T2 must be further from entry than T1.")
+weekday=dayofweek(time,TZ)
+regular=weekday>=dayofweek.monday and weekday<=dayofweek.friday and time>=orStart and time_close<=endDay
+var int sessionBars=0, var int warmSessions=0
+var float completedEma20=na
+if barstate.isconfirmed
+    if newDay
+        if sessionBars==75
+            warmSessions+=1
+        sessionBars:=0
+    elapsed=time-orStart
+    if regular and elapsed==sessionBars*300000
+        sessionBars+=1
+    // The third closed 5m candle publishes the 15m EMA before confirmation on this same bar.
+    if regular and elapsed%900000==600000 and time[1]==time-300000 and time[2]==time-600000
+        completedEma20:=na(completedEma20)?close:completedEma20+(2.0/21.0)*(close-completedEma20)
+tick=syminfo.mintick, atr=ta.atr(14), refATR=atr[1]
+[minuteTime,minuteOpen,minuteHigh,minuteLow,minuteClose]=request.security_lower_tf(syminfo.tickerid,"1",[time,open,high,low,close],ignore_invalid_timeframe=true)
+atrBase=ta.sma(atr,20)[1]
+volK=not na(atrBase) and atrBase>0?math.max(0.8,math.min(1.5,refATR/atrBase)):1.0
+fast=ta.ema(close,9), slow=ta.ema(close,21), rsi=ta.rsi(close,14)
+[diP,diM,adx]=ta.dmi(14,14)
+avgVol=ta.sma(volume,20)[1], goodVol=not na(volume) and volume>0
+volumeOK=not volOn or (goodVol and avgVol>0 and volume>=avgVol*volMult)
+var sumV=0.0, var sumPV=0.0, var vOK=false
+var float orO=na, var float orH=na, var float orL=na
+var float orC=na, var int orUntil=na, var ready=false
+var arm=0, var int armBar=na
+var bool enteredAM=false, var bool enteredPM=false
+var int minuteFallbacks=0
+var dayLosses=0, var dayNet=0.0, var int xBar=na
+var pos=0, var float entry=na, var float stopPx=na
+var float t1=na, var float t2=na, var hit1=false
+var float firstSL=na, var float levelIn=na, var setup=""
+var line entryLn=na, var line stopLn=na, var line oneLn=na, var line twoLn=na
+var label ticket=na
+var array<line> planLines=array.new<line>()
+var array<label> planTags=array.new<label>()
+var array<int> lengths=array.new_int()
+var closed=0, var wins=0, var net=0.0, var float lastPts=na
+var gain=0.0, var lossSum=0.0, var peak=0.0, var dd=0.0
+if newDay
+    sumV:=0.0, sumPV:=0.0, vOK:=false
+    orO:=na, orH:=na, orL:=na
+    orC:=na, orUntil:=na, ready:=false
+    arm:=0, armBar:=na
+    enteredAM:=false, enteredPM:=false, dayLosses:=0, dayNet:=0.0
+    xBar:=na
+if time>=orStart and time<endDay
+    if time==orStart
+        vOK:=true
+    else if time != time_close[1]
+        vOK:=false
+    if goodVol
+        sumV+=volume
+        sumPV+=hlc3*volume
+    else
+        vOK:=false
+vw=vOK and sumV>0 and time<endDay?sumPV/sumV:na, vwOK=not na(vw)
+needVW=vwMode=="Required" or (vwMode=="Auto" and vwOK)
+if regular and inOR and barstate.isconfirmed
+    if time==orStart
+        orO:=open, orH:=high, orL:=low
+        orUntil:=time
+    if time==orUntil
+        orH:=math.max(orH,high), orL:=math.min(orL,low), orC:=close
+        orUntil:=time_close, ready:=time_close==endOR and orH>orL
+// A touch or pattern alone never creates a visible signal.
+span=orH-orL, mid=(orH+orL)*0.5, hwZone=math.max(tick*0.5,span*zonePct/200)
+pad=math.max(tick,nz(refATR)*padATR), candle=math.max(high-low,tick), body=math.abs(close-open)/candle
+lower=(math.min(open,close)-low)/candle, upper=(high-math.max(open,close))/candle
+rejectUp=close>open and lower>=minWick and (close-low)/candle>=0.65
+rejectDn=close<open and upper>=minWick and (high-close)/candle>=0.65
+f_check(int d,bool reversal) =>
+    deny=""
+    if vwMode=="Required" and not vwOK
+        deny:="VWAP missing"
+    else if not volumeOK
+        deny:="Volume filter"
+    else if reversal
+        if rsiOn and not (d==1?rsi<=45:rsi>=55)
+            deny:="Reversal RSI"
+    else if emaOn and not (d==1?fast>slow and close>slow:fast<slow and close<slow)
+        deny:="EMA mismatch"
+    else if rsiOn and not (d==1?rsi>=rsiFloor:rsi<=100-rsiFloor)
+        deny:="RSI filter"
+    else if needVW and not (d==1?close>=vw:close<=vw)
+        deny:="VWAP filter"
+    else if adxOn and not (adx>=minAdx and (d==1?diP>diM:diM>diP))
+        deny:="ADX / DI filter"
+    deny
+// Resolve ambiguous bars stop-first. Gaps through the stop fill at the open.
+// T1 books the configured fraction. A revised stop starts on the next bar.
+f_manage(int d,float e,float s,float a,float b,bool booked,float o,float h,float l,float c,bool pastCut,bool atCut) =>
+    gapStop=d*(o-s)<=0, openOne=d*(o-a)>=0
+    openTwo=d*(o-b)>=0, stopTouch=d==1?l<=s:h>=s, firstTouch=d==1?h>=a:l<=a
+    finalTouch=d==1?h>=b:l<=b
+    clash=not pastCut and not gapStop and not openTwo and stopTouch and (finalTouch or (not booked and not openOne and firstTouch))
+    tookOne=not booked and not pastCut and (openOne or (firstTouch and not stopTouch))
+    stopName=s==e?"BE":"SL", atStop=d*(o-s)<0?"Gap SL":stopName
+    why=pastCut?"Late":gapStop?atStop:openTwo?"T2":stopTouch?stopName:finalTouch?"T2":atCut?"Time":""
+    fill=pastCut or gapStop?o:openTwo?b:stopTouch?s:finalTouch?b:c
+    w=booked or tookOne?part:0.0, pts=d*(w*(a-e)+(1.0-w)*(fill-e))-cost
+    [why,fill,tookOne,clash,math.round(pts,8)]
+f_plan(int d,float extreme) =>
+    margin=math.max(slBuf,bufATR*refATR*(adaptive?volK:1.0))
+    rawDist=(d==1?close-math.min(low,extreme):math.max(high,extreme)-close)+margin
+    riskFloor=adaptive?minRiskATR*refATR:0, rawTicks=math.ceil(math.max(rawDist,riskFloor)/tick-1e-7)
+    limitPts=capATR*refATR
+    if hardStop>0
+        limitPts:=math.min(limitPts,hardStop)
+    capTicks=math.floor(limitPts/tick+1e-7), ticks=math.min(rawTicks,capTicks), r=ticks*tick
+    s=math.round_to_mintick(close-d*r), a=math.round_to_mintick(close+d*(t1R*r))
+    b=math.round_to_mintick(close+d*(t2R*r))
+    netReward=d*(part*(a-close)+(1.0-part)*(b-close))-cost, pay=r>0?netReward/(r+cost):na, fail=""
+    if ticks<1 or d*(a-close)<=0 or d*(b-a)<=0 or math.min(s,b)<=0
+        fail:="Invalid tick levels"
+    else if rawTicks>capTicks
+        fail:="Stop too wide"
+    else if minPay>0 and pay+1e-8<minPay
+        fail:="Low net R/R"
+    else if budget>0 and dayNet-r-cost<-budget-1e-8
+        fail:="Daily risk limit"
+    [s,r,a,b,fail]
+f_rt(int d,float level,float previousClose) =>
+    tip=d==1?low:high, depth=d*(level-tip), nearLevel=depth>=-hwZone and depth<=hwZone+0.20*refATR
+    clear=d*(close-level)>hwZone, approach=d*(previousClose-level)>=-hwZone
+    nearLevel and clear and approach and (d==1?rejectUp:rejectDn)
+const int LEVELS=16
+var array<string>levelNames=array.from("ORH","ORL","0.500","L+0.618","H-0.618","L+1.618","H-1.618","OR open","OR close","PDH","PDL","PDC","Swing H","Swing L","A","B")
+var array<float>savedPx=array.new_float(LEVELS,na)
+var array<int>broken=array.new_int(LEVELS,0)
+var array<int>brokenAt=array.new_int(LEVELS,na)
+var array<float>exc=array.new_float(LEVELS,na)
+var array<int>dirs=array.new_int()
+var array<string>kinds=array.new_string()
+var array<float>anchors=array.new_float()
+var array<float>tips=array.new_float()
+var array<int>ranks=array.new_int()
+var array<bool>revs=array.new_bool()
+add(int d,string name,float px,float extreme,int rank,bool reversal) =>
+    highTicks=math.round(high/tick), lowTicks=math.round(low/tick)
+    wickTicks=d==1?math.round(math.min(open,close)/tick)-lowTicks:highTicks-math.round(math.max(open,close)/tick)
+    core=name=="LH" or str.startswith(name,"SWEEP ") or str.startswith(name,"PRE ")
+    coreRej=str.startswith(name,"REJ ") and highTicks>lowTicks and wickTicks*5>=(highTicks-lowTicks)*2
+    if core or coreRej
+        array.push(dirs,d), array.push(kinds,name), array.push(anchors,px)
+        array.push(tips,extreme), array.push(ranks,rank), array.push(revs,reversal)
+    true
+prev=close[1], aligned=time==time_close[1], warmed=not na(refATR) and refATR>0
+tol=math.max(tick,nz(refATR)*touchATR), fUp=orL+span*0.618, fDn=orH-span*0.618
+eUp=orH+span*0.618, eDn=orL-span*0.618
+pivotH=high[2]>=math.max(high[4],high[3]) and high[2]>math.max(high[1],high)?high[2]:na
+pivotL=low[2]<=math.min(low[4],low[3]) and low[2]<math.min(low[1],low)?low[2]:na
+prevVW=vw[1], prevFast=fast[1]
+prevSlow=slow[1], oldEma=slow[3], wickD=rejectUp?1:rejectDn?-1:0
+tipPx=wickD==1?low:high, afterOR=regular and ready and time>=endOR and time_close<=cut
+scan=barstate.isconfirmed and afterOR and aligned and warmed
+trendUp=fast>slow and slow>oldEma and close>slow, trendDown=fast<slow and slow<oldEma and close<slow
+f_touch(int d,float level,float oldLevel,float width) =>
+    penetration=d*(level-tipPx)
+    d != 0 and not na(level) and not na(oldLevel) and d*(prev-oldLevel)>=-width and penetration>=-width and penetration<=width+0.20*refATR and d*(close-level)>width
+clv=(close-low)/candle
+engulfUp=aligned and not newDay and low<=low[1] and close>high[1] and close>open and body>=minBody
+engulfDn=aligned and not newDay and high>=high[1] and close<low[1] and close<open and body>=minBody
+strongUp=clv>=strongClose and (lower>=strongMin or engulfUp)
+strongDn=1.0-clv>=strongClose and (upper>=strongMin or engulfDn)
+probe=clv>0.5 and (lower>=wickMin or engulfUp)?1:clv<0.5 and (upper>=wickMin or engulfDn)?-1:0
+testPx=probe==1?low:high
+f_key(float px,string tag,float width) =>
+    depth=probe*(px-testPx), proximity=math.max(width,tol)
+    nearPx=depth>=-proximity and depth<=proximity+0.40*nz(refATR,candle)
+    reclaimed=probe*(close-px)>=tick*0.99
+    if probe != 0 and nearPx and reclaimed
+        if keyOn
+            add(probe,"KEY "+tag,px,testPx,28,false)
+    true
+f_scan(int i,float px,bool preBreak) =>
+    fib=i>=2 and i<=6, interior=i>=2 and i<=4, boundary=i<=1 or i>=9
+    w=i<=6?hwZone:tol, tag=array.get(levelNames,i), priorPx=array.get(savedPx,i)
+    side=array.get(broken,i), born=array.get(brokenAt,i), far=array.get(exc,i)
+    changed=na(px) or na(priorPx) or px != priorPx
+    if changed
+        side:=0, born:=na, far:=na
+    if not na(px)
+        if keyOn
+            f_key(px,tag,w)
+        if f_touch(wickD,px,px,w)
+            if interior and preBreak
+                if preOn and close<=orH and close>=orL
+                    add(wickD,"PRE "+tag,px,tipPx,75,false)
+            else if levelOn
+                add(wickD,"REJ "+tag,px,tipPx,fib?31:30,false)
+        if boundary
+            clearance=math.max(pad,w), pierce=wickD != 0 and wickD*(px-tipPx)>=clearance
+            reclaim=wickD*(prev-px)>=0 and wickD*(open-px)>=0 and wickD*(close-px)>w
+            if sweepOn and pierce and reclaim
+                add(wickD,"SWEEP "+tag,px,tipPx,85,false)
+            if side != 0
+                age=bar_index-born
+                far:=side==1?math.max(far,high):math.min(far,low)
+                lost=side*(close-px)<-w, held=wickD==side and f_touch(side,px,px,w)
+                if lost and fakeOn and age>=1 and age<=failLife and side*(close-open)<0
+                    add(-side,"FAIL "+tag,px,far,95,false)
+                if flipOn and held and age>=1 and age<=flipLife
+                    add(side,"FLIP "+tag,px,tipPx,90,false)
+                if lost or held or age>=math.max(flipLife,failLife)
+                    side:=0
+            upCross=prev<=px and close>px+clearance and close>open
+            dnCross=prev>=px and close<px-clearance and close<open
+            if (upCross or dnCross) and body>=minBody
+                side:=upCross?1:-1, born:=bar_index, far:=side==1?high:low
+    array.set(savedPx,i,px), array.set(broken,i,side), array.set(brokenAt,i,born)
+    array.set(exc,i,far)
+    true
+var outside=false, var runBars=0, var float dayHigh=na
+var float dayLow=na, var float dayClose=na, var int through=na
+var dayWhole=false, var float pdHigh=na, var float pdLow=na
+var float pdClose=na, var float swH=na, var float swL=na
+var float hlAt=na, var float lhAt=na, var int hlBorn=na
+var int lhBorn=na
+foundHL=false, foundLH=false
+if newDay
+    pdHigh:=dayWhole?dayHigh:na, pdLow:=dayWhole?dayLow:na, pdClose:=dayWhole?dayClose:na
+    dayWhole:=false, dayHigh:=na, dayLow:=na
+    dayClose:=na, through:=na, outside:=false
+if newDay or not aligned
+    runBars:=0, swH:=na, swL:=na
+    hlAt:=na, lhAt:=na, hlBorn:=na
+    lhBorn:=na
+    array.fill(savedPx,na), array.fill(broken,0), array.fill(brokenAt,na)
+    array.fill(exc,na)
+    if not newDay and time>endOR
+        outside:=true
+if barstate.isconfirmed and regular
+    runBars+=1
+    if time==orStart
+        dayHigh:=high, dayLow:=low, through:=time
+    if time==through
+        dayHigh:=math.max(dayHigh,high), dayLow:=math.min(dayLow,low), dayClose:=close
+        through:=time_close, dayWhole:=time_close==endDay
+nER=math.min(erBars,math.max(0,runBars-1)), travel=0.0, erStart=close
+for k=1 to erBars
+    if k<=nER
+        travel+=math.abs(close[k-1]-close[k])
+        erStart:=close[k]
+er=nER>=4?(travel>0?math.abs(close-erStart)/travel:0.0):na
+gapE=math.abs(fast-slow), squeezed=gapE<=spreadMin*nz(refATR)
+lateral=not na(er) and er<erFloor and (squeezed or na(adx) or adx<minAdx or er<erFloor*0.5)
+upVotes=(fast>slow and not squeezed?1:0)+(slow>oldEma and close>slow?1:0)+(adx>=minAdx and diP>diM?1:0)
+dnVotes=(fast<slow and not squeezed?1:0)+(slow<oldEma and close<slow?1:0)+(adx>=minAdx and diM>diP?1:0)
+// Exactly one label for each confirmed entry. The history cap affects display only.
+f_text(int d,float e,float activeSL,float a,float b) =>
+    bias(d)+"  ENTRY  "+pxs(e)+"\nSL   "+pxs(activeSL)+"\nT1   "+pxs(a)+"\nT2   "+pxs(b)
+f_line(float price,color shade,bool dash) =>
+    ln=line.new(bar_index,price,bar_index+1,price,color=shade,width=2,style=dash?line.style_dashed:line.style_solid)
+    array.push(planLines,ln)
+    ln
+ceSig=false, peSig=false, t1Sig=false
+exitSig=false, moveSig=false, breakSig=0
+events="", float exitPrice=na
+if barstate.isconfirmed and pos != 0
+    alignedMinutes=array.size(minuteTime)==5
+    if alignedMinutes
+        for i=0 to 4
+            alignedMinutes:=alignedMinutes and array.get(minuteTime,i)==time+i*60000
+        alignedMinutes:=alignedMinutes and math.abs(array.get(minuteOpen,0)-open)<=1e-7 and math.abs(array.get(minuteClose,4)-close)<=1e-7 and math.abs(array.max(minuteHigh)-high)<=1e-7 and math.abs(array.min(minuteLow)-low)<=1e-7
+    pastCut=newDay or time>=cut
+    atCut=time_close>=cut
+    string reason=""
+    float filledAt=na
+    bool tookOne=false
+    bool conflict=false
+    float result=na
+    if alignedMinutes
+        for i=0 to 4
+            mOpen=array.get(minuteOpen,i)
+            if i>0 and pos*(mOpen-stopPx)<0
+                mOpen:=stopPx
+            [why,fill,booked,clash,pts]=f_manage(pos,entry,stopPx,t1,t2,hit1 or tookOne,mOpen,array.get(minuteHigh,i),array.get(minuteLow,i),array.get(minuteClose,i),pastCut,atCut and i==4)
+            tookOne:=tookOne or booked
+            if why!=""
+                reason:=why, filledAt:=fill, conflict:=clash, result:=pts
+                break
+    else
+        minuteFallbacks+=1
+        [why,fill,booked,clash,pts]=f_manage(pos,entry,stopPx,t1,t2,hit1,open,high,low,close,pastCut,atCut)
+        reason:=why, filledAt:=fill, tookOne:=booked, conflict:=clash, result:=pts
+    line.set_x2(entryLn,bar_index)
+    line.set_x2(stopLn,bar_index)
+    if not hit1
+        line.set_x2(oneLn,bar_index)
+    line.set_x2(twoLn,bar_index)
+    if tookOne
+        hit1:=true, t1Sig:=true
+        events:="T1 "+pxs(t1)+" | "
+    if reason != ""
+        closed+=1
+        wins+=result>0?1:0
+        gain+=math.max(result,0)
+        lossSum+=math.max(-result,0)
+        net+=result
+        peak:=math.max(net,peak)
+        dd:=math.max(dd,peak-net)
+        if not newDay
+            dayNet+=result
+            dayLosses+=result<0?1:0
+            xBar:=bar_index
+        exitSig:=true, exitPrice:=filledAt, lastPts:=result
+        events+="EXIT "+reason+" @ "+pxs(filledAt)+" | net "+fmt(result)+" pts"+(conflict?" | stop first":"")
+        label.set_color(ticket,#566474)
+        label.set_text(ticket,f_text(pos,entry,firstSL,t1,t2))
+        label.set_tooltip(ticket,setup+" | Closed\n"+events+"\nLast SL "+pxs(stopPx))
+        pos:=0, hit1:=false, arm:=0
+        armBar:=na
+    else if hit1 and stopPx != entry and pos*(close-entry)>=tick*(1.0-1e-8)
+        stopPx:=entry, moveSig:=true
+        stopLn:=f_line(stopPx,RED,true)
+        array.set(lengths,array.size(lengths)-1,5)
+        label.set_text(ticket,f_text(pos,entry,stopPx,t1,t2))
+        events+="SL "+pxs(stopPx)+" from next bar"
+        label.set_tooltip(ticket,setup+" | Open\nT1 reached. SL from next bar. Original SL "+pxs(firstSL))
+waitBars=not na(xBar) and bar_index-xBar<=coolBars
+afternoonSlot=time_close>=pmStart
+locked=(afternoonSlot?enteredPM:enteredAM) or dayLosses>=maxLosses or (budget>0 and dayNet<=-budget)
+canArm=scan and warmSessions>=4 and (time_close<=toAM or pm) and time_close<cut and pos==0 and not exitSig and not waitBars and not locked
+breakHi=close>=orH+pad and prev<orH+pad and close>open and body>=minBody
+breakLo=close<=orL-pad and prev>orL-pad and close<open and body>=minBody
+enteringPM=pm and not pm[1], beforeBreak=not outside
+if barstate.isconfirmed
+    stale=arm != 0 and (bar_index-armBar>life or arm*(close-mid)<-hwZone)
+    if not canArm or stale or enteringPM
+        arm:=0, armBar:=na
+    if afterOR and (close>orH or close<orL)
+        outside:=true
+    if scan and (breakHi or breakLo)
+        breakSig:=breakHi?1:-1
+        if canArm and time_close<endWin and arm==0
+            arm:=breakSig, armBar:=bar_index
+// Copy only the previous bar's candidates. Discard on gaps or session changes.
+var queued=false, var int qBar=na, var qPM=false
+continuous=queued and not newDay and aligned and bar_index==qBar+1 and timed and pm==qPM
+cDir=array.copy(dirs), cName=array.copy(kinds), cPx=array.copy(anchors)
+cTip=array.copy(tips), cRank=array.copy(ranks), cRev=array.copy(revs)
+array.clear(dirs)
+array.clear(kinds), array.clear(anchors), array.clear(tips)
+array.clear(ranks), array.clear(revs)
+fib618=arm==1?fUp:fDn, fibExt=arm==1?eUp:eDn, edge=arm==1?orH:orL
+if canArm and timed and arm != 0 and bar_index>armBar
+    hitEdge=retOn and f_rt(arm,edge,prev), hitMid=pullOn and halfOn and f_rt(arm,mid,prev)
+    hitFib=pullOn and f_rt(arm,fib618,prev), revExt=revOn and extOn and f_rt(-arm,fibExt,prev)
+    revFail=revOn and f_rt(-arm,fib618,prev), reverse=revExt or revFail
+    if hitEdge or hitMid or hitFib or reverse
+        d=reverse?-arm:arm, tip=d==1?low:high
+        pickMid=hitMid and (not hitFib or math.abs(tip-mid)<math.abs(tip-fib618))
+        pickEdge=hitEdge and not (hitMid or hitFib)
+        level=revExt?fibExt:revFail?fib618:pickEdge?edge:pickMid?mid:fib618
+        kind=revExt?"REV 1.618":revFail?"REV 0.618":pickEdge?"RET 1.0":pickMid?"PB 0.500":"PB 0.618"
+        add(d,kind,level,tip,100,reverse)
+if scan
+    prices=array.from(orH,orL,halfOn?mid:na,fUp,fDn,extOn?eUp:na,extOn?eDn:na,useOC?orO:na,useOC?orC:na,usePrior?pdHigh:na,usePrior?pdLow:na,usePrior?pdClose:na,useSwings?swH:na,useSwings?swL:na,customA>0?customA:na,customB>0?customB:na)
+    for i=0 to LEVELS-1
+        priceI=array.get(prices,i)
+        f_scan(i,priceI,beforeBreak)
+    if keyOn and vwOK and vwSet
+        f_key(vw,"VWAP",tol)
+    if scan and vwSet and vwOK and not na(prevVW)
+        if f_touch(wickD,vw,prevVW,tol)
+            add(wickD,"VWAP REJ",vw,tipPx,65,false)
+        upTest=close[2]>vw[2]+tol and low[1]<=prevVW+tol and low[1]>=prevVW-tol-pad and prev>=prevVW-tol
+        dnTest=close[2]<vw[2]-tol and high[1]>=prevVW-tol and high[1]<=prevVW+tol+pad and prev<=prevVW+tol
+        if time[1]>=endOR and body>=minBody
+            if upTest and close>high[1] and close>open and close>vw+tol
+                add(1,"VWAP PB",vw,math.min(low[1],low),70,false)
+            if dnTest and close<low[1] and close<open and close<vw-tol
+                add(-1,"VWAP PB",vw,math.max(high[1],high),70,false)
+    if scan and pm and pmPull and wickD != 0
+        if f_touch(wickD,slow,prevSlow,tol)
+            add(wickD,"EMA21 PB",slow,tipPx,59,false)
+        else if f_touch(wickD,fast,prevFast,tol)
+            add(wickD,"EMA9 PB",fast,tipPx,58,false)
+if barstate.isconfirmed and time>=orStart and time_close<=cut and runBars>=2*swingN+1
+    if not na(pivotL)
+        foundHL:=not na(swL) and pivotL>swL, swL:=pivotL
+        hlAt:=foundHL?high[swingN]:na, hlBorn:=bar_index
+    if not na(pivotH)
+        foundLH:=not na(swH) and pivotH<swH, swH:=pivotH
+        lhAt:=foundLH?low[swingN]:na, lhBorn:=bar_index
+    if not na(hlAt)
+        if low<swL or bar_index-hlBorn>swingLife
+            hlAt:=na
+        else if close>hlAt and close>open
+            if swingOn and scan
+                add(1,"HL",hlAt,swL,80,false)
+            hlAt:=na
+    if not na(lhAt)
+        if high>swH or bar_index-lhBorn>swingLife
+            lhAt:=na
+        else if close<lhAt and close<open
+            if swingOn and scan
+                add(-1,"LH",lhAt,swH,80,false)
+            lhAt:=na
+rawCount=array.size(dirs)
+sigHigh=high[1], sigLow=low[1], sigClose=close[1]
+sigATR=refATR[1], sigUp=strongUp[1], sigDn=strongDn[1]
+f_why(int d,string code,float px,bool reversal) =>
+    why=na(completedEma20) or d*(close-completedEma20)<=0?"15m EMA20 trend filter":""
+    wickBased=code != "HL" and code != "LH" and code != "VWAP PB" and not str.startswith(code,"FAIL ")
+    decisive=d==1?sigUp:sigDn, trigger=d==1?sigHigh:sigLow, brokenWick=d==1?low<sigLow:high>sigHigh
+    confirmed=d*(close-trigger)>=tick*0.99 and d*(close-open)>0
+    if why=="" and not (d==1?longOn:shortOn)
+        why:="Side disabled"
+    if why==""
+        if brokenWick
+            why:="Signal wick broken"
+        else if not confirmed
+            why:=d==1?"No close above high":"No close below low"
+        else if maxBeyond>0 and d*(close-trigger)>maxBeyond*sigATR
+            why:="Confirmation extended"
+    if why=="" and strongOnly and wickBased and not decisive and not (confirmed and body>=minBody and (d==1?clv:1.0-clv)>=strongClose)
+        why:="Weak rejection"
+    if why=="" and avoidChop and lateral
+        why:="Sideways"
+    if why=="" and pm and not (d==1?trendUp:trendDown)
+        why:="PM trend filter"
+    if why=="" and strengthOn and not reversal and (d==1?upVotes:dnVotes)<votes
+        why:="Weak trend"
+    if why==""
+        why:=f_check(d,reversal)
+    if why=="" and chase>0 and math.abs(sigClose-px)>chase*sigATR
+        why:="Too extended"
+    // The initial rejection and the actual fill both matter.
+    directional=d*(sigClose-open[1])/candle[1]
+    if why=="" and mode != "Original" and directional<0.25
+        why:="Weak or opposing setup candle"
+    if why=="" and selective
+        wickOK=d==1?lower[1]>=minWick or engulfUp[1]:upper[1]>=minWick or engulfDn[1]
+        beyond=d*(close-px)
+        stretch=d*(close-fast)
+        if directional<(wickBased?0.25:minBody) or (wickBased and not wickOK)
+            why:="Weak setup candle"
+        else if beyond<=0 or beyond>refATR
+            why:="Far from level"
+        else if not reversal and (stretch<=0 or stretch>chase*refATR)
+            why:="EMA extension"
+    why
+// Only one entry can be selected per confirmed bar. Check each level's risk first.
+nCheck=continuous and canArm?array.size(cDir):0
+best=-1, bestRank=-1, float bestDistance=na
+passUp=false, passDn=false
+if barstate.isconfirmed and nCheck>0
+    for j=0 to nCheck-1
+        dirJ=array.get(cDir,j), nameJ=array.get(cName,j), pxJ=array.get(cPx,j)
+        extremeJ=array.get(cTip,j), rankJ=array.get(cRank,j)
+        reverseJ=array.get(cRev,j), dist=math.abs((dirJ==1?sigLow:sigHigh)-pxJ)
+        why=f_why(dirJ,nameJ,pxJ,reverseJ)
+        if why==""
+            [_,_,_,_,denied]=f_plan(dirJ,extremeJ)
+            if denied==""
+                passUp:=passUp or dirJ==1
+                passDn:=passDn or dirJ==-1
+                if rankJ>bestRank or (rankJ==bestRank and dist<bestDistance)
+                    best:=j, bestRank:=rankJ, bestDistance:=dist
+    if best>=0 and not (passUp and passDn)
+        d=array.get(cDir,best)
+        [s,r,a,b,fail]=f_plan(d,array.get(cTip,best))
+        pos:=d, entry:=close, firstSL:=s, stopPx:=s
+        t1:=a, t2:=b, hit1:=false, levelIn:=array.get(cPx,best)
+        setup:=bias(d)+" "+(pm?"PM ":"")+array.get(cName,best)
+        if afternoonSlot
+            enteredPM:=true
+        else
+            enteredAM:=true
+        ceSig:=d==1, peSig:=d==-1
+        arm:=0, armBar:=na
+        if array.size(planTags)>=historyN
+            label.delete(array.shift(planTags))
+            oldCount=array.shift(lengths)
+            for k=1 to oldCount
+                line.delete(array.shift(planLines))
+        entryLn:=f_line(entry,SKY,false)
+        stopLn:=f_line(stopPx,RED,false)
+        oneLn:=f_line(t1,GREEN,true)
+        twoLn:=f_line(t2,GREEN,false)
+        array.push(lengths,4)
+        y=s-d*math.max(3*tick,0.18*refATR)
+        ticket:=label.new(bar_index,y,f_text(d,entry,s,t1,t2),yloc=yloc.price,style=d==1?label.style_label_up:label.style_label_down,color=d==1?BULL:BEAR,textcolor=TXT,size=size.normal,textalign=text.align_left,tooltip=setup+" | Open\nIndex points")
+        array.push(planTags,ticket)
+        events:="ENTRY "+pxs(entry)+" | SL "+pxs(s)+" | T1 "+pxs(t1)+" | T2 "+pxs(t2)
+if barstate.isconfirmed
+    nextClose=time_close+timeframe.multiplier*60000
+    queued:=canArm and pos==0 and timed and rawCount>0 and nextClose<=endWin and nextClose<cut
+    qBar:=queued?bar_index:na
+    qPM:=pm
+if barstate.islast and pos != 0 and not newDay
+    line.set_x2(entryLn,bar_index+2)
+    line.set_x2(stopLn,bar_index+2)
+    if not hit1
+        line.set_x2(oneLn,bar_index+2)
+    line.set_x2(twoLn,bar_index+2)
+
+// Audit values only. All prices and assumed costs are in chart points.
+plot(pos != 0?entry:na,"Entry",display=display.data_window)
+plot(pos != 0?stopPx:na,"Next stop",display=display.data_window)
+plot(pos != 0?t1:na,"T1",display=display.data_window)
+plot(pos != 0?t2:na,"T2",display=display.data_window)
+plot(exitPrice,"Exit price",display=display.data_window)
+plot(exitSig?lastPts:na,"Exit net points",display=display.data_window)
+plot(net,"Closed net points",display=display.data_window)
+plot(closed,"Closed trades",display=display.data_window)
+plot(completedEma20,"Completed 15m EMA20",display=display.data_window)
+plot(minuteFallbacks,"Held bars using 5m exit fallback",display=display.data_window)
+plot(closed>0?100.0*wins/closed:na,"Win percent after cost",display=display.data_window)
+plot(lossSum>0?gain/lossSum:na,"Profit factor",display=display.data_window)
+plot(dd,"Closed drawdown",display=display.data_window)
+alertcondition(ceSig,"Confirmed CE","CE | {{ticker}} {{interval}} | ENTRY {{close}} | SL {{plot(\"Next stop\")}} | T1 {{plot(\"T1\")}} | T2 {{plot(\"T2\")}}")
+alertcondition(peSig,"Confirmed PE","PE | {{ticker}} {{interval}} | ENTRY {{close}} | SL {{plot(\"Next stop\")}} | T1 {{plot(\"T1\")}} | T2 {{plot(\"T2\")}}")
+alertcondition(t1Sig,"T1 reached","T1 | {{ticker}} {{interval}}")
+alertcondition(moveSig,"SL adjusted","Updated SL | {{ticker}} | {{plot(\"Next stop\")}}")
+alertcondition(exitSig,"Position closed","Closed | {{ticker}} | {{plot(\"Exit price\")}} | Net pts {{plot(\"Exit net points\")}}")
+if barstate.isconfirmed and events != ""
+    alert(syminfo.tickerid+" | "+timeframe.period+"m | "+setup+" | "+events,alert.freq_once_per_bar_close)
+
+// EMA lines on chart
+showEMA=input.bool(true,"Show EMA 9 / 21",group=G,display=display.none)
+plot(showEMA?fast:na,"EMA 9",color=color.orange,linewidth=2)
+plot(showEMA?slow:na,"EMA 21",color=color.purple,linewidth=2)

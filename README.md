@@ -140,6 +140,32 @@ For current market data, connect in Index Scanner and set the index history ID. 
 
 Estimated P&L uses the latest completed option close, includes partial exits and deducts estimated slippage and charges. Active monitoring continues across app pages while the desktop app is open. Closing the app ends the active simulation. The last 200 closed simulations are kept in a local journal, including repeated historical runs. The desktop test for all three modes runs with `node tests/desktop.cjs --premium-only` after building.
 
+## 5 Intraday Setups in ORB Pro
+
+On a regular 1m or 5m Flash chart, select **15m ORB → ORB Pro → 5 Intraday Setups**. The same preset is available in the Flash backtest. The first 15 minutes establish the opening range. Each entry uses the close of a completed chart candle, bearish for shorts and bullish for longs. The midpoint is halfway between the opening high and low.
+
+| Setup | Trigger | Initial stop | Target |
+| --- | --- | --- | --- |
+| 1st ORB L Breakdown · short | First close below the opening low | Above the opening low | Previous day low (PDL) |
+| ORB L Reclaim · long | After a breakdown, close back above the opening low and below the midpoint | Below the lowest wick through the reclaim | Midpoint |
+| Mid-Range Rejection · short | Test the midpoint band and close lower, between the midpoint and opening low | Above the two-candle swing high | Opening low |
+| 2nd ORB L Breakdown · short | After a prior break and recovery, close below the opening low and the consolidation low | Above the consolidation high | PDL |
+| PDL Support Bounce · long | Touch or pierce PDL with a lower wick of at least 30% of candle height and close between PDL and the opening low | Below the wick | Opening low |
+
+Stops include a buffer of 1% of opening range width, with a minimum of 0.01. Consolidation requires three consecutive closes in the bottom 20% of the opening range, with their combined high-to-low span at most 30% of that range. The second breakdown uses the first qualifying consolidation break after the initial breakdown. The initial breakdown need not have generated a trade.
+
+Load the previous session for the purple PDL line and the three PDL-dependent setups. Each setup has its own checkbox. The preset allows one entry per setup per session and one open position at a time. It disables stopping after a loss and trailing to breakeven. The risk cap, entry cutoff and session filters still apply. The displayed reward ratio follows the actual target distance. Enabling Scalp mode replaces level exits with premium-based distances.
+
+### Automatic history in Flash
+
+INDmoney Flash chart overlays and backtests use the 15-minute opening range from 09:15 to 09:30 IST.
+
+With Auto draw and ORB Pro enabled, **Auto Backtest & historical signals** starts automatically on regular 1m and 5m Flash charts. Flash requests the visible chart and up to seven calendar days before it. The report uses complete sessions available in that export. It refreshes when you pan, change the timeframe or edit the strategy. A trading day still in progress stays out of the report.
+
+Click **ORB Backtest** in the Flash status row, then expand **Auto Backtest** to select one date or all sessions. The table shows the candle start and the confirmation time in IST. Trades use simulated fills. Chart-only results use the loaded candles and can differ from the separate date-range backtest with broker verification. The report flags skipped sessions and missing previous-day lows.
+
+Pan left to see older arrows, stops, targets and exits. Drawings end within their own session. If the chart reaches its drawing limit, zoom in on the desired dates. The report retains all complete sessions from the export.
+
 ## 15m ORB and reversals
 
 Select **15m ORB** on a regular 1m or 5m Flash chart. Both use completed 5m candles. The first three candles (09:15–09:30 IST) define the opening range. Flash shades the bottom and top 5% of the latest session's range as support and resistance. The bands start at 09:30. **REV Support** is a long reversal and **REV Resistance** is a short reversal.
@@ -159,9 +185,37 @@ After price approaches a band from inside, a reversal requires a rejection wick 
 
 The paper entry uses the confirming close. The stop sits 1% of the opening range beyond the farther of the wick and range edge. The chart skips risk over half the range or a 1.5R target that would cross the opposite band. One reversal can be active at a time. A new attempt on the same side requires a return to the midpoint on a close. The backtest lists **15m ORB Reversal** separately when present. Changing backtest R:R changes simulated exits while chart signals stay fixed. Breakouts and reversals can overlap and their results are independent.
 
-## IND Flash and IND Chart · Big Bar
+## Fib V3 Clean on broker charts
+
+In Trading Browser, open **IND Flash** or the **Angel One TradeOne** spot-index chart. Select regular **5m** candles and turn on **Fib V3 Clean**. The overlay uses closed candles and shows recent CE/PE plans with their entry, stop, T1 and T2. Grey labels show closed plans. **Fib settings** has the confirmation modes, IST windows and simulated risk settings. **Fib summary** shows the latest plan and its result in chart points. **Fib alerts** enables desktop notifications for new events on the active chart. The chart's loaded history and reported tick size determine the simulation. The overlay does not place orders.
+
+**FIB REJ** looks for a wick rejection near a Fib level and confirmation beyond that candle's high or low on the next close. **FIB MOM** can enter on a strong breakout close. A smaller breakout can qualify on the next close when price continues beyond the breakout candle and holds the Fib level without touching it. Both use opening-range Fib levels by default. Select **Previous day** under **Fib settings** to use the previous session's high and low for these setups. Entry windows, VWAP settings and simulated risk limits still apply. Expand **Skipped Fib setups** under **Fib summary** for recent confirmation and risk rejections.
+
+Morning entries start at the 09:45 IST close by default. Two opposite-side skips within 20 minutes at the same Fib price start a 30-minute cooldown. Enhanced EMA pullbacks use a 14:30 cutoff, require price outside the opening range with EMA separation, and take a full exit at the configured R multiple. Enhanced Fib rejection trades the −0.618, 0.618 and 1.618 levels with a tighter stop cap. Enhanced PDL setups require a sweep and reclaim or a break and retest. These filters are configurable in **Fib settings**. **Fib momentum-to-retest handoff** is off by default. When enabled, a qualifying touch of a broken Fib level can queue a retest entry for the next close.
+
+## FibPulse Pro 9/21
+
+In **Trading Browser**, open **IND Flash** or **Angel One TradeOne**, use regular **5m** candles and select **FibPulse Pro 9/21 · 5m** in the Fib dropdown. Selecting it turns on the overlay. On a new tab, use the **FibPulse Pro** button if the profile is already selected. Use **Fib settings** for the inputs from the [original Pine script](docs/FibPulse_Pro_9_21.pine). The other profiles keep their own settings.
+
+**OPEN** uses the opening drive. **FIB** watches breaks of the morning high or low, and **EMA** uses the 9/21 trend. The opening range defaults to the 09:15 through 09:40 IST candles. The high, low and 0.236 lines start at 09:45. A pending setup requires confirmation on the very next close with the original stop intact. Missing 5m bars block new entries until the next continuous session from 09:15. **Fib alerts** sends desktop notifications for fresh confirmed entries on the active chart.
+
+**Fib summary** shows simulated plans. By default, half the position exits at 1R, the stop moves to entry and the remainder targets 2R. A stop takes priority over targets on the same candle. The time exit uses the close of the 15:10 IST bar. Trade count, win rate and net points cover closed plans in the loaded data, including a default cost of 2 points per trade. Results depend on the chart history available for EMA, RSI and ATR. This indicator never submits orders.
+
+### FibPulse CE Reversal (paper)
+
+**IND Flash → NIFTY 50** starts with **FibPulse · CE Reversal (paper) · 5m** enabled. Select regular 5m candles. The Fib button turns the overlay off or on. NIFTY 50 remembers that choice and its profile separately from other charts. Alerts start off. **Clean** shows FibPulse boxes without the extra ORB and Auto Fib drawings while the reversal overlay is active on NIFTY 50 5m. **Detail** brings Flash drawings back. The ORB calculations and configured alerts continue in both views.
+
+Red shows the initial risk from entry to the original SL. Green shows the reward from entry to T2, with a dashed T1 line. Both boxes extend to the same candle. After T1 the red stop line moves to entry. The paper row shows the current stop and marks T1 when half is booked. Hover over SL for the original level or T1 for the booking candle time in IST.
+
+Use the Fib dropdown to compare the [reversal study](docs/FibPulse_CE_Reversal.pine) with the original. The profiles save their settings separately. Morning Fib entries are PE only in this version. Independent EMA and opening-drive entries remain available in both directions.
+
+After an initial PE stop, a green recovery over EMA21 can show **REV CE watch**. A confirmed crossover on the next candle must break both the recovery high and the PE stop within an hour of that stop. Only a confirmed entry generates a notification. The stop uses the breakout candle low minus one tick, with a minimum distance of 0.6 ATR. The normal three-bar cooldown applies. **Fib settings** includes an experimental early entry switch that only affects REV CE. See the [replay and limitations](docs/fib-pulse-reversal.md) for results with and without the cooldown.
+
+## INDmoney Flash chart controls
 
 In **IND Flash**, use **Show wicks** to restore the lines from the candle body to the high and low. If a one-pixel line would occupy less than a screen pixel, this sets the current view to 100% zoom and leaves the saved site zoom unchanged. A candle has no upper wick when its high equals the top of its body, and no lower wick when its low equals the bottom.
+
+## IND Chart · Big Bar
 
 Select **Big Bar** on regular 1m or 5m candles. The purple line is SMA 9, blue is EMA 9 and orange is EMA 15. Each session starts at 09:15 IST. The first 15 closes establish the averages. On longer IND Chart intervals the signals use 5m candles. Switch to 5m to inspect the setup.
 

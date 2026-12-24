@@ -941,6 +941,26 @@ it("hides and restores one historical strategy layer without touching user or si
   expect([...visibility.values()]).toEqual([true, false, true]);
 });
 
+it("keeps valid Flash drawings when another drawing fails coordinate verification", async () => {
+  const { syncLayer } = await import("../src/main/browser/five-minute-patterns");
+  const { chartAccess } = await import("../src/main/browser/daily-levels");
+  const { capture, shapes, chart } = fixture(0, { candles, bars, time }, true);
+  const { wc } = await capture.verify();
+  const native = chart.createShape;
+  vi.spyOn(chart, "createShape").mockImplementation((point, options) =>
+    native(options?.text === "Misaligned" ? { ...point, price: point.price + 1 } : point, options),
+  );
+  const marks = [
+    { shape: "arrow_down", text: "Misaligned", points: [{ time: start, price: 101 }] },
+    { shape: "text", text: "Verified SL", points: [{ time: start, price: 103 }] },
+  ];
+  const result = await wc.executeJavaScript(
+    `(${syncLayer.toString()})("structure", () => (${chartAccess.toString()})(false,true), ${JSON.stringify(marks)}, "1_99926000", "5", undefined, true, true)`,
+  );
+  expect(result).toEqual({ drawings: 1, arrows: 1 });
+  expect([...shapes.values()]).toEqual([marks[1]!.points]);
+});
+
 it.each([true, false])(
   "runs an explicit date-range backtest and clears only owned outcome marks (Flash %s)",
   async (flash) => {
@@ -976,10 +996,10 @@ it.each([true, false])(
     if (flash) {
       const { drawFlash } = await import("../src/main/browser/flash");
       const exported = vi.spyOn(chart, "exportData");
-      await drawFlash(capture, "tab", false, 8, ["orb"], false, false);
+      await drawFlash(capture, "tab", false, 8, ["orb"], false);
       expect([...labels.values()]).toContain("15m ORB L entry ref");
       const ids = [...shapes.keys()];
-      await drawFlash(capture, "tab", false, 8, ["orb"], false, false);
+      await drawFlash(capture, "tab", false, 8, ["orb"], false);
       expect([...shapes.keys()]).toEqual(ids);
       expect(exported).toHaveBeenCalledTimes(1);
       const summary = await drawFlash(
@@ -988,12 +1008,20 @@ it.each([true, false])(
         false,
         8,
         ["orb"],
-        false,
         true,
       );
       expect(summary?.status).toContain("15m ORB Long");
       expect(exported).toHaveBeenCalledTimes(2);
       expect([...labels.values()]).not.toContain("15m ORB L entry ref");
+      const withFib = (clean: boolean) => drawFlash(
+        capture, "tab", false, 8, ["orb"], clean, undefined, undefined, false, undefined, false, true,
+      );
+      const fibView = await withFib(true);
+      expect(fibView?.status).toContain("FibPulse only");
+      expect(fibView?.insight).toEqual(summary?.insight);
+      expect([...shapes.keys()]).toEqual(["user"]);
+      await withFib(false);
+      expect([...labels.values()]).toContain("15m ORB L entry ref");
       await drawFlash(capture, "tab", true, 8);
       expect([...shapes.keys()]).toEqual(["user"]);
     }
@@ -1020,7 +1048,10 @@ it.each([true, false])(
       target: 2,
       netPoints: 30,
     });
-    expect(report?.markers).toBe(4);
+    expect(report?.markers).toBe(flash ? 5 : 4);
+    const week = [...labels.values()].find((label) => label.startsWith("Verified ORB week "));
+    if (flash) expect(week).toContain("2 trades · TGT 2 · SL 0");
+    else expect(week).toBeUndefined();
     expect(
       [...labels.values()].filter((t) => t.endsWith("TARGET HIT")),
     ).toHaveLength(2);

@@ -48,6 +48,33 @@ export function aggregate(rows: Candle[], minutes: number, base = 1) {
   }
   return out;
 }
+export function sessionVolumeStats() {
+  let volume = 0;
+  let vwap = 0;
+  let m2 = 0;
+  let reliable = true;
+  return (bar: Candle) => {
+    if (bar.time === dayOpen(bar.time)) {
+      volume = vwap = m2 = 0;
+      reliable = true;
+    }
+    const weight = bar.volume;
+    if (weight === undefined || !Number.isFinite(weight) || weight < 0)
+      reliable = false;
+    else if (weight > 0) {
+      const typical = (bar.high + bar.low + bar.close) / 3;
+      const delta = typical - vwap;
+      volume += weight;
+      vwap += (weight * delta) / volume;
+      m2 += weight * delta * (typical - vwap);
+    }
+    return {
+      vwap: reliable && volume > 0 ? vwap : NaN,
+      sd: reliable && volume > 0 ? Math.sqrt(Math.max(0, m2 / volume)) : NaN,
+    };
+  };
+}
+
 export function indicators(p: Settings) {
   const atr = smooth(p.atr, 1 / p.atr),
     tr = smooth(p.adxPeriod, 1 / p.adxPeriod),
@@ -61,12 +88,9 @@ export function indicators(p: Settings) {
     trend = smooth(p.trendEma);
   const closes: number[] = [],
     widths: number[] = [];
-  let prev: Candle | undefined,
-    previousAtr = NaN,
-    volume = 0,
-    vwap = 0,
-    m2 = 0,
-    reliable = true;
+  const volumeStats = sessionVolumeStats();
+  let prev: Candle | undefined;
+  let previousAtr = NaN;
   return (b: Candle) => {
     const r = Math.max(
       range(b),
@@ -105,20 +129,6 @@ export function indicators(p: Settings) {
       widths.push(width);
       if (widths.length > p.bandHistory) widths.shift();
     }
-    if (b.time === dayOpen(b.time)) {
-      volume = vwap = m2 = 0;
-      reliable = true;
-    }
-    const weight = b.volume;
-    if (weight === undefined || !Number.isFinite(weight) || weight < 0)
-      reliable = false;
-    else if (weight > 0) {
-      const typical = (b.high + b.low + b.close) / 3,
-        delta = typical - vwap;
-      volume += weight;
-      vwap += (weight * delta) / volume;
-      m2 += weight * delta * (typical - vwap);
-    }
     const data = {
       ...b,
       atr: previousAtr,
@@ -130,8 +140,7 @@ export function indicators(p: Settings) {
       width,
       threshold,
       adx: strength,
-      vwap: reliable && volume > 0 ? vwap : NaN,
-      sd: reliable && volume > 0 ? Math.sqrt(Math.max(0, m2 / volume)) : NaN,
+      ...volumeStats(b),
     };
     previousAtr = atr(r);
     prev = b;

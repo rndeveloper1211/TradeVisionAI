@@ -1,6 +1,7 @@
 import { BigBarChecks } from "./BigBarChecks";
 import { BigBarEmaSummaryView } from "./BigBarEmaPanel";
-import { OrbProSummaryView } from "./OrbProPanel";
+import { matchesOrbPreset, OrbProSummaryView, OrbWeeklyTable } from "./OrbProPanel";
+import { legacyOrbWeeklyTrades, orbProWeeklyTrades, summarizeOrbWeeks } from "../../../shared/research/orb-weekly";
 import { StrategyComparisonPanel } from "./DailyPlaybook";
 import { BacktestAnalytics } from "./BacktestAnalytics";
 import type { NiftyPresetGuide } from "../../../shared/research/daily-playbook";
@@ -10,14 +11,8 @@ import {
   type MonthRange,
 } from "./MonthlyCalendar";
 import {
-  bigBarEmaPresets,
-  defaultBigBarEmaConfig,
-  mapPremiumToIndex,
-  type BigBarEmaConfig,
-  type BigBarEmaPreset,
-} from "../../../shared/research/big-bar-ema";
-import {
   defaultOrbProConfig,
+  mapPremiumToIndex,
   orbProPresets,
   type OrbProConfig,
   type OrbProPreset,
@@ -43,6 +38,7 @@ import {
   orbDescription,
   orbConfirmDescription,
   sessionDate,
+  dateOpen,
   tradeStrategies,
   type BacktestReport,
   type BacktestFiles,
@@ -70,7 +66,6 @@ export function BacktestPanel({
   flash = false,
   confirmOrb = false,
   orbPro,
-  bigBarEma,
   initialLayers,
   stopPoints,
   send,
@@ -82,7 +77,6 @@ export function BacktestPanel({
   flash?: boolean;
   confirmOrb?: boolean;
   orbPro?: OrbProConfig;
-  bigBarEma?: BigBarEmaConfig;
   initialLayers?: TradeLayer[];
   stopPoints: number;
   send: Send;
@@ -95,13 +89,14 @@ export function BacktestPanel({
   const [to, setTo] = useState(() => presetRange("7d").to);
   const [preset, setPreset] = useState<BacktestPreset | "custom" | "">("");
   const [layers, setLayers] = useState<TradeLayer[]>(
-    () => initialLayers ?? tradeStrategies.map(([key]) => key),
+    () => flash ? ["orb"] : initialLayers ?? tradeStrategies.map(([key]) => key),
   );
   const [history, setHistory] = useState<"chart" | "indstocks">("chart");
   const rest = flash && history === "indstocks";
   useEffect(() => {
-    if (initialLayers) setLayers(initialLayers);
-  }, [initialLayers]);
+    if (flash) setLayers(["orb"]);
+    else if (initialLayers) setLayers(initialLayers);
+  }, [flash, initialLayers]);
   const [draw, setDraw] = useState(true);
   const [mode, setMode] = useState<BacktestMode>("index");
   const [risk, setRisk] = useState<BacktestRisk>(() => ({
@@ -111,18 +106,10 @@ export function BacktestPanel({
   const [orbConfig, setOrbConfig] = useState<OrbProConfig>(
     () => orbPro ?? defaultOrbProConfig,
   );
-  const [orbPreset, setOrbPreset] = useState<OrbProPreset>("allConfirm");
   useEffect(() => {
     if (orbPro) setOrbConfig(orbPro);
   }, [orbPro]);
-  const [bbConfig, setBbConfig] = useState<BigBarEmaConfig>(
-    () => bigBarEma ?? defaultBigBarEmaConfig,
-  );
-  const [bbPreset, setBbPreset] = useState<BigBarEmaPreset>("balanced");
   const [calendarStrategy, setCalendarStrategy] = useState<"all" | "Big Bar" | "15m ORB">("all");
-  useEffect(() => {
-    if (bigBarEma) setBbConfig(bigBarEma);
-  }, [bigBarEma]);
   const [riskMessage, setRiskMessage] = useState("");
   const [savingRisk, setSavingRisk] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -230,7 +217,6 @@ export function BacktestPanel({
     range = { from, to },
     clear = false,
     plot = draw,
-    bbOverride?: BigBarEmaConfig,
     orbOverride?: OrbProConfig,
     layersOverride?: TradeLayer[],
   ) {
@@ -238,7 +224,7 @@ export function BacktestPanel({
     running.current = true;
     setBusy(true);
     setError("");
-    const activeLayers = layersOverride ?? layers;
+    const activeLayers: TradeLayer[] = flash ? ["orb"] : layersOverride ?? layers;
     try {
       if (!clear) {
         setReport(undefined);
@@ -251,15 +237,12 @@ export function BacktestPanel({
             "Check the backtest risk settings: positive SL and R:R, valid lots and costs; slippage must be below SL.",
           );
       }
-      const activeBb = bbOverride ?? bbConfig;
       const activeOrb = orbOverride ?? orbConfig;
       const result = await runOnChart({
         type: "chartBacktest",
         flashHistory: flash ? history : undefined,
         confirmOrb: confirmOrb && activeLayers.includes("orb"),
         orbPro: flash && activeLayers.includes("orb") ? activeOrb : undefined,
-        bigBarEma:
-          flash && activeLayers.includes("bigbar") ? activeBb : undefined,
         mode,
         risk: clear ? undefined : risk,
         precisionSweep: true,
@@ -344,23 +327,22 @@ export function BacktestPanel({
     const nextOrb = guide.orbPatch
       ? { ...orbConfig, ...guide.orbPatch, enabled: true }
       : orbConfig;
-    const nextBb = guide.bigBarPatch
-      ? { ...bbConfig, ...guide.bigBarPatch, enabled: true }
-      : bbConfig;
     setLayers(nextLayers);
     setCalendarStrategy("all");
     if (guide.orbPatch) setOrbConfig(nextOrb);
-    if (guide.bigBarPatch) setBbConfig(nextBb);
-    if (guide.id === "orb-low-loss") setOrbPreset("lowLoss");
-    else if (guide.id === "orb-only-5m") setOrbPreset("allConfirm");
-    else if (guide.id === "orb-high-wr") setOrbPreset("highWinRate");
-    else if (guide.id === "orb-scalp-10-20") setOrbPreset("scalp");
-    if (guide.id === "bigbar-only-5m") setBbPreset("balanced");
-    else if (guide.id === "bigbar-scalp-10-20") setBbPreset("scalp");
     if (from && to && !blocked && !busy && !savingRisk) {
-      void run({ from, to }, false, draw, nextBb, nextOrb, nextLayers);
+      void run({ from, to }, false, draw, nextOrb, nextLayers);
     }
   }
+  const weeklyOrb = useMemo(() => {
+    if (!flash || !report || report.premium) return [];
+    const days = report.coverage.filter((session) => session.status === "verified").map((session) => dateOpen(session.date));
+    const trades = report.orbProSignals
+      ? orbProWeeklyTrades(report.orbProSignals)
+      : legacyOrbWeeklyTrades(report.trades);
+    return summarizeOrbWeeks(days, trades);
+  }, [flash, report]);
+  const orbProIndex = mode === "index" && flash && orbConfig.enabled;
   const premium = report?.premium;
   const coverage = premium?.coverage ?? report?.coverage ?? [];
   const stats = premium?.stats ?? report?.stats ?? [];
@@ -620,10 +602,11 @@ export function BacktestPanel({
           </Button>
         </div>
         <fieldset disabled={busy} className="backtest-controls">
-          {tradeStrategies.map(([key, name]) => (
+          {(flash ? tradeStrategies.filter(([key]) => key === "orb") : tradeStrategies).map(([key, name]) => (
             <label key={key}>
               <input
                 type="checkbox"
+                disabled={flash}
                 checked={layers.includes(key)}
                 onChange={(e) =>
                   setLayers((old) =>
@@ -649,7 +632,7 @@ export function BacktestPanel({
             <span className="backtest-month-title">15m ORB Pro:</span>
             {(Object.keys(orbProPresets) as OrbProPreset[]).map((key) => {
               const p = orbProPresets[key];
-              const active = orbPreset === key;
+              const active = matchesOrbPreset(orbConfig, key);
               return (
                 <button
                   key={key}
@@ -660,10 +643,9 @@ export function BacktestPanel({
                   title={p.description}
                   onClick={() => {
                     const next = { ...orbConfig, ...p.patch, enabled: true };
-                    setOrbPreset(key);
                     setOrbConfig(next);
                     if (from && to)
-                      void run({ from, to }, false, draw, undefined, next);
+                      void run({ from, to }, false, draw, next);
                   }}
                 >
                   {p.label}
@@ -686,163 +668,12 @@ export function BacktestPanel({
                       orbConfig.enableRetest && "RETEST",
                       orbConfig.enableMomentum && "MOM",
                       orbConfig.enableReversal && "REV",
+                      ...orbConfig.levelSetups,
                     ]
                       .filter(Boolean)
-                      .join("+")} · 1:${orbConfig.rewardRatio} · Grade ${orbConfig.minGrade}+ · max ${orbConfig.maxSignalsPerDay}/day${orbConfig.partialBookAtOneR ? " · 50% @ 1R" : ""}`
+                      .join(" + ")} · ${orbConfig.levelSetups.length ? "Level exits" : `1:${orbConfig.rewardRatio}`} · Grade ${orbConfig.minGrade}+ · max ${orbConfig.maxSignalsPerDay}/day${orbConfig.partialBookAtOneR ? " · 50% @ 1R" : ""}`
                 : "Legacy 15m ORB v1"}
             </small>
-          </div>
-        )}
-        {flash && layers.includes("bigbar") && (
-          <div className="backtest-month-bar" role="group" aria-label="Big Bar mode presets">
-            <span className="backtest-month-title">Big Bar Mode:</span>
-            {(Object.keys(bigBarEmaPresets) as BigBarEmaPreset[]).map((key) => {
-              const p = bigBarEmaPresets[key];
-              const active = bbPreset === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={blocked || busy || savingRisk}
-                  aria-pressed={active}
-                  className={active ? "month-pill active" : "month-pill"}
-                  title={p.description}
-                  onClick={() => {
-                    const next = { ...bbConfig, ...p.patch, enabled: true };
-                    setBbPreset(key);
-                    setBbConfig(next);
-                    if (from && to) void run({ from, to }, false, draw, next);
-                  }}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-            <small>
-              {bbConfig.enabled
-                ? bbConfig.scalpMode
-                  ? (() => {
-                      const m = mapPremiumToIndex(
-                        bbConfig.premiumSlPoints,
-                        bbConfig.premiumTargetPoints,
-                        bbConfig.optionDelta,
-                      );
-                      return `SCALP ${bbConfig.premiumSlPoints}p/${bbConfig.premiumTargetPoints}p prem @ ${m.delta}Δ = ${m.spotSlPoints}/${m.spotTargetPoints} idx pts · ${bbConfig.lots}×${bbConfig.lotSize} qty`;
-                    })()
-                  : `EMA ${bbConfig.emaFastPeriod}/${bbConfig.emaSlowPeriod}${bbConfig.minAdx > 0 ? ` · ADX ${bbConfig.minAdx}${bbConfig.maxAdx > 0 ? `–${bbConfig.maxAdx}` : "+"}` : ""}${bbConfig.partialBookAtOneR ? " · 50% @ 1R" : ""} · 1:${bbConfig.rewardRatio} · Grade ${bbConfig.minGrade}+ · max ${bbConfig.maxSignalsPerDay}/day${bbConfig.stopDayAfterWin ? " · 1W stop" : ""}`
-                : "Legacy Big Bar v1"}
-            </small>
-            {bbConfig.scalpMode && (() => {
-              const m = mapPremiumToIndex(
-                bbConfig.premiumSlPoints,
-                bbConfig.premiumTargetPoints,
-                bbConfig.optionDelta,
-              );
-              const qty = bbConfig.lotSize * bbConfig.lots;
-              return (
-                <div className="backtest-controls" style={{ width: "100%", marginTop: 4 }}>
-                  <label>
-                    Prem SL
-                    <input
-                      type="number"
-                      min={2}
-                      max={100}
-                      step={1}
-                      value={bbConfig.premiumSlPoints}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          premiumSlPoints: Math.min(100, Math.max(2, Number(e.target.value) || 10)),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Prem TGT
-                    <input
-                      type="number"
-                      min={4}
-                      max={200}
-                      step={1}
-                      value={bbConfig.premiumTargetPoints}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          premiumTargetPoints: Math.min(200, Math.max(4, Number(e.target.value) || 20)),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Delta (Δ)
-                    <input
-                      type="number"
-                      min={0.2}
-                      max={0.95}
-                      step={0.05}
-                      value={bbConfig.optionDelta}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          optionDelta: Math.min(0.95, Math.max(0.2, Number(e.target.value) || 0.5)),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Lot Size
-                    <input
-                      type="number"
-                      min={1}
-                      max={500}
-                      step={5}
-                      value={bbConfig.lotSize}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          lotSize: Math.min(500, Math.max(1, Math.round(Number(e.target.value) || 65))),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Lots
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      step={1}
-                      value={bbConfig.lots}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          lots: Math.min(50, Math.max(1, Math.round(Number(e.target.value) || 1))),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Fee ₹
-                    <input
-                      type="number"
-                      min={0}
-                      max={500}
-                      step={5}
-                      value={bbConfig.roundTripFee}
-                      onChange={(e) =>
-                        setBbConfig((c) => ({
-                          ...c,
-                          roundTripFee: Math.min(500, Math.max(0, Number(e.target.value) || 40)),
-                        }))
-                      }
-                    />
-                  </label>
-                  <small>
-                    SL <b>{m.spotSlPoints} idx</b> (-₹{(bbConfig.premiumSlPoints * qty).toFixed(0)}) · TGT <b>{m.spotTargetPoints} idx</b> (+₹{(bbConfig.premiumTargetPoints * qty).toFixed(0)}) · Δ-estimated
-                  </small>
-                </div>
-              );
-            })()}
           </div>
         )}
         {layers.includes("sweep") && (
@@ -852,8 +683,10 @@ export function BacktestPanel({
           </small>
         )}
         <details className="backtest-risk" open>
-          <summary>Risk management · Planned R:R 1:{risk.rewardRisk}</summary>
-          <fieldset disabled={busy || savingRisk} className="backtest-controls">
+          <summary>
+            {orbProIndex ? "Risk management · ORB Pro exits" : "Risk management · Planned R:R 1:" + risk.rewardRisk}
+          </summary>
+          {!orbProIndex && <fieldset disabled={busy || savingRisk} className="backtest-controls">
             <label>
               Reward per 1 risk
               <input
@@ -920,11 +753,13 @@ export function BacktestPanel({
               Save risk settings
             </Button>
             {riskMessage && <span role="status">{riskMessage}</span>}
-          </fieldset>
+          </fieldset>}
           <p>
             {mode === "option-premium"
               ? "Long CE/PE at the signal-date nearest expiry and nearest strike. INDstocks connection required. Entry at the next 1m premium open. Risk = premium SL distance × actual contract quantity; fees and slippage are modeled separately."
-              : "Index entry and strategy stop remain on the spot price scale; target = entry ± stop distance × R:R."}
+              : orbProIndex
+                ? "ORB Pro uses its own stop and target. Level setups use chart levels and the minimum reward set in ORB Pro."
+                : "Index entry and strategy stop remain on the spot price scale; target = entry ± stop distance × R:R."}
           </p>
         </details>
       </form>
@@ -967,7 +802,7 @@ export function BacktestPanel({
             · {premium ? "Option premium result" : "Index points result"} ·{" "}
             {count} verified sessions · {total} setups · {report.markers} chart
             objects
-            {reportRisk && " · R:R 1:" + reportRisk.rewardRisk}
+            {reportRisk && (!report.orbProSignals || premium) && " · R:R 1:" + reportRisk.rewardRisk}
           </p>
           {incomplete.length > 0 && (
             <p className="backtest-warning">
@@ -1073,6 +908,7 @@ export function BacktestPanel({
             </>
           )}
           {report.bigBarChecks && <BigBarChecks checks={report.bigBarChecks} />}
+          <OrbWeeklyTable weeks={weeklyOrb} />
           {report.orbProSummary && (
             <OrbProSummaryView
               summary={report.orbProSummary}
@@ -1090,12 +926,13 @@ export function BacktestPanel({
             useInr={Boolean(premium)}
             disabled={blocked || busy || savingRisk}
             onRunGuide={runGuide}
+            orbOnly={flash}
           />
           <BacktestAnalytics
             trades={analyticsTrades}
             useInr={Boolean(premium)}
           />
-          {stats.length > 1 && (
+          {!flash && stats.length > 1 && (
             <div className="backtest-month-bar" role="group" aria-label="Calendar strategy filter">
               <span className="backtest-month-title">Calendar View:</span>
               <button

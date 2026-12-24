@@ -140,7 +140,7 @@ it("retains both moves in the Dec 15 chart even with all Flash layers at 60% zoo
     rows: data.map((row, i) => [open + i * 300, ...row]),
   };
   const render = (n: number, clean = true) =>
-    flashMarks(snapshot, open + n * 300 + 2, 8, undefined, true, clean, {
+    flashMarks(snapshot, open + n * 300 + 2, 8, undefined, clean, {
       confirmOrb: true,
       zoom: 0.6,
     });
@@ -214,7 +214,7 @@ it("plots the amber band and failure only when known, keeping classic mode indep
     rows: bars.map((b) => [b.time, b.open, b.high, b.low, b.close]),
   };
   const render = (now: number, confirmOrb = true) =>
-    flashMarks(snapshot, now, 8, ["orb"], false, true, { confirmOrb });
+    flashMarks(snapshot, now, 8, ["orb"], true, { confirmOrb });
   const pending = render(start + 1499);
   expect(pending.insight.picks).toEqual([]);
   expect(pending.detail).toContain("ORB?");
@@ -374,7 +374,7 @@ it.each([1, 5])(
       description: series.description,
       rows: bars.map((b) => [b.time, b.open, b.high, b.low, b.close]),
     };
-    const flash = flashMarks(snapshot, series.asOf, 8, ["orb"], false);
+    const flash = flashMarks(snapshot, series.asOf, 8, ["orb"]);
     expect(flash.insight.picks[0]).toMatchObject({
       strategy: orbReversal,
       confirmed: start + 1200,
@@ -402,14 +402,13 @@ it.each([1, 5])(
       [100, 101],
       [119, 120],
     ]);
-    expect(flashMarks(snapshot, series.asOf, 8, [], false).marks).toEqual([]);
+    expect(flashMarks(snapshot, series.asOf, 8, []).marks).toEqual([]);
     const filtered = flashMarks(
       snapshot,
       series.asOf,
       8,
       ["orb"],
-      false,
-      true,
+            true,
       { confirmOrb: true },
     );
     const replay = backtestPlan(

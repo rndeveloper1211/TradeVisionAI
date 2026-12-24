@@ -1,11 +1,18 @@
+import { useState } from "react";
+import type { OrbAutoBacktest } from "../../../shared/research/flash";
+import { sessionDate } from "../../../shared/research/toolbar-backtest";
+import { orbNetPoints, type OrbWeek } from "../../../shared/research/orb-weekly";
+import { levelSetupNames } from "../../../shared/research/orb-level-setups";
 import {
   formatOrbProLog,
+  summarizeOrbProBacktest,
   mapPremiumToIndex,
   orbProPresets,
   type OrbProConfig,
   type OrbProPreset,
   type OrbProRangeInfo,
   type OrbProSignal,
+  type OrbProSkippedSetup,
   type OrbProSummary,
 } from "../../../shared/research/orb-pro";
 
@@ -48,17 +55,191 @@ export function notifyOrbProSignal(signal: OrbProSignal) {
   }
 }
 
+export function matchesOrbPreset(config: OrbProConfig, key: OrbProPreset) {
+  const { levelSetups = [], ...settings } = orbProPresets[key].patch;
+  return (
+    config.enabled &&
+    levelSetups.length === config.levelSetups.length &&
+    levelSetups.every((kind) => config.levelSetups.includes(kind)) &&
+    Object.entries(settings).every(
+      ([name, value]) => config[name as keyof OrbProConfig] === value,
+    )
+  );
+}
+
+const candleTimeIst = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata", day: "2-digit", month: "short",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+const skippedSetupReasons: Record<string, string> = {
+  alreadyTraded: "This setup already traded today",
+  window: "After entry cutoff",
+  lunch: "Lunch filter",
+  lateFirstTrade: "First entry after its cutoff",
+  dailyLimit: "Daily trade limit reached",
+  stopAfterLoss: "Session stopped after a loss",
+  stopAfterWin: "Session stopped after a win",
+  activeTrade: "Another ORB trade was open",
+  cooldown: "Same-direction cooldown",
+  weakCandle: "Candle direction or strength did not confirm",
+  weakBreakMargin: "Breakdown close too close to ORB Low",
+  exhaustedCandle: "Entry candle exceeded the ATR limit",
+  chasingRange: "Entry too far from the opening range",
+  vwapUnavailable: "Required VWAP unavailable",
+  vwapMismatch: "Close on the wrong side of VWAP",
+  warmup: "Indicator warm-up",
+  htfTrend: "15m trend filter",
+  emaMismatch: "EMA alignment filter",
+  slope: "EMA slope filter",
+  emaTrend: "EMA trend filter",
+  adx: "ADX below minimum",
+  adxExhausted: "ADX above maximum",
+  di: "Directional indicator filter",
+  supertrend: "Supertrend filter",
+  pdhPdl: "PDH/PDL confirmation missing",
+  notSuperLevel: "Key level confirmation missing",
+  gapMismatch: "Opening gap direction filter",
+  grade: "Setup below minimum grade",
+  riskCap: "Stop invalid or risk limit exceeded",
+  invalidTarget: "Target on the wrong side of entry",
+  lowLevelRewardRisk: "Target reward below minimum R",
+  levelNoFollowThrough: "Next candle did not close past the setup candle",
+  levelInvalidatedBeforeConfirmation: "SL or target touched before confirmation",
+  pdlUnavailable: "Previous day low unavailable",
+  targetAlreadyPassed: "Close already reached or passed the target",
+};
+
+function SkippedOrbSetups({ checks }: { checks: OrbProSkippedSetup[] }) {
+  if (!checks.length) return null;
+  return (
+    <details className="backtest-page orb-auto-report">
+      <summary>Skipped ORB setups · {checks.length}</summary>
+      <div className="backtest-scroll">
+        <table>
+          <thead><tr><th>Candle (IST)</th><th>Setup</th><th>Reason</th></tr></thead>
+          <tbody>
+            {checks.map((check) => (
+              <tr key={`${check.candleTime}-${check.setupKind}`}>
+                <td>{candleTimeIst.format(new Date(check.candleTime * 1000))}</td>
+                <td>{check.setupKind}</td>
+                <td>{skippedSetupReasons[check.reason] ?? check.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+export function OrbWeeklyTable({ weeks }: { weeks: readonly OrbWeek[] }) {
+  if (!weeks.length) return null;
+  return (
+    <details open>
+      <summary>Week-wise ORB backtest</summary>
+      <p>Weeks start Monday in IST. Sessions count the complete days included in this run.</p>
+      <div className="backtest-scroll">
+        <table>
+          <thead>
+            <tr>
+              {["Week of (IST)", "Sessions", "Trades", "Target hits", "SL hits", "BE",
+                "Partial + BE", "Time exits", "Unresolved", "Net points"].map((heading) => (
+                <th key={heading} scope="col">{heading}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {[...weeks].reverse().map((week) => (
+              <tr key={week.monday}>
+                <td title={`${sessionDate(week.firstDay)} to ${sessionDate(week.lastDay)}`}>
+                  {sessionDate(week.monday)}
+                </td>
+                <td>{week.sessions}</td>
+                <td>{week.trades}</td>
+                <td>{week.targets}</td>
+                <td>{week.stops}</td>
+                <td>{week.breakeven}</td>
+                <td>{week.partialBreakeven}</td>
+                <td>{week.timeExits}</td>
+                <td>{week.unresolved}</td>
+                <td className={week.netPoints === null || week.netPoints === 0 ? undefined :
+                  week.netPoints > 0 ? "backtest-target" : "backtest-stop"}>
+                  {orbNetPoints(week.netPoints)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+export function OrbAutoReport({ report }: { report: OrbAutoBacktest }) {
+  const [selected, select] = useState(0);
+  const { days, signals, missingPdl, summary } = report;
+  const day = days.includes(selected) ? selected : 0;
+  const rows = day ? signals.filter((s) => s.day === day) : signals;
+  const stats = day ? summarizeOrbProBacktest(rows, report.filters[day]) : summary;
+  const missing = day ? Number(missingPdl.includes(day)) : missingPdl.length;
+  const checks = day ? report.skippedSetups.filter((setup) => setup.day === day) : report.skippedSetups;
+  const filteredRanges = report.ranges.filter(
+    (range) => range.status !== "valid" && (!day || range.day === day),
+  );
+  return (
+    <details className="backtest-page orb-auto-report">
+      <summary>
+        Auto Backtest · {report.index} · {report.resolution}m · {days.length} complete sessions
+        {" · "}{summary.totalTrades} trades · {summary.wins}W / {summary.losses}L
+        {" · "}{summary.totalPnl.toFixed(2)} pts
+      </summary>
+      <div className="backtest-controls">
+        {!!days.length && (
+          <label>
+            Session
+            <select value={day} onChange={(e) => select(Number(e.target.value))}>
+              <option value={0}>All sessions</option>
+              {[...days].reverse().map((d) => (
+                <option key={d} value={d}>{sessionDate(d)}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <span>{report.source === "rest" ? "Matched with INDstocks" : "Chart data only"}</span>
+        {!!days.length && <span>{sessionDate(days[0]!)} – {sessionDate(days.at(-1)!)}</span>}
+      </div>
+      {!days.length && <p>Zoom out to load a complete trading session.</p>}
+      {report.skipped > 0 && <p>Skipped {report.skipped} incomplete or mismatched sessions.</p>}
+      {missing > 0 && <p>PDL unavailable in {missing} session(s). Setups that need PDL were skipped.</p>}
+      {report.hiddenDays > 0 && <p>Zoom in to see drawings for {report.hiddenDays} more sessions.</p>}
+      {filteredRanges.map((range) => (
+        <p key={range.day}>{sessionDate(range.day)} · {range.reason}</p>
+      ))}
+      {!day && <OrbWeeklyTable weeks={report.weeks} />}
+      {!!days.length && <OrbProSummaryView summary={stats} signals={rows} />}
+      <SkippedOrbSetups checks={checks} />
+    </details>
+  );
+}
+
 export function OrbProSettings({
   config,
   onChange,
   signals,
+  skippedSetups = [],
   ranges,
+  history,
+  vwap,
   onClose,
 }: {
   config: OrbProConfig;
   onChange: (patch: Partial<OrbProConfig>) => void;
   signals: OrbProSignal[];
+  skippedSetups?: OrbProSkippedSetup[];
   ranges: OrbProRangeInfo[];
+  history?: OrbAutoBacktest;
+  vwap?: number;
   onClose: () => void;
 }) {
   const num = (value: string, fallback: number) => {
@@ -66,6 +247,9 @@ export function OrbProSettings({
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   const latestRange = ranges.at(-1);
+  const levelsOnly = config.levelSetups.length > 0 && !config.enableBreakout &&
+    !config.enableRetest && !config.enableMomentum && !config.enableReversal &&
+    !config.enablePdhPdlSweep;
   return (
     <div
       className="bigbar-ema-popover"
@@ -79,17 +263,21 @@ export function OrbProSettings({
         </button>
       </div>
       <div className="bigbar-ema-checks" role="group" aria-label="ORB Pro presets">
-        {(Object.keys(orbProPresets) as OrbProPreset[]).map((key) => (
-          <button
-            key={key}
-            type="button"
-            className="month-pill"
-            title={orbProPresets[key].description}
-            onClick={() => onChange(orbProPresets[key].patch)}
-          >
-            {orbProPresets[key].label}
-          </button>
-        ))}
+        {(Object.keys(orbProPresets) as OrbProPreset[]).map((key) => {
+          const active = matchesOrbPreset(config, key);
+          return (
+            <button
+              key={key}
+              type="button"
+              className={active ? "month-pill active" : "month-pill"}
+              aria-pressed={active}
+              title={orbProPresets[key].description}
+              onClick={() => onChange(orbProPresets[key].patch)}
+            >
+              {orbProPresets[key].label}
+            </button>
+          );
+        })}
       </div>
       <div className="bigbar-ema-checks">
         <label>
@@ -99,6 +287,23 @@ export function OrbProSettings({
             onChange={(e) => onChange({ enabled: e.target.checked })}
           />
           ORB Pro Engine
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={config.autoBacktest}
+            onChange={(e) => onChange({ autoBacktest: e.target.checked })}
+          />
+          Auto Backtest &amp; historical signals
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={config.showWeeklyOnChart}
+            disabled={!config.autoBacktest}
+            onChange={(e) => onChange({ showWeeklyOnChart: e.target.checked })}
+          />
+          Weekly totals on chart
         </label>
         <label>
           <input
@@ -133,6 +338,37 @@ export function OrbProSettings({
           Fakeout Reversal
         </label>
       </div>
+      {config.enabled && config.autoBacktest && (
+        history ? <OrbAutoReport report={history} /> :
+          <p>Auto Backtest needs Auto draw and regular 1m or 5m Flash candles.</p>
+      )}
+      <div className="bigbar-ema-checks" role="group" aria-label="Intraday level setups">
+        {levelSetupNames.map((kind) => (
+          <label key={kind}>
+            <input
+              type="checkbox"
+              checked={config.levelSetups.includes(kind)}
+              onChange={(e) => onChange({
+                levelSetups: e.target.checked
+                  ? [...config.levelSetups, kind]
+                  : config.levelSetups.filter((name) => name !== kind),
+              })}
+            />
+            {kind}
+          </label>
+        ))}
+      </div>
+      {config.levelSetups.length > 0 && (
+        <small style={{ display: "block", marginBottom: 6 }}>
+          One entry per selected level setup per session.{" "}
+          {config.confirmLevelNextCandle && "Entry waits for the next candle to confirm. "}
+          {config.scalpMode
+            ? "Scalp mode overrides the level stops and targets with premium distances."
+            : "Breakdowns target PDL. Reclaims target the midpoint. Mid-range rejections and PDL bounces target ORB Low."}
+          {latestRange && latestRange.pdl === undefined &&
+            " Load the previous session to enable both breakdowns and the PDL bounce."}
+        </small>
+      )}
       {latestRange && (
         <small style={{ display: "block", marginBottom: 6 }}>
           Range: <b>{latestRange.low.toFixed(2)} – {latestRange.high.toFixed(2)}</b> ({latestRange.width.toFixed(2)} pts / {(latestRange.widthPct * 100).toFixed(2)}%
@@ -142,20 +378,90 @@ export function OrbProSettings({
       )}
       <div className="bigbar-ema-grid">
         <label>
-          Range (min)
+          VWAP confirmation
           <select
-            value={config.rangeMinutes}
-            onChange={(e) =>
-              onChange({ rangeMinutes: Number(e.target.value) as 15 | 30 })
-            }
+            value={config.vwapConfirmation}
+            onChange={(event) => onChange({
+              vwapConfirmation: event.target.value as OrbProConfig["vwapConfirmation"],
+            })}
           >
-            <option value={15}>15m (09:15–09:30)</option>
-            <option value={30}>30m (09:15–09:45)</option>
+            <option value="off">Off</option>
+            <option value="whenAvailable">When volume is available</option>
+            <option value="required">Required</option>
           </select>
+        </label>
+        {config.vwapConfirmation !== "off" && (
+          <small>
+            {vwap === undefined
+              ? config.vwapConfirmation === "required"
+                ? "VWAP unavailable. Entries require complete session volume."
+                : "VWAP unavailable. ORB entries use the other enabled rules."
+              : `Session VWAP ${vwap.toFixed(2)}. Longs must close above it and shorts below it.`}
+          </small>
+        )}
+        <small>Opening range 09:15–09:30 IST</small>
+        {config.levelSetups.length > 0 && (
+          <label title="The next closed candle must clear the setup candle’s high or low without touching its SL or target.">
+            Confirm next candle
+            <input
+              type="checkbox"
+              checked={config.confirmLevelNextCandle}
+              onChange={(event) => onChange({ confirmLevelNextCandle: event.target.checked })}
+            />
+          </label>
+        )}
+        {config.levelSetups.length > 0 && !config.scalpMode && (
+          <label title="Minimum target distance as a multiple of the SL distance. Set to 0 to disable.">
+            Min level reward (R)
+            <input
+              key={config.minLevelRewardRisk}
+              type="number"
+              min={0}
+              max={5}
+              step="any"
+              defaultValue={config.minLevelRewardRisk}
+              onBlur={(event) => {
+                const input = event.currentTarget;
+                if (input.value && input.validity.valid && Number.isFinite(input.valueAsNumber)) {
+                  if (input.valueAsNumber !== config.minLevelRewardRisk)
+                    onChange({ minLevelRewardRisk: input.valueAsNumber });
+                } else {
+                  input.value = String(config.minLevelRewardRisk);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          </label>
+        )}
+        <label title="Maximum opening range width in multiples of ATR. Applies to chart signals and backtests.">
+          Max ORB / ATR
+          <input
+            key={config.maxRangeAtr}
+            type="number"
+            min={Math.max(0.5, config.minRangeAtr)}
+            max={15}
+            step="any"
+            defaultValue={config.maxRangeAtr}
+            onBlur={(event) => {
+              const input = event.currentTarget;
+              const value = input.valueAsNumber;
+              if (input.value && input.validity.valid && Number.isFinite(value)) {
+                if (value !== config.maxRangeAtr) onChange({ maxRangeAtr: value });
+              } else {
+                input.value = String(config.maxRangeAtr);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
         </label>
         <label>
           R:R Ratio
           <select
+            disabled={levelsOnly || config.scalpMode}
             value={config.rewardRatio}
             onChange={(e) =>
               onChange({
@@ -171,6 +477,7 @@ export function OrbProSettings({
         <label>
           SL Type
           <select
+            disabled={levelsOnly || config.scalpMode}
             value={config.slType}
             onChange={(e) =>
               onChange({
@@ -627,6 +934,7 @@ export function OrbProSettings({
           </div>
         );
       })()}
+      <SkippedOrbSetups checks={skippedSetups} />
       <div className="bigbar-ema-log">
         <strong>ORB Pro Signal Log ({signals.length})</strong>
         {signals.length === 0 ? (
@@ -671,8 +979,9 @@ export function OrbProSummaryView({
         {fmt(summary.highConvictionWinRate, "%")}
       </p>
       <p>
-        <strong>By Setup:</strong>{" "}
+        <strong>By setup</strong>{summary.totalTrades === 0 && " — No trades"}{" "}
         {(Object.entries(summary.bySetup) as [string, { trades: number; wins: number; pnl: number }][])
+          .filter(([, v]) => v.trades > 0)
           .map(
             ([k, v]) =>
               `${k}: ${v.trades}T (${v.wins}W, ${v.pnl >= 0 ? "+" : ""}${v.pnl.toFixed(1)} pts)`,
@@ -697,7 +1006,7 @@ export function OrbProSummaryView({
       )}
       {summary.filterStats && Object.keys(summary.filterStats).length > 0 && (
         <p>
-          <strong>Fakeouts blocked:</strong>{" "}
+          <strong>Filtered signals</strong>{" "}
           {Object.entries(summary.filterStats)
             .sort((a, b) => b[1] - a[1])
             .map(([k, v]) => `${k}: ${v}`)
@@ -710,6 +1019,7 @@ export function OrbProSummaryView({
             <thead>
               <tr>
                 {[
+                  "Entry candle (IST)",
                   "Confirmed (IST)",
                   "Setup",
                   "Side",
@@ -722,6 +1032,8 @@ export function OrbProSummaryView({
                   "Tags",
                   "Grade",
                   "Outcome",
+                  "Exit candle (IST)",
+                  "Exit price",
                   "Points",
                   ...(summary.scalpMode ? ["Prem Pts", "Net INR"] : []),
                   "R",
@@ -741,7 +1053,12 @@ export function OrbProSummaryView({
                       hour: "2-digit",
                       minute: "2-digit",
                       hourCycle: "h23",
-                    }).format(new Date(s.confirmed * 1000))}
+                    }).format(new Date(s.entryBarTime * 1000))}
+                  </td>
+                  <td>
+                    {new Date(s.confirmed * 1000).toLocaleTimeString("en-IN", {
+                      timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+                    })}
                   </td>
                   <td>{s.setupKind}</td>
                   <td>{s.side === 1 ? "BUY" : "SELL"}</td>
@@ -775,6 +1092,10 @@ export function OrbProSummaryView({
                         </>
                       )}
                   </td>
+                  <td>{s.settlement.exitTime === undefined ? "—" :
+                    candleTimeIst.format(new Date(s.settlement.exitTime * 1000))}
+                  </td>
+                  <td>{fmt(s.settlement.exitPrice)}</td>
                   <td>{fmt(s.settlement.points)}</td>
                   {summary.scalpMode && (
                     <>

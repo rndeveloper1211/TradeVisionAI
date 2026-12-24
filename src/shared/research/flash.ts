@@ -1,14 +1,12 @@
 import type { Index } from "../indices";
 import type { Leg } from "../chain";
-import type { BigBarCheck, Outcome } from "./toolbar-backtest";
-import type {
-  BigBarEmaSetup,
-  BigBarEmaSignal,
-  BigBarEmaSummary,
-} from "./big-bar-ema";
+import type { Outcome } from "./toolbar-backtest";
+import type { AutoFibResult } from "./auto-fib";
+import type { OrbWeek } from "./orb-weekly";
 import type {
   OrbProRangeInfo,
   OrbProSignal,
+  OrbProSkippedSetup,
   OrbProSummary,
 } from "./orb-pro";
 
@@ -39,6 +37,22 @@ export type FlashMarket = {
   callPeak?: number;
   putPeak?: number;
 };
+export type OrbAutoBacktest = {
+  index: Index;
+  resolution: number;
+  source: "chart" | "rest";
+  days: number[];
+  weeks: OrbWeek[];
+  missingPdl: number[];
+  skipped: number;
+  hiddenDays: number;
+  signals: OrbProSignal[];
+  skippedSetups: OrbProSkippedSetup[];
+  ranges: OrbProRangeInfo[];
+  summary: OrbProSummary;
+  filters: Record<number, Record<string, number>>;
+};
+
 export type FlashInsight = {
   index: Index;
   resolution: number;
@@ -50,13 +64,13 @@ export type FlashInsight = {
   last: number;
   close: number;
   volume?: number;
-  lastBigBar?: BigBarCheck;
-  bigBarEmaSignals?: BigBarEmaSignal[];
-  bigBarEmaSetups?: BigBarEmaSetup[];
-  bigBarEmaSummary?: BigBarEmaSummary;
   orbProSignals?: OrbProSignal[];
+  orbProSkippedSetups?: OrbProSkippedSetup[];
+  orbProVwap?: number;
   orbProRanges?: OrbProRangeInfo[];
   orbProSummary?: OrbProSummary;
+  orbAutoBacktest?: OrbAutoBacktest;
+  autoFib?: AutoFibResult;
   sma9?: number;
   ema9?: number;
   ema15?: number;
@@ -65,5 +79,4 @@ export type FlashInsight = {
   market?: FlashMarket;
   socket?: string;
   tick?: number;
-  levels: { name: string; low: number; high: number }[];
 };

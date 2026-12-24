@@ -14,6 +14,30 @@
   font-size: 13px;
   line-height: 1.45;
 }
+.flash-readout .month-pill {
+  flex: none;
+  padding: 1px 8px;
+  margin-right: 10px;
+  font-size: 11px;
+  line-height: 15px;
+}
+.backtest-page.orb-auto-report {
+  padding: 4px 8px;
+  margin: 6px 0 10px;
+  background: var(--tv-background);
+  border: 1px solid var(--tv-border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.orb-auto-report .backtest-scroll {
+  max-height: 28vh;
+  overflow: auto;
+}
+.orb-auto-report th {
+  position: sticky;
+  top: -12px;
+  background: var(--tv-surface);
+}
 .backtest-page .backtest-settings,
 .backtest-page .backtest-scroll {
   background: var(--tv-surface);

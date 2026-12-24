@@ -1,10 +1,8 @@
 import { expect, it } from "vitest";
-import { flashMarks } from "../src/main/browser/flash";
 import {
   priceSignals,
   sessionAverages,
 } from "../src/main/browser/price-action";
-import { backtestPlan } from "../src/main/browser/toolbar-backtest";
 import { dateOpen } from "../src/shared/research/toolbar-backtest";
 import { indPlan } from "../src/main/indices/ind-chart";
 import { Plot } from "../src/renderer/features/indices/IndChart";
@@ -39,54 +37,6 @@ function sample(
         low: 300 - b.high,
         close: 300 - b.close,
       }));
-}
-
-function replay(bars: ReturnType<typeof sample>, step: number) {
-  const view = {
-    symbol: "NIFTY",
-    resolution: String(step / 60),
-    from: start,
-    to: end,
-  };
-  const series = {
-    view,
-    symbol: view.symbol,
-    description: "NIFTY 50",
-    bars,
-    reference: bars,
-    minutes: undefined,
-    developing: undefined,
-    comparison: undefined,
-    legend: undefined,
-    asOf: end + 2,
-    tab: "tab",
-  };
-  const chart = (now: number, clean = true) =>
-    flashMarks(
-      {
-        view,
-        description: series.description,
-        rows: bars.map((b) => [b.time, b.open, b.high, b.low, b.close]),
-      },
-      now,
-      8,
-      ["bigbar"],
-      false,
-      clean,
-    );
-  const { report, marks } = backtestPlan(
-    {
-      type: "chartBacktest",
-      flashHistory: "chart",
-      layers: ["bigbar"],
-      from: date,
-      to: date,
-      draw: true,
-      stopPoints: 8,
-    },
-    series,
-  );
-  return { chart, report, marks };
 }
 
 function indChart(
@@ -133,26 +83,11 @@ it("seeds both EMAs, rolls the SMA and restarts all three after a gap", () => {
 
 for (const step of [60, 300])
   for (const side of [1, -1]) {
-    it(`matches Flash and replay with separate setup and confirmation coordinates (${step}s, ${side})`, () => {
+    it(`keeps IND Chart setup and confirmation coordinates (${step}s, ${side})`, () => {
       const bars = sample(step, side);
-      const { chart, report, marks } = replay(bars, step);
       const setup = start + 15 * step,
         confirmed = setup + 2 * step;
       const entry = bars[16]!.close;
-      expect(report.trades).toMatchObject([{ side, confirmed, entry }]);
-      expect(report.bigBarChecks).toMatchObject([
-        {
-          side,
-          setup,
-          confirmed,
-          rangeMultiple: 3,
-          priorTrend: side === 1 ? "Up" : "Down",
-        },
-      ]);
-      expect(report.bigBarChecks![0]!.bodyPercent).toBeCloseTo((100 * 5) / 6);
-      expect(marks.find((m) => m.text === "BB")?.points).toEqual([
-        { time: setup, price: side === 1 ? bars[15]!.high : bars[15]!.low },
-      ]);
       const setupClose = setup + step;
       const forming = indChart(bars, step, setupClose + 1);
       expect(forming.data.report.bigBarChecks).toEqual([]);
@@ -164,49 +99,13 @@ for (const step of [60, 300])
       expect(early.svg).toContain("</title>BB?</text>");
       expect(early.data.signals).toEqual([]);
       expect(early.data.report.trades).toEqual([]);
-      expect(chart(setupClose + 1).insight.lastBigBar).toBeUndefined();
-      for (const clean of [true, false]) {
-        const pending = chart(setupClose + 2, clean);
-        expect(pending.insight.lastBigBar).toEqual(
-          early.data.report.bigBarChecks![0],
-        );
-        expect(
-          pending.marks.find((m) => m.text === "BB?")?.points[0]?.time,
-        ).toBe(setup);
-        expect(pending.insight.picks).toHaveLength(0);
-      }
       const live = indChart(bars, step, confirmed + 2);
       expect(live.svg).toContain("</title>BB</text>");
       expect(live.svg).toContain(`data-setup="${setup}"`);
       expect(live.svg).toContain('aria-label="SMA 9"');
       expect(live.svg).toContain('aria-label="EMA 15"');
       expect(live.data.signals).toMatchObject([{ side, confirmed, entry }]);
-      expect(live.data.report.bigBarChecks).toEqual(report.bigBarChecks);
-      expect(indChart(bars, step).data.report.bigBarChecks).toEqual(
-        report.bigBarChecks,
-      );
-      expect(chart(confirmed + 1).signals).toBe(0);
-      expect(chart(confirmed + 1).marks.some((m) => m.text === "BB")).toBe(
-        false,
-      );
-      for (const clean of [true, false]) {
-        const plan = chart(confirmed + 2, clean);
-        expect(plan.insight.picks).toMatchObject([{ side, entry, confirmed }]);
-        expect(plan.insight.lastBigBar).toEqual(report.bigBarChecks![0]);
-        expect(plan.marks.find((m) => m.text === "BB")?.points[0]?.time).toBe(
-          setup,
-        );
-        expect(
-          plan.marks
-            .filter((m) => m.shape === "path")
-            .map((m) => m.text)
-            .sort(),
-        ).toEqual(["EMA 15", "EMA 9", "SMA 9"]);
-        if (!clean)
-          expect(
-            plan.marks.find((m) => m.shape.startsWith("arrow"))?.points,
-          ).toEqual([{ time: confirmed - step, price: entry }]);
-      }
+      expect(live.data.report.bigBarChecks).toMatchObject([{ side, setup, confirmed, rangeMultiple: 3 }]);
     });
   }
 
@@ -214,26 +113,22 @@ it("preserves a failed setup and never issues a trade on a later breakout", () =
   const bars = sample(300, 1);
   const next = bars[16]!;
   bars[16] = { ...next, open: 119, close: 119.5, high: 120, low: 118 };
-  const { chart, report, marks } = replay(bars, 300);
   const setupClose = start + 16 * 300;
-  expect(chart(setupClose + 2).insight.lastBigBar?.status).toBe("pending");
+  expect(indChart(bars, 300, setupClose + 2).data.report.bigBarChecks?.[0]?.status).toBe("pending");
+  const { report } = indChart(bars, 300).data;
   expect(report.trades).toEqual([]);
-  expect(report.bigBarChecks).toMatchObject([
-    { setupClose, status: "expired", confirmed: undefined },
-  ]);
-  expect(marks.map((m) => m.text)).toEqual(["BB×"]);
-  expect(chart(end + 2).insight.picks).toEqual([]);
+  expect(report.bigBarChecks).toMatchObject([{ setupClose, status: "expired", confirmed: undefined }]);
   expect(indChart(bars, 300).svg).toContain("</title>BB×</text>");
 });
 
 it("rejects a countertrend setup at its own close, without waiting for the next candle", () => {
   const bars = sample(300, 1, Array(15).fill(114));
-  const plan = replay(bars, 300).chart(start + 16 * 300 + 2);
-  expect(plan.insight.lastBigBar).toMatchObject({
+  const plan = indChart(bars, 300, start + 16 * 300 + 2);
+  expect(plan.data.report.bigBarChecks?.[0]).toMatchObject({
     status: "rejected",
     priorTrend: "Mixed",
   });
-  expect(plan.marks.some((m) => m.text.startsWith("BB"))).toBe(false);
+  expect(plan.svg).not.toContain("data-setup");
 });
 
 it("rejects a fresh crossover caused by the Big Bar itself", () => {
@@ -242,11 +137,6 @@ it("rejects a fresh crossover caused by the Big Bar itself", () => {
   expect(at.close).toBeGreaterThan(at.ema9);
   expect(at.ema9).toBeGreaterThan(at.ema15);
   expect(priceSignals("bigbar", bars, 300, end, 8)).toHaveLength(1);
-  const { chart, report } = replay(bars, 300);
-  expect(report.bigBarChecks?.[0]?.reason).toMatch(/before Big Bar/);
-  expect(report.trades).toEqual([]);
-  expect(chart(end + 2).signals).toBe(0);
-  expect(chart(end + 2).insight.lastBigBar).toEqual(report.bigBarChecks?.[0]);
   const { data, svg } = indChart(bars, 300);
   expect(data.signals).toEqual([]);
   expect(svg).not.toContain("data-setup");
@@ -272,10 +162,10 @@ it("treats equal decimal averages as flat despite floating-point noise", () => {
     low: b.low + 25586.04,
     close: b.close + 25586.04,
   }));
-  const { report, marks } = replay(bars, 300);
+  const { report } = indChart(bars, 300).data;
   expect(report.bigBarChecks?.[0]?.priorTrend).toBe("Mixed");
   expect(report.bigBarChecks?.[0]?.reason).toMatch(/before Big Bar/);
-  expect(marks).toEqual([]);
+  expect(report.trades).toEqual([]);
 });
 
 it("vetoes an EMA-only trend when the SMA is still below EMA 15", () => {
@@ -289,7 +179,7 @@ it("vetoes an EMA-only trend when the SMA is still below EMA 15", () => {
   const at = sessionAverages(bars, 300)[14]!;
   expect(at.ema9).toBeGreaterThan(at.ema15);
   expect(at.sma9).toBeLessThan(at.ema15);
-  expect(replay(bars, 300).report.bigBarChecks?.[0]?.reason).toMatch(
+  expect(indChart(bars, 300).data.report.bigBarChecks?.[0]?.reason).toMatch(
     /before Big Bar/,
   );
 });
@@ -301,13 +191,13 @@ it("does not carry yesterday's warm-up into an early breakout", () => {
     Array.from({ length: 13 }, (_, i) => 102 + i),
   );
   const previous = bars.map((b) => ({ ...b, time: b.time - 86400 }));
-  expect(replay(bars, 300).report.bigBarChecks?.[0]?.priorTrend).toBe(
+  expect(indChart(bars, 300).data.report.bigBarChecks?.[0]?.priorTrend).toBe(
     "Warm-up",
   );
   expect(
     priceSignals("bigbar", [...previous, ...bars], 300, end, 8, true),
   ).toEqual([]);
-  expect(replay(bars, 300).report.bigBarChecks?.[0]?.reason).toMatch(
+  expect(indChart(bars, 300).data.report.bigBarChecks?.[0]?.reason).toMatch(
     /15 prior/,
   );
 });

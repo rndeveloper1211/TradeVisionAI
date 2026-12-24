@@ -15,7 +15,6 @@ import {
   summarizeBigBarEmaBacktest,
 } from "../src/shared/research/big-bar-ema";
 import { dateOpen } from "../src/shared/research/toolbar-backtest";
-import { flashMarks } from "../src/main/browser/flash";
 import { backtestPlan } from "../src/main/browser/toolbar-backtest";
 
 const DAY = dateOpen("2025-01-02");
@@ -378,7 +377,7 @@ describe("Big Bar Pro + 9/15 EMA Strategy", () => {
     expect(ctrl.getLogs()).toEqual([]);
   });
 
-  it("integrates with Flash marks and Backtest report metrics including filterStats", () => {
+  it("keeps Big Bar EMA in the non-Flash backtest", () => {
     const bars = Array.from({ length: 75 }, (_, i) => {
       const time = DAY + i * STEP;
       if (i === 55) return { time, open: 24300, high: 24324, low: 24298, close: 24322 };
@@ -400,26 +399,9 @@ describe("Big Bar Pro + 9/15 EMA Strategy", () => {
       from: DAY,
       to: DAY + 22500,
     };
-    const flash = flashMarks(
-      {
-        view,
-        description: "NIFTY 50",
-        rows: bars.map((b) => [b.time, b.open, b.high, b.low, b.close]),
-      },
-      DAY + 22502,
-      8,
-      ["bigbar"],
-      false,
-      true,
-      { bigBarEma: cfg },
-    );
-    expect(flash.insight.bigBarEmaSummary).toBeDefined();
-    expect(flash.marks.some((m) => m.shape === "path" && m.text === "EMA 50")).toBe(true);
-
     const { report } = backtestPlan(
       {
         type: "chartBacktest",
-        flashHistory: "chart",
         layers: ["bigbar"],
         from: "2025-01-02",
         to: "2025-01-02",

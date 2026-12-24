@@ -75,36 +75,24 @@ it("groups same-direction labels by candle spacing while preserving trade coordi
     close: 101,
   }));
   const signals = [10, 11, 12, 13, 14].map((i) => ({
-    strategy: "FVG",
+    strategy: "15m ORB",
     side: 1 as const,
     entry: 101,
     stop: 95,
     target: 110,
     confirmed: start + (i + 1) * 300,
   }));
-  const zones = [94, 94.01, 93].map((low) => ({
-    name: "Support",
-    low,
-    high: low,
-    side: 1 as const,
-    from: start,
-    to: bars.at(-1)!.time,
-  }));
-  const plan = cleanFlash(bars, signals, zones, 300, 840, 400);
+  const plan = cleanFlash(bars, signals, 300, 840, 400);
   expect(plan.shown).toBe(1);
-  const structure = plan.marks.filter((m) => m.group === "structure");
-  expect(structure.filter((m) => m.shape === "trend_line")).toHaveLength(1);
-  expect(structure.filter((m) => m.shape === "text").map((m) => m.text))
-    .toEqual(["Support"]);
   const label = plan.marks.find((m) => m.shape === "text")!;
-  expect(label.text).toBe("▲ FVG ×5");
+  expect(label.text).toBe("▲ ORB ×5");
   expect(label.points[0]!.price).toBeLessThan(98);
   expect(plan.marks.find((m) => m.text === "Entry")!.points[0]).toEqual({
     time: start + 14 * 300,
     price: 101,
   });
   expect(
-    cleanFlash(bars.slice(0, 20), signals, [], 300, 1500, 400).shown,
+    cleanFlash(bars.slice(0, 20), signals, 300, 1500, 400).shown,
   ).toBeGreaterThan(plan.shown);
   expect(signals).toHaveLength(5);
 });
@@ -145,16 +133,8 @@ it("anchors native signals and levels to the Flash chart export", () => {
     description: "NIFTY 50",
     rows,
   };
-  const { marks } = flashMarks(
-    snapshot,
-    open + 22502,
-    8,
-    undefined,
-    true,
-    false,
-  );
-  const orb = flashMarks(snapshot, open + 22502, 8, ["orb"], false, false);
-  const clean = flashMarks(snapshot, open + 22502, 8, ["orb"], false);
+  const orb = flashMarks(snapshot, open + 22502, 8, ["orb"], false);
+  const clean = flashMarks(snapshot, open + 22502, 8, ["orb"]);
   expect(clean.signals).toBe(orb.signals);
   expect(clean.marks.some((m) => m.shape.startsWith("arrow"))).toBe(false);
   expect(clean.marks.find((m) => m.text === "Entry")?.points[0]).toEqual({
@@ -175,20 +155,17 @@ it("anchors native signals and levels to the Flash chart export", () => {
     ]),
   );
   expect(orb.marks.some((m) => m.group === "structure")).toBe(false);
-  expect(flashMarks(snapshot, open + 22502, 8, [], false).marks).toHaveLength(
+  expect(flashMarks(snapshot, open + 22502, 8, []).marks).toHaveLength(
     0,
   );
-  expect(flashMarks(snapshot, open + 1201, 8, ["orb"], false).signals).toBe(0);
-  expect(marks).toContainEqual(
+  expect(flashMarks(snapshot, open + 1201, 8, ["orb"]).signals).toBe(0);
+  expect(orb.marks).toContainEqual(
     expect.objectContaining({
       shape: "arrow_up",
       text: "15m ORB",
       points: [{ time: open + 900, price: 104 }],
     }),
   );
-  expect(
-    marks.some((m) => m.group === "structure" && m.points[0]?.price === 95),
-  ).toBe(true);
   expect(() =>
     flashMarks({ ...snapshot, description: "Other" }, open + 22502, 8),
   ).toThrow();
@@ -206,11 +183,12 @@ it("validates selected Flash layers before drawing", () => {
     type: "flashDraw",
     tab: "d795c33d-bc31-4fbb-a83e-70f0163de41c",
     clear: false,
-    structure: false,
   };
   expect(
-    commandSchema.safeParse({ ...cmd, layers: ["orb", "fvg"] }).success,
+    commandSchema.safeParse({ ...cmd, layers: ["orb"], fibOnly: true }).success,
   ).toBe(true);
+  expect(commandSchema.safeParse({ ...cmd, layers: ["orb", "fvg"] }).success).toBe(false);
+  expect(commandSchema.safeParse({ ...cmd, structure: true }).success).toBe(false);
   expect(commandSchema.safeParse({ ...cmd, layers: ["other"] }).success).toBe(
     false,
   );

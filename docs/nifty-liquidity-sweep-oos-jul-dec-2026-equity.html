@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NIFTY 50 Liquidity Sweep OOS Equity Curve (Jul–Dec 2026)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; color: #f8fafc; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 18px; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 12px; margin-left: 8px; }
+    .go { background: #064e3b; color: #34d399; border: 1px solid #10b981; }
+    .nogo { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
+    .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
+    .card .label { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+    .card .val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .pos { color: #34d399; } .neg { color: #f87171; } .w50 { color: #38bdf8; } .all { color: #f59e0b; }
+    .panel { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; }
+    canvas { width: 100%; height: 380px; display: block; }
+    .legend { display: flex; gap: 20px; font-size: 13px; margin-bottom: 8px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>NIFTY 50 Liquidity Sweep OOS Equity Curve (Jul 1 – Dec 21, 2026) <span class="badge nogo">NO-GO</span></h1>
+    <div class="sub">119 regular NSE sessions · Warm-up: late Jun 2026 (2026-06-24, 2026-06-25, 2026-06-29, 2026-06-30) · Frozen 1.5R Next-Break rules · 2 pts cost/trade</div>
+    <div class="cards">
+      <div class="card"><div class="label">LS-Wick50 Net</div><div class="val neg">-79.50 pts</div><div class="sub">59 trades · PF 0.88 · WR 40.7%</div></div>
+      <div class="card"><div class="label">LS-Wick50 Risk</div><div class="val w50">-197.30 DD</div><div class="sub">Exp: -1.35 pts/trade</div></div>
+      <div class="card"><div class="label">LS-All Control Net</div><div class="val neg">-308.80 pts</div><div class="sub">114 trades · PF 0.79 · WR 37.7%</div></div>
+      <div class="card"><div class="label">LS-All Control Risk</div><div class="val all">-362.30 DD</div><div class="sub">Exp: -2.71 pts/trade</div></div>
+    </div>
+    <div class="panel">
+      <div class="legend">
+        <span><span class="dot" style="background:#38bdf8"></span>Primary: LS-Wick50 (Wick &gt; 50%)</span>
+        <span><span class="dot" style="background:#f59e0b"></span>Control: LS-All (No Wick Filter)</span>
+      </div>
+      <canvas id="eqCanvas" width="1040" height="380"></canvas>
+    </div>
+  </div>
+  <script>
+    const w50 = [{"idx":1,"date":"2026-07-07","cum":-15.45,"dd":-15.45},{"idx":2,"date":"2026-07-13","cum":-35.15,"dd":-35.15},{"idx":3,"date":"2026-07-14","cum":-53.55,"dd":-53.55},{"idx":4,"date":"2026-07-16","cum":-70.7,"dd":-70.7},{"idx":5,"date":"2026-07-24","cum":-98.5,"dd":-98.5},{"idx":6,"date":"2026-07-27","cum":-113.7,"dd":-113.7},{"idx":7,"date":"2026-07-28","cum":-90.55,"dd":-90.55},{"idx":8,"date":"2026-07-28","cum":-79.75,"dd":-79.75},{"idx":9,"date":"2026-08-04","cum":-89.35,"dd":-89.35},{"idx":10,"date":"2026-08-06","cum":-65.1,"dd":-65.1},{"idx":11,"date":"2026-08-13","cum":-51.05,"dd":-51.05},{"idx":12,"date":"2026-08-14","cum":-34.3,"dd":-34.3},{"idx":13,"date":"2026-08-17","cum":-47.35,"dd":-47.35},{"idx":14,"date":"2026-08-18","cum":-66.65,"dd":-66.65},{"idx":15,"date":"2026-08-20","cum":-56.3,"dd":-56.3},{"idx":16,"date":"2026-08-24","cum":-66.05,"dd":-66.05},{"idx":17,"date":"2026-08-25","cum":-75.6,"dd":-75.6},{"idx":18,"date":"2026-08-28","cum":-86.25,"dd":-86.25},{"idx":19,"date":"2026-09-01","cum":-68.3,"dd":-68.3},{"idx":20,"date":"2026-09-01","cum":-40.75,"dd":-40.75},{"idx":21,"date":"2026-09-02","cum":-18.55,"dd":-18.55},{"idx":22,"date":"2026-09-02","cum":-32.55,"dd":-32.55},{"idx":23,"date":"2026-09-03","cum":-46.9,"dd":-46.9},{"idx":24,"date":"2026-09-04","cum":-58.45,"dd":-58.45},{"idx":25,"date":"2026-09-08","cum":-69.45,"dd":-69.45},{"idx":26,"date":"2026-09-09","cum":-40.5,"dd":-40.5},{"idx":27,"date":"2026-09-10","cum":-22.35,"dd":-22.35},{"idx":28,"date":"2026-09-10","cum":1.3,"dd":0},{"idx":29,"date":"2026-09-18","cum":22.2,"dd":0},{"idx":30,"date":"2026-09-21","cum":44.75,"dd":0},{"idx":31,"date":"2026-09-21","cum":32.35,"dd":-12.4},{"idx":32,"date":"2026-09-24","cum":12.95,"dd":-31.8},{"idx":33,"date":"2026-09-29","cum":34.05,"dd":-10.7},{"idx":34,"date":"2026-10-01","cum":60.35,"dd":0},{"idx":35,"date":"2026-10-07","cum":43.75,"dd":-16.6},{"idx":36,"date":"2026-10-08","cum":24.95,"dd":-35.4},{"idx":37,"date":"2026-10-14","cum":64.25,"dd":0},{"idx":38,"date":"2026-10-14","cum":89.35,"dd":0},{"idx":39,"date":"2026-10-19","cum":112.1,"dd":0},{"idx":40,"date":"2026-10-27","cum":81,"dd":-31.1},{"idx":41,"date":"2026-10-28","cum":106.55,"dd":-5.55},{"idx":42,"date":"2026-10-30","cum":76.55,"dd":-35.55},{"idx":43,"date":"2026-11-09","cum":100.45,"dd":-11.65},{"idx":44,"date":"2026-11-13","cum":85.1,"dd":-27},{"idx":45,"date":"2026-11-18","cum":57.8,"dd":-54.3},{"idx":46,"date":"2026-11-20","cum":31.95,"dd":-80.15},{"idx":47,"date":"2026-11-25","cum":70.3,"dd":-41.8},{"idx":48,"date":"2026-11-26","cum":49.5,"dd":-62.6},{"idx":49,"date":"2026-11-30","cum":31.2,"dd":-80.9},{"idx":50,"date":"2026-12-01","cum":71.55,"dd":-40.55},{"idx":51,"date":"2026-12-01","cum":48.8,"dd":-63.3},{"idx":52,"date":"2026-12-02","cum":27.95,"dd":-84.15},{"idx":53,"date":"2026-12-03","cum":5.9,"dd":-106.2},{"idx":54,"date":"2026-12-04","cum":-22.65,"dd":-134.75},{"idx":55,"date":"2026-12-10","cum":-34.55,"dd":-146.65},{"idx":56,"date":"2026-12-11","cum":-66.25,"dd":-178.35},{"idx":57,"date":"2026-12-14","cum":-85.2,"dd":-197.3},{"idx":58,"date":"2026-12-15","cum":-61.65,"dd":-173.75},{"idx":59,"date":"2026-12-21","cum":-79.5,"dd":-191.6}];
+    const all = [{"idx":1,"date":"2026-07-01","cum":-25.55,"dd":-25.55},{"idx":2,"date":"2026-07-02","cum":9.5,"dd":0},{"idx":3,"date":"2026-07-02","cum":-11.3,"dd":-20.8},{"idx":4,"date":"2026-07-07","cum":-26.75,"dd":-36.25},{"idx":5,"date":"2026-07-08","cum":-55.95,"dd":-65.45},{"idx":6,"date":"2026-07-09","cum":-78.4,"dd":-87.9},{"idx":7,"date":"2026-07-10","cum":-54.7,"dd":-64.2},{"idx":8,"date":"2026-07-10","cum":-64.05,"dd":-73.55},{"idx":9,"date":"2026-07-13","cum":-83.75,"dd":-93.25},{"idx":10,"date":"2026-07-14","cum":-45.4,"dd":-54.9},{"idx":11,"date":"2026-07-14","cum":-63.8,"dd":-73.3},{"idx":12,"date":"2026-07-15","cum":-45.7,"dd":-55.2},{"idx":13,"date":"2026-07-15","cum":-17.85,"dd":-27.35},{"idx":14,"date":"2026-07-16","cum":-35,"dd":-44.5},{"idx":15,"date":"2026-07-20","cum":-18.4,"dd":-27.9},{"idx":16,"date":"2026-07-22","cum":-31.3,"dd":-40.8},{"idx":17,"date":"2026-07-23","cum":-58.1,"dd":-67.6},{"idx":18,"date":"2026-07-24","cum":-85.9,"dd":-95.4},{"idx":19,"date":"2026-07-27","cum":-101.1,"dd":-110.6},{"idx":20,"date":"2026-07-28","cum":-77.95,"dd":-87.45},{"idx":21,"date":"2026-07-28","cum":-67.15,"dd":-76.65},{"idx":22,"date":"2026-07-30","cum":-50.7,"dd":-60.2},{"idx":23,"date":"2026-07-30","cum":-72.6,"dd":-82.1},{"idx":24,"date":"2026-07-31","cum":-92.45,"dd":-101.95},{"idx":25,"date":"2026-08-03","cum":-114.9,"dd":-124.4},{"idx":26,"date":"2026-08-04","cum":-124.5,"dd":-134},{"idx":27,"date":"2026-08-05","cum":-103.45,"dd":-112.95},{"idx":28,"date":"2026-08-06","cum":-79.2,"dd":-88.7},{"idx":29,"date":"2026-08-07","cum":-103.1,"dd":-112.6},{"idx":30,"date":"2026-08-10","cum":-74.45,"dd":-83.95},{"idx":31,"date":"2026-08-13","cum":-88.65,"dd":-98.15},{"idx":32,"date":"2026-08-14","cum":-105.8,"dd":-115.3},{"idx":33,"date":"2026-08-17","cum":-118.85,"dd":-128.35},{"idx":34,"date":"2026-08-18","cum":-138.15,"dd":-147.65},{"idx":35,"date":"2026-08-19","cum":-156.15,"dd":-165.65},{"idx":36,"date":"2026-08-20","cum":-145.8,"dd":-155.3},{"idx":37,"date":"2026-08-21","cum":-162.3,"dd":-171.8},{"idx":38,"date":"2026-08-24","cum":-173.4,"dd":-182.9},{"idx":39,"date":"2026-08-25","cum":-182.95,"dd":-192.45},{"idx":40,"date":"2026-08-26","cum":-158.1,"dd":-167.6},{"idx":41,"date":"2026-08-26","cum":-178.15,"dd":-187.65},{"idx":42,"date":"2026-08-27","cum":-199.15,"dd":-208.65},{"idx":43,"date":"2026-08-28","cum":-219.85,"dd":-229.35},{"idx":44,"date":"2026-08-31","cum":-234.55,"dd":-244.05},{"idx":45,"date":"2026-09-01","cum":-204.8,"dd":-214.3},{"idx":46,"date":"2026-09-01","cum":-223.85,"dd":-233.35},{"idx":47,"date":"2026-09-02","cum":-201.65,"dd":-211.15},{"idx":48,"date":"2026-09-02","cum":-215.65,"dd":-225.15},{"idx":49,"date":"2026-09-03","cum":-235.15,"dd":-244.65},{"idx":50,"date":"2026-09-04","cum":-252.95,"dd":-262.45},{"idx":51,"date":"2026-09-08","cum":-245.4,"dd":-254.9},{"idx":52,"date":"2026-09-08","cum":-265.8,"dd":-275.3},{"idx":53,"date":"2026-09-09","cum":-236.85,"dd":-246.35},{"idx":54,"date":"2026-09-09","cum":-208.8,"dd":-218.3},{"idx":55,"date":"2026-09-10","cum":-226.55,"dd":-236.05},{"idx":56,"date":"2026-09-11","cum":-254.35,"dd":-263.85},{"idx":57,"date":"2026-09-17","cum":-280.95,"dd":-290.45},{"idx":58,"date":"2026-09-18","cum":-260.05,"dd":-269.55},{"idx":59,"date":"2026-09-21","cum":-242.25,"dd":-251.75},{"idx":60,"date":"2026-09-21","cum":-252.45,"dd":-261.95},{"idx":61,"date":"2026-09-22","cum":-234.8,"dd":-244.3},{"idx":62,"date":"2026-09-23","cum":-207.45,"dd":-216.95},{"idx":63,"date":"2026-09-24","cum":-226.85,"dd":-236.35},{"idx":64,"date":"2026-09-25","cum":-192.85,"dd":-202.35},{"idx":65,"date":"2026-09-25","cum":-205.5,"dd":-215},{"idx":66,"date":"2026-09-29","cum":-184.4,"dd":-193.9},{"idx":67,"date":"2026-09-30","cum":-198.7,"dd":-208.2},{"idx":68,"date":"2026-10-01","cum":-158.8,"dd":-168.3},{"idx":69,"date":"2026-10-05","cum":-120.45,"dd":-129.95},{"idx":70,"date":"2026-10-07","cum":-104.75,"dd":-114.25},{"idx":71,"date":"2026-10-07","cum":-132.95,"dd":-142.45},{"idx":72,"date":"2026-10-08","cum":-151.75,"dd":-161.25},{"idx":73,"date":"2026-10-12","cum":-177.1,"dd":-186.6},{"idx":74,"date":"2026-10-14","cum":-137.8,"dd":-147.3},{"idx":75,"date":"2026-10-14","cum":-167.15,"dd":-176.65},{"idx":76,"date":"2026-10-15","cum":-195.8,"dd":-205.3},{"idx":77,"date":"2026-10-19","cum":-173.05,"dd":-182.55},{"idx":78,"date":"2026-10-21","cum":-202.65,"dd":-212.15},{"idx":79,"date":"2026-10-22","cum":-220.9,"dd":-230.4},{"idx":80,"date":"2026-10-27","cum":-252,"dd":-261.5},{"idx":81,"date":"2026-10-28","cum":-212,"dd":-221.5},{"idx":82,"date":"2026-10-28","cum":-175.2,"dd":-184.7},{"idx":83,"date":"2026-10-30","cum":-205.2,"dd":-214.7},{"idx":84,"date":"2026-11-03","cum":-233.8,"dd":-243.3},{"idx":85,"date":"2026-11-05","cum":-250.85,"dd":-260.35},{"idx":86,"date":"2026-11-09","cum":-226.95,"dd":-236.45},{"idx":87,"date":"2026-11-09","cum":-188.9,"dd":-198.4},{"idx":88,"date":"2026-11-12","cum":-219.6,"dd":-229.1},{"idx":89,"date":"2026-11-13","cum":-246.75,"dd":-256.25},{"idx":90,"date":"2026-11-16","cum":-271.9,"dd":-281.4},{"idx":91,"date":"2026-11-18","cum":-299.2,"dd":-308.7},{"idx":92,"date":"2026-11-20","cum":-325.05,"dd":-334.55},{"idx":93,"date":"2026-11-25","cum":-286.7,"dd":-296.2},{"idx":94,"date":"2026-11-25","cum":-248.8,"dd":-258.3},{"idx":95,"date":"2026-11-26","cum":-209.35,"dd":-218.85},{"idx":96,"date":"2026-11-26","cum":-230.15,"dd":-239.65},{"idx":97,"date":"2026-11-30","cum":-207.05,"dd":-216.55},{"idx":98,"date":"2026-11-30","cum":-234.5,"dd":-244},{"idx":99,"date":"2026-12-01","cum":-194.15,"dd":-203.65},{"idx":100,"date":"2026-12-01","cum":-216.9,"dd":-226.4},{"idx":101,"date":"2026-12-02","cum":-237.75,"dd":-247.25},{"idx":102,"date":"2026-12-03","cum":-260.65,"dd":-270.15},{"idx":103,"date":"2026-12-04","cum":-289.2,"dd":-298.7},{"idx":104,"date":"2026-12-07","cum":-250.55,"dd":-260.05},{"idx":105,"date":"2026-12-07","cum":-226.9,"dd":-236.4},{"idx":106,"date":"2026-12-09","cum":-241,"dd":-250.5},{"idx":107,"date":"2026-12-10","cum":-252.9,"dd":-262.4},{"idx":108,"date":"2026-12-11","cum":-284.6,"dd":-294.1},{"idx":109,"date":"2026-12-14","cum":-309.05,"dd":-318.55},{"idx":110,"date":"2026-12-15","cum":-331.35,"dd":-340.85},{"idx":111,"date":"2026-12-16","cum":-352.8,"dd":-362.3},{"idx":112,"date":"2026-12-17","cum":-318.95,"dd":-328.45},{"idx":113,"date":"2026-12-17","cum":-282.35,"dd":-291.85},{"idx":114,"date":"2026-12-21","cum":-308.8,"dd":-318.3}];
+    const canvas = document.getElementById("eqCanvas");
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    const pad = { l: 60, r: 20, t: 20, b: 36 };
+    const allY = [0, ...w50.map(p => p.cum), ...all.map(p => p.cum)];
+    const minY = Math.min(...allY) - 20;
+    const maxY = Math.max(...allY) + 20;
+    const maxX = Math.max(w50.length, all.length, 1);
+    const sx = (i) => pad.l + (i / maxX) * (W - pad.l - pad.r);
+    const sy = (y) => pad.t + ((maxY - y) / (maxY - minY)) * (H - pad.t - pad.b);
+
+    ctx.strokeStyle = "#475569";
+    ctx.lineWidth = 1;
+    const yZero = sy(0);
+    ctx.beginPath(); ctx.moveTo(pad.l, yZero); ctx.lineTo(W - pad.r, yZero); ctx.stroke();
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "11px system-ui";
+    for (let k = 0; k <= 5; k++) {
+      const val = minY + (k / 5) * (maxY - minY);
+      const y = sy(val);
+      ctx.beginPath(); ctx.strokeStyle = "#1e293b"; ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+      ctx.fillText(val.toFixed(0), 10, y + 4);
+    }
+
+    const drawLine = (data, color) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(0));
+      data.forEach((p, idx) => ctx.lineTo(sx(idx + 1), sy(p.cum)));
+      ctx.stroke();
+    };
+    drawLine(all, "#f59e0b");
+    drawLine(w50, "#38bdf8");
+    ctx.fillText("Trade #0", pad.l, H - 10);
+    ctx.fillText("Trade #" + maxX + " (LS-All)", W - pad.r - 110, H - 10);
+  </script>
+</body>
+</html>

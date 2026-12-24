@@ -1,0 +1,275 @@
+//@version=6
+indicator("FibPulse CE Reversal | 5m Paper", shorttitle="FibRev", overlay=true, max_labels_count=500, max_lines_count=500, max_boxes_count=500)
+// 5 minute chart, IST. CE = upar, PE = neeche. Entry requires the next 5m close to confirm.
+
+TZ         = "Asia/Kolkata"
+useDrive   = input.bool(true, "Opening Drive (5m, one entry before 09:45 IST)")
+useOpenCeFollow = input.bool(true, "OPEN CE: two rising green candles")
+allowEarly = input.bool(false, "Allow REV CE on PE stop bar or next 3 bars (experimental)")
+useEma     = input.bool(true,  "EMA 9/21 Setup ON")
+useFib     = input.bool(true,  "Morning FIB PE Setup ON")
+showFib    = input.bool(true,  "Morning Fib Levels Plot Karo")
+showRRBoxes= input.bool(true,  "Risk/Reward Long-Short Boxes Dikhao")
+showLabels = input.bool(false, "Entry Text Labels Dikhao (EMA CE / SL / T1 / T2)")
+showExits  = input.bool(true,  "Exit Labels Dikhao")
+mEndTime   = input.int(945,    "Morning Range End Time (IST, e.g. 930 / 945 / 1000)", minval=920, maxval=1030, step=5)
+minBodyPct = input.float(0.45, "Min Candle Body Ratio (0.45 = 45%)", minval=0.1, maxval=0.9, step=0.05)
+maxExtATR  = input.float(1.8,  "Max Distance from EMA21 (ATR me - Exhaustion Filter)", minval=0.8, step=0.1)
+maxTr      = input.int(5,      "Din me max trades", minval=1, maxval=20)
+maxATR     = input.float(2.0,  "Max SL (ATR me)", minval=0.5, step=0.1)
+t2Mult     = input.float(2.0,  "T2 Target (Risk multiple)", minval=1.0, step=0.5)
+cost       = input.float(2.0,  "Cost + slippage (points)", minval=0, step=0.5)
+
+fast   = ta.ema(close, 9)
+slow   = ta.ema(close, 21)
+atr    = ta.atr(14)
+rsi    = ta.rsi(close, 14)
+t      = hour(time, TZ) * 100 + minute(time, TZ)
+newDay = timeframe.change("D")
+
+// ---- Candle Quality & Exhaustion Filters
+cRange    = math.max(high - low, syminfo.mintick)
+bodyRatio = math.abs(close - open) / cRange
+strongBar = bodyRatio >= minBodyPct
+
+// Bottom/Top chasing rokne ke liye filters
+notOverExtPe = (slow - close) <= maxExtATR * atr and rsi >= 32
+notOverExtCe = (close - slow) <= maxExtATR * atr and rsi <= 68
+emaSpreadOk  = math.abs(fast - slow) >= 0.12 * atr
+
+// ---- Morning High-Low Range (9:15 se mEndTime tak)
+var float mHigh    = na
+var float mLow     = na
+var bool fibPeDone = false
+var bool fibCeDone = false
+var int driveBars = 0
+var float driveSum = 0.0
+var bool driveDone = false
+
+if newDay
+    mHigh     := na
+    mLow      := na
+    fibPeDone := false
+    fibCeDone := false
+    driveBars := 0
+    driveSum  := 0.0
+    driveDone := false
+
+// Compare with completed session bars only. Exclude the overnight gap
+// from opening volatility, even when no prior chart history is loaded.
+priorHi = mHigh
+priorLo = mLow
+if timeframe.isminutes and timeframe.multiplier == 5 and t >= 915 and t < 945 and t == 915 + 5 * driveBars
+    driveSum += driveBars == 0 ? high - low : math.max(high, close[1]) - math.min(low, close[1])
+    driveBars += 1
+driveATR = driveBars > 0 ? driveSum / driveBars : na
+driveWindow = useDrive and not driveDone and t >= 920 and t < 945 and t < mEndTime and t == 910 + 5 * driveBars and driveATR > 0
+driveStrong = bodyRatio >= math.max(0.55, minBodyPct)
+// Two rising candles can confirm a stepped advance with smaller bodies.
+ceFollow = useOpenCeFollow and close[1] > open[1] and low > low[1] and bodyRatio[1] >= 0.35 and bodyRatio >= 0.35 and close >= high - 0.30 * cRange
+driveCe = driveWindow and close > open and close > priorHi + 0.05 * driveATR and ((driveStrong and close >= high - 0.25 * cRange) or ceFollow)
+drivePe = driveWindow and driveStrong and close < open and close < priorLo - 0.05 * driveATR and close <= low + 0.25 * cRange
+isDrive = driveCe or drivePe
+
+if t >= 915 and t < mEndTime
+    mHigh := na(mHigh) ? high : math.max(mHigh, high)
+    mLow  := na(mLow)  ? low  : math.min(mLow, low)
+
+mRange    = not na(mHigh) and not na(mLow) ? (mHigh - mLow) : na
+fib236Low = not na(mRange) ? (mLow + 0.236 * mRange) : na
+
+// ---- EMA Setups (Filtered)
+crossUp = ta.crossover(fast, slow)
+crossDn = ta.crossunder(fast, slow)
+sinceUp = ta.barssince(crossUp)
+sinceDn = ta.barssince(crossDn)
+touchUp = ta.lowest(low - fast, 3) <= 0
+touchDn = ta.highest(high - fast, 3) >= 0
+low3    = ta.lowest(low, 3)
+high3   = ta.highest(high, 3)
+
+emaCe = useEma and fast > slow and emaSpreadOk and close > fast and close > open and close > high[1] and strongBar and notOverExtCe and (touchUp or sinceUp <= 6)
+emaPe = useEma and fast < slow and emaSpreadOk and close < fast and close < open and close < low[1]  and strongBar and notOverExtPe and (touchDn or sinceDn <= 6)
+
+// ---- Morning Fib Breakdown / Breakout Setups (Trend + Strong Body Filtered)
+fibPe = useFib and t >= mEndTime and not fibPeDone and not na(mLow)  and close < mLow  and close < open and close[1] >= mLow  and fast < slow and strongBar and notOverExtPe
+fibCe = false  // This profile retains independent EMA CE and replaces FIB CE with REV CE.
+
+ceSetup = driveCe or (t >= mEndTime and (fibCe or emaCe))
+peSetup = drivePe or (t >= mEndTime and (fibPe or emaPe))
+
+// ---- Trade State
+var int   pos     = 0
+var float entry   = na
+var float sl      = na
+var float t1      = na
+var float t2      = na
+var bool  hit1    = false
+var int   nDay    = 0
+var int   exitBar = na
+var float peStop = na
+var int   total   = 0
+var int   wins    = 0
+var float net     = 0.0
+
+var line slLine = na
+var line t1Line = na
+var line t2Line = na
+var box  slBox  = na
+var box  tpBox  = na
+
+f_txt(float x) =>
+    str.tostring(x, format.mintick)
+
+if newDay
+    nDay := 0
+    peStop := na
+
+// ---- Exit Logic
+if barstate.isconfirmed and pos != 0
+    stopHit = pos == 1 ? low <= sl : high >= sl
+    t1Hit   = pos == 1 ? high >= t1 : low <= t1
+    t2Hit   = pos == 1 ? high >= t2 : low <= t2
+    float px = na
+    string why = ""
+
+    if newDay
+        px  := open
+        why := "Late exit"
+    else if stopHit
+        px  := pos == 1 ? math.min(open, sl) : math.max(open, sl)
+        why := hit1 ? "Cost SL" : "SL"
+    else if t2Hit
+        hit1 := true
+        px   := t2
+        why  := "T2"
+    else if t >= 1510
+        px  := close
+        why := "Time"
+    else if t1Hit and not hit1
+        hit1 := true
+        sl   := entry
+        if not na(slLine)
+            line.set_y1(slLine, sl)
+            line.set_y2(slLine, sl)
+
+    if not na(slLine)
+        line.set_x2(slLine, bar_index)
+        line.set_x2(t1Line, bar_index)
+        line.set_x2(t2Line, bar_index)
+    if not na(slBox)
+        box.set_right(slBox, bar_index)
+        box.set_right(tpBox, bar_index)
+
+    if why != ""
+        pts = (hit1 ? 0.5 * pos * (t1 - entry) + 0.5 * pos * (px - entry) : pos * (px - entry)) - cost
+        total += 1
+        wins  += pts > 0 ? 1 : 0
+        net   += pts
+        if showExits
+            label.new(bar_index, pos == 1 ? high : low, why + " " + str.tostring(pts, "#.#"), style=pos == 1 ? label.style_label_down : label.style_label_up, color=pts > 0 ? color.teal : color.gray, textcolor=color.white, size=size.small)
+        // Only an initial PE stop can qualify. T1 protection and time exits clear it.
+        peStop := pos == -1 and why == "SL" ? sl : na
+        pos     := 0
+        exitBar := bar_index
+
+// ---- Next-candle confirmation. Preserve the original setup stop.
+var int pendingSide = 0
+var float pendingStop = na
+var string pendingTag = ""
+var bool continuous = false
+isFive = timeframe.isminutes and timeframe.multiplier == 5
+if newDay or time - time[1] != 300000
+    continuous := false
+    pendingSide := 0
+if isFive and t == 915
+    continuous := true
+
+early = t < mEndTime and t < 945
+riskATR = early ? driveATR : atr
+ready = early or (not na(rsi) and atr > 0)
+flatReady = barstate.isconfirmed and isFive and continuous and ready and pos == 0 and t < 1500 and nDay < maxTr
+barsSinceExit = bar_index - exitBar
+canTrade = flatReady and (na(exitBar) or barsSinceExit > 3)
+recentPE = flatReady and not na(peStop) and barsSinceExit <= 12
+revWatch = recentPE and barsSinceExit < 12 and (allowEarly or barsSinceExit >= 3) and t >= mEndTime and t < 1455 and close > open and close > slow and fast <= slow
+
+// Confirm the preceding green recovery with a strong crossover close.
+// Only this setup may use early entry. No intrabar entries or fills.
+revCE = recentPE and (canTrade or allowEarly) and t[1] >= mEndTime and crossUp and close[1] > open[1] and close[1] > slow[1] and close > peStop and close > high[1] and close > open and bodyRatio >= math.max(0.60, minBodyPct) and close >= high - 0.25 * cRange and notOverExtCe
+if revCE
+    pendingSide := 1
+    pendingStop := close - math.max(close - low + syminfo.mintick, 0.6 * atr)
+    pendingTag := "REV"
+ceSig = false
+peSig = false
+
+if barstate.isconfirmed and pendingSide != 0
+    d = pendingSide
+    pendingSide := 0
+    risk = d * (close - pendingStop)
+    follows = d * (close - close[1]) > 0 and d * (close - open) > 0
+    intact = d == 1 ? low > pendingStop : high < pendingStop
+    if (canTrade or revCE) and follows and intact and risk > 0 and risk <= maxATR * riskATR
+        pos   := d
+        entry := close
+        sl    := pendingStop
+        t1    := entry + d * risk
+        t2    := entry + d * t2Mult * risk
+        hit1  := false
+        nDay  += 1
+        ceSig := d == 1
+        peSig := d == -1
+        if pendingTag == "OPEN"
+            driveDone := true
+        if pendingTag == "FIB"
+            if ceSig
+                fibCeDone := true
+            else
+                fibPeDone := true
+        txt = pendingTag + (ceSig ? " CE" : " PE")
+        if showLabels
+            txt += " " + f_txt(entry) + "\nSL " + f_txt(sl) + "\nT1 " + f_txt(t1) + "\nT2 " + f_txt(t2)
+        label.new(bar_index, ceSig ? low : high, txt, style=ceSig ? label.style_label_up : label.style_label_down, color=ceSig ? color.teal : color.red, textcolor=color.white, size=size.small)
+
+        if showRRBoxes
+            // Risk (Red) & Reward (Green) Long/Short Boxes
+            slBox  := box.new(bar_index, math.max(entry, sl), bar_index + 1, math.min(entry, sl), border_color=color.new(color.red, 30), bgcolor=color.new(color.red, 82))
+            tpBox  := box.new(bar_index, math.max(entry, t2), bar_index + 1, math.min(entry, t2), border_color=color.new(color.green, 30), bgcolor=color.new(color.green, 82))
+            slLine := line.new(bar_index, sl, bar_index + 1, sl, color=color.red, width=2)
+            t1Line := line.new(bar_index, t1, bar_index + 1, t1, color=color.teal, style=line.style_dashed)
+            t2Line := line.new(bar_index, t2, bar_index + 1, t2, color=color.green, width=2)
+
+// A fresh setup can replace a failed confirmation, but never an open trade.
+if canTrade and pos == 0 and t < 1455 and (ceSetup or peSetup)
+    isFib = fibCe or fibPe
+    d = ceSetup ? 1 : -1
+    slBuf = 0.2 * riskATR
+    rawStop = isFib ? (d == 1 ? math.min(low, mHigh) - slBuf : math.max(high, mLow) + slBuf) : (d == 1 ? low3 - slBuf : high3 + slBuf)
+    if isDrive
+        rawStop := d == 1 ? math.min(low, priorHi) - slBuf : math.max(high, priorLo) + slBuf
+    risk    = math.max(d * (close - rawStop), 0.6 * riskATR)
+
+    if risk > 0 and risk <= maxATR * riskATR
+        pendingSide := d
+        pendingStop := close - d * risk
+        pendingTag := isDrive ? "OPEN" : isFib ? "FIB" : "EMA"
+
+// ---- Plots
+plot(fast, "EMA 9",  color=color.orange, linewidth=2)
+plot(slow, "EMA 21", color=color.purple, linewidth=2)
+
+plot(showFib and t >= mEndTime ? mHigh     : na, "Morning High (1.0)", color=color.new(color.gray, 20), style=plot.style_linebr, linewidth=1)
+plot(showFib and t >= mEndTime ? mLow      : na, "Morning Low (0.0)",  color=color.new(color.gray, 20), style=plot.style_linebr, linewidth=2)
+plot(showFib and t >= mEndTime ? fib236Low : na, "Fib 0.236",          color=color.new(color.red, 40),  style=plot.style_linebr, linewidth=1)
+
+// ---- Dashboard Table
+var table tb = table.new(position.top_right, 1, 1)
+if barstate.islast
+    status = not isFive ? "Select 5m" : pos == 1 ? "CE open" : pos == -1 ? "PE open" : pendingSide != 0 ? pendingTag + (pendingSide == 1 ? " CE pending" : " PE pending") : revWatch ? "REV CE watch" : "Signal ka wait"
+    winPct = total > 0 ? str.tostring(100.0 * wins / total, "#") + "%" : "-"
+    table.cell(tb, 0, 0, "FibPulse CE Reversal (paper)\n" + status + "\nTrades " + str.tostring(total) + " | Win " + winPct + "\nNet points " + str.tostring(net, "#.#"), bgcolor=color.black, text_color=color.white)
+
+alertcondition(ceSig and pendingTag == "REV", "REV CE confirmed", "REV CE {{ticker}} {{close}}")
+alertcondition(ceSig, "CE signal", "CE signal {{ticker}} {{close}}")
+alertcondition(peSig, "PE signal", "PE signal {{ticker}} {{close}}")

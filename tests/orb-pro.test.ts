@@ -372,7 +372,7 @@ describe("runOrbProStrategy setups", () => {
     expect(res.summary.totalNetInr).toBe(285);
     expect(formatOrbProLog(sig)).toContain("ORB BREAKOUT BUY");
 
-    const marks = buildOrbProMarks(bars, res, day, day + 6 * 300, 300);
+    const marks = buildOrbProMarks(bars, res, day, day + 6 * 300);
     expect(marks.some((m) => m.shape === "rectangle")).toBe(true);
     expect(marks.some((m) => m.shape === "arrow_up")).toBe(true);
     expect(marks.some((m) => m.text === "1R+BE Win")).toBe(true);
@@ -441,8 +441,7 @@ describe("runOrbProStrategy setups", () => {
       day + 22500,
       10,
       ["orb"],
-      false,
-      false,
+            false,
       {
         orbPro: { ...relaxed, enabled: true, maxRiskPct: 0.02 },
       },
@@ -551,7 +550,7 @@ describe("anti-fakeout loss-reduction filters", () => {
       [24055, 24072, 24052, 24068], // Hits 0.8R -> SL moves to 24055
       [24068, 24070, 24048, 24050], // Pulls back to 24055 -> exits BE (0 pts, not -20!)
     ]);
-    const rTrail = runOrbProStrategy(trail, 300, {
+    const trailSettings = {
       ...relaxed,
       scalpMode: true,
       premiumSlPoints: 10,
@@ -561,7 +560,21 @@ describe("anti-fakeout loss-reduction filters", () => {
       trailingToBreakeven: true,
       partialBookAtOneR: false,
       enableBreakout: true,
+    };
+    const inProgress = runOrbProStrategy(trail.slice(0, 5), 300, trailSettings);
+    expect(inProgress.signals[0]?.settlement).toMatchObject({
+      outcome: "active", trailedToBreakeven: true,
+      trailTime: trail[4]!.time, trailEffectiveTime: trail[5]!.time,
     });
+    const marks = buildOrbProMarks(trail.slice(0, 5), inProgress, day, trail[4]!.time);
+    expect(marks.some((mark) => mark.text === "SL→BE")).toBe(true);
+    expect(marks.find((mark) => mark.shape === "trend_line" && mark.text.startsWith("SL 24035"))?.extendRight).toBe(false);
+
+    const gapped = runOrbProStrategy([...trail.slice(0, 4), trail[5]!], 300, trailSettings);
+    expect(gapped.signals[0]?.settlement.outcome).toBe("unavailable");
+    expect(gapped.summary.resolvedTrades).toBe(0);
+
+    const rTrail = runOrbProStrategy(trail, 300, trailSettings);
     expect(rTrail.signals[0]?.settlement).toMatchObject({
       outcome: "breakeven",
       points: 0,

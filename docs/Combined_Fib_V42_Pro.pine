@@ -1,0 +1,655 @@
+//@version=6
+indicator("Combined Fib V4.2 + Multi-Indicator | 5m", shorttitle="ComboFib", overlay=true, max_labels_count=500, max_lines_count=500, max_boxes_count=500, max_bars_back=500)
+// 5 minute chart, IST. CE = upar, PE = neeche. Zero-repaint: saare signals & trades sirf barstate.isconfirmed par execute hote hain.
+// Combines: V4.2 EMA+Fib, FibPulse 9/21 & REV CE, Fib V3 Combo2 (15m EMA20), 15m ORB Pro + Level Setups, Auto Fib (PDH/PDL), Big Bar + 9/15 EMA.
+
+// ---- Inputs (mEndTime=1000, maxTr=3, minStop>=30, Hybrid Breakout Exhaustion)
+TZ              = "Asia/Kolkata"
+mEndTime        = input.int(1000,   "Morning Range End Time (IST, e.g. 945 / 1000 / 1030)", minval=920, maxval=1030, step=5)
+minBodyPct      = input.float(0.45, "Min Candle Body Ratio (0.45 = 45%)", minval=0.1, maxval=0.9, step=0.05)
+maxExtATR       = input.float(1.8,  "Max Distance from EMA21 (ATR - Exhaustion)", minval=0.8, step=0.1)
+maxTr           = input.int(3,      "Din me max trades", minval=1, maxval=20)
+maxATR          = input.float(2.0,  "Max SL (ATR me)", minval=0.5, step=0.1)
+t2Mult          = input.float(2.0,  "T2 Target (Risk multiple)", minval=1.0, step=0.5)
+cost            = input.float(2.0,  "Cost + slippage (points)", minval=0, step=0.5)
+
+useDrive        = input.bool(true,  "Opening Drive (09:20-09:45 IST)")
+useOpenCeFollow = input.bool(true,  "OPEN CE: two rising green candles")
+useEma          = input.bool(true,  "EMA 9/21 + V4.2 Setups ON")
+useFib          = input.bool(true,  "Morning High-Low Fib Setups ON")
+useRev          = input.bool(true,  "REV CE (PE Stop Reversal)")
+allowEarly      = input.bool(true,  "Allow REV CE on PE stop bar or next 3 bars")
+useConfluence   = input.bool(true,  "Multi-Indicator Confluence (V4.2 + BigBar + ORB + AutoFib + Combo2)")
+
+showFib         = input.bool(true,  "Morning Fib Lines & EMA 9/21 Plot Karo")
+showRRBoxes     = input.bool(true,  "Risk/Reward Long-Short Boxes Dikhao")
+showLabels      = input.bool(true,  "Entry Text Labels Dikhao (ENTRY / SL / T1 / T2 / Sources)")
+showExits       = input.bool(true,  "Exit Labels Dikhao")
+
+// ---- Top-Level Unconditional Series (Pine v6 Safe)
+fast            = ta.ema(close, 9)
+slow            = ta.ema(close, 21)
+ema15           = ta.ema(close, 15)
+ema50           = ta.ema(close, 50)
+atr             = ta.atr(14)
+rsi             = ta.rsi(close, 14)
+avgBody10       = ta.sma(math.abs(close - open), 10)[1]
+[diP, diM, adx] = ta.dmi(14, 14)
+pivH            = ta.pivothigh(high, 2, 2)
+pivL            = ta.pivotlow(low, 2, 2)
+
+crossUp         = ta.crossover(fast, slow)
+crossDn         = ta.crossunder(fast, slow)
+sinceUp         = ta.barssince(crossUp)
+sinceDn         = ta.barssince(crossDn)
+touchUp         = ta.lowest(low - fast, 3) <= 0
+touchDn         = ta.highest(high - fast, 3) >= 0
+low3            = ta.lowest(low, 3)
+high3           = ta.highest(high, 3)
+
+t               = hour(time, TZ) * 100 + minute(time, TZ)
+day0            = timestamp(TZ, year(time, TZ), month(time, TZ), dayofmonth(time, TZ), 0, 0)
+newDay          = barstate.isfirst or day0 != day0[1]
+isFive          = timeframe.isminutes and timeframe.multiplier == 5
+tick            = syminfo.mintick
+
+// Candle metrics
+cRange          = math.max(high - low, tick)
+bodyAbs         = math.abs(close - open)
+bodyRatio       = bodyAbs / cRange
+upperWick       = (high - math.max(open, close)) / cRange
+lowerWick       = (math.min(open, close) - low) / cRange
+clv             = (close - low) / cRange
+strongBar       = bodyRatio >= minBodyPct
+
+prevOpen        = open[1]
+prevHigh        = high[1]
+prevLow         = low[1]
+prevClose       = close[1]
+prevFast        = fast[1]
+prevSlow        = slow[1]
+prevBodyRatio   = bodyRatio[1]
+high2           = high[2]
+low2            = low[2]
+time1           = time[1]
+time2           = time[2]
+tPrev           = t[1]
+
+// Exhaustion & EMA spread filters
+notOverExtPe    = not na(atr) and atr > 0 and (slow - close) <= maxExtATR * atr and rsi >= 32
+notOverExtCe    = not na(atr) and atr > 0 and (close - slow) <= maxExtATR * atr and rsi <= 68
+emaSpreadOk     = not na(atr) and atr > 0 and math.abs(fast - slow) >= 0.12 * atr
+
+// ---- Session, Continuity, 15m EMA20, Morning Range, 15m ORB, Previous Day High/Low
+var bool  continuous    = false
+var float mHigh         = na
+var float mLow          = na
+var float priorHi       = na
+var float priorLo       = na
+var int   driveBars     = 0
+var float driveSum      = 0.0
+var bool  driveDone     = false
+var bool  fibPeDone     = false
+var bool  fibCeDone     = false
+
+var float ema20_15m     = na
+var float dayHigh       = na
+var float dayLow        = na
+var bool  dayWhole      = false
+var int   dayCount      = 0
+var float pdHigh        = na
+var float pdLow         = na
+
+var float orH           = na
+var float orL           = na
+var int   orBars        = 0
+var bool  orReady       = false
+var bool  orbFirstBrk   = false
+var bool  orbReclaimDn  = false
+var float orbBrkLow     = na
+
+// Big Bar 3-bar breakout arming state
+var int   bbSide        = 0
+var float bbHigh        = na
+var float bbLow         = na
+var int   bbBar         = na
+var bool  bbStrong      = false
+
+// Combo2 HL/LH pivot & ORB retest arming
+var float swH           = na
+var float swL           = na
+var float hlTrig        = na
+var int   hlBorn        = na
+var float lhTrig        = na
+var int   lhBorn        = na
+var int   orbRetSide    = 0
+var int   orbRetBar     = na
+var float orbRetExt     = na
+var bool  orbRetTouched = false
+
+// Trade state
+var int   pos           = 0
+var float entry         = na
+var float sl            = na
+var float initSL        = na
+var float t1            = na
+var float t2            = na
+var bool  hit1          = false
+var int   nDay          = 0
+var int   exitBar       = na
+var float peStop        = na
+var int   pendingSide   = 0
+var float pendingStop   = na
+var string pendingTag   = ""
+var int   pendFibCeSide = 0
+var float pendFibCeStop = na
+
+var int   total         = 0
+var int   wins          = 0
+var float net           = 0.0
+var line  slLine        = na
+var line  t1Line        = na
+var line  t2Line        = na
+var box   slBox         = na
+var box   tpBox         = na
+
+f_txt(float x) =>
+    str.tostring(x, format.mintick)
+
+if barstate.isconfirmed
+    if newDay
+        pdHigh        := dayWhole ? dayHigh : na
+        pdLow         := dayWhole ? dayLow  : na
+        dayHigh       := na
+        dayLow        := na
+        dayWhole      := false
+        dayCount      := 0
+        mHigh         := na
+        mLow          := na
+        driveBars     := 0
+        driveSum      := 0.0
+        driveDone     := false
+        fibPeDone     := false
+        fibCeDone     := false
+        orH           := na
+        orL           := na
+        orBars        := 0
+        orReady       := false
+        orbFirstBrk   := false
+        orbReclaimDn  := false
+        orbBrkLow     := na
+        bbSide        := 0
+        swH           := na
+        swL           := na
+        hlTrig        := na
+        lhTrig        := na
+        orbRetSide    := 0
+        orbRetBar     := na
+        orbRetExt     := na
+        orbRetTouched := false
+        nDay          := 0
+        peStop        := na
+
+    if newDay or not isFive or time - time1 != 300000
+        continuous    := false
+        pendingSide   := 0
+        pendFibCeSide := 0
+        bbSide        := 0
+        orbRetSide    := 0
+
+    if isFive and t == 915
+        continuous := true
+
+    // Completed 15m EMA20 (updates only on 3rd consecutive 5m bar of 15m slot)
+    elapsedMs = time - (day0 + 555 * 60000)
+    if continuous and elapsedMs >= 0 and elapsedMs % 900000 == 600000 and time1 == time - 300000 and time2 == time - 600000
+        ema20_15m := na(ema20_15m) ? close : ema20_15m + (2.0 / 21.0) * (close - ema20_15m)
+
+    if continuous
+        dayCount += 1
+        dayHigh  := na(dayHigh) ? high : math.max(dayHigh, high)
+        dayLow   := na(dayLow)  ? low  : math.min(dayLow, low)
+        if t == 1525 and dayCount == 75
+            dayWhole := true
+
+    // Morning range & Opening Drive ATR
+    priorHi := mHigh
+    priorLo := mLow
+    if isFive and t >= 915 and t < 945 and t == 915 + 5 * driveBars
+        driveSum  += driveBars == 0 ? (high - low) : (math.max(high, prevClose) - math.min(low, prevClose))
+        driveBars += 1
+    if isFive and t >= 915 and t < mEndTime
+        mHigh := na(mHigh) ? high : math.max(mHigh, high)
+        mLow  := na(mLow)  ? low  : math.min(mLow, low)
+
+    // 15m ORB (09:15-09:30)
+    if continuous and t >= 915 and t < 930 and t == 915 + 5 * orBars
+        orH    := na(orH) ? high : math.max(orH, high)
+        orL    := na(orL) ? low  : math.min(orL, low)
+        orBars += 1
+        if orBars == 3 and orH > orL
+            orReady := true
+
+driveATR  = driveBars > 0 ? driveSum / driveBars : na
+mRange    = not na(mHigh) and not na(mLow) ? (mHigh - mLow) : na
+fib236Low = not na(mRange) ? (mLow + 0.236 * mRange) : na
+
+// ---- Exit Management (Stop-first, 50% at 1R -> Move SL to Entry, T2, 15:10 Time Exit)
+if barstate.isconfirmed and pos != 0
+    stopHit = pos == 1 ? low <= sl : high >= sl
+    t1Hit   = pos == 1 ? high >= t1 : low <= t1
+    t2Hit   = pos == 1 ? high >= t2 : low <= t2
+    float px  = na
+    string why = ""
+
+    if newDay
+        px  := open
+        why := "Late exit"
+    else if stopHit
+        px  := pos == 1 ? math.min(open, sl) : math.max(open, sl)
+        why := hit1 ? "Cost SL" : "SL"
+    else if t2Hit
+        hit1 := true
+        px   := t2
+        why  := "T2"
+    else if t >= 1510
+        px  := close
+        why := "Time"
+    else if t1Hit and not hit1
+        hit1 := true
+        sl   := entry
+        if not na(slLine)
+            line.set_y1(slLine, sl)
+            line.set_y2(slLine, sl)
+
+    if not na(slLine)
+        line.set_x2(slLine, bar_index)
+        line.set_x2(t1Line, bar_index)
+        line.set_x2(t2Line, bar_index)
+    if not na(slBox)
+        box.set_right(slBox, bar_index)
+        box.set_right(tpBox, bar_index)
+
+    if why != ""
+        pts = (hit1 ? 0.5 * pos * (t1 - entry) + 0.5 * pos * (px - entry) : pos * (px - entry)) - cost
+        total += 1
+        wins  += pts > 0 ? 1 : 0
+        net   += pts
+        if showExits
+            label.new(bar_index, pos == 1 ? high : low, why + " " + str.tostring(pts, "#.#"), style=pos == 1 ? label.style_label_down : label.style_label_up, color=pts > 0 ? color.teal : color.gray, textcolor=color.white, size=size.small)
+        peStop  := pos == -1 and why == "SL" ? initSL : na
+        pos     := 0
+        exitBar := bar_index
+
+// ---- Compute Indicators & Multi-Indicator Confluence Candidates on Confirmed Close
+early        = t < mEndTime and t < 945
+riskATR      = early ? driveATR : atr
+ready        = early or (not na(rsi) and not na(atr) and atr > 0)
+barsSinceEx  = na(exitBar) ? 999 : (bar_index - exitBar)
+cooling      = not na(exitBar) and barsSinceEx <= 3
+minRisk      = math.max(30.0, math.max(tick, 10.0 * cost))
+flatReady    = barstate.isconfirmed and isFive and continuous and ready and pos == 0 and t < 1500 and nDay < maxTr
+
+// 1) FibPulse REV CE
+recentPE     = flatReady and useRev and not na(peStop) and barsSinceEx <= 12
+revWatch     = recentPE and barsSinceEx < 12 and (allowEarly or barsSinceEx >= 3) and t >= mEndTime and t < 1455 and close > open and close > slow and fast <= slow
+revCE        = recentPE and (not cooling or allowEarly) and tPrev >= mEndTime and crossUp and prevClose > prevOpen and prevClose > prevSlow and close > peStop and close > prevHigh and close > open and bodyRatio >= math.max(0.60, minBodyPct) and close >= high - 0.25 * cRange and notOverExtCe
+
+// 2) V4.2 EMA + Fib Signals (Immediate bar close after mEndTime)
+v42EmaCe     = useEma and t >= mEndTime and t < 1500 and fast > slow and emaSpreadOk and close > fast and close > open and close > prevHigh and strongBar and notOverExtCe and (touchUp or sinceUp <= 6)
+v42EmaPe     = useEma and t >= mEndTime and t < 1500 and fast < slow and emaSpreadOk and close < fast and close < open and close < prevLow  and strongBar and notOverExtPe and (touchDn or sinceDn <= 6)
+v42FibPe     = useFib and t >= mEndTime and t < 1500 and not fibPeDone and not na(mLow)  and close < mLow  and close < open and prevClose >= mLow  and fast < slow and strongBar and notOverExtPe
+v42FibCe     = useFib and t >= mEndTime and t < 1500 and not fibCeDone and not na(mHigh) and close > mHigh and close > open and prevClose <= mHigh and fast > slow and strongBar and notOverExtCe
+v42StopCe    = v42FibCe ? math.min(low, mHigh) - 0.2 * atr : low3 - 0.2 * atr
+v42StopPe    = v42FibPe ? math.max(high, mLow) + 0.2 * atr : high3 + 0.2 * atr
+v42RiskCe    = math.max(close - v42StopCe, 0.6 * atr)
+v42RiskPe    = math.max(v42StopPe - close, 0.6 * atr)
+v42CeOk      = (v42FibCe or v42EmaCe) and v42RiskCe >= minRisk - 1e-8 and v42RiskCe <= maxATR * atr
+v42PeOk      = (v42FibPe or v42EmaPe) and v42RiskPe >= minRisk - 1e-8 and v42RiskPe <= maxATR * atr
+
+// 3) Auto Fib (PDH/PDL Reversal, Golden Zone 0.5-0.618 Bounce, Breakout)
+pdRange      = not na(pdHigh) and not na(pdLow) ? (pdHigh - pdLow) : na
+af500        = not na(pdRange) and pdRange > 0 ? pdLow + 0.500 * pdRange : na
+af618        = not na(pdRange) and pdRange > 0 ? pdLow + 0.618 * pdRange : na
+af786        = not na(pdRange) and pdRange > 0 ? pdLow + 0.786 * pdRange : na
+af382        = not na(pdRange) and pdRange > 0 ? pdLow + 0.382 * pdRange : na
+afBand       = not na(pdRange) ? pdRange * 0.04 : 0.0
+afBuf        = not na(pdRange) ? math.max(tick, pdRange * 0.03) : tick
+afOk         = continuous and not na(pdRange) and pdRange > 0 and t >= 920 and t < 1445
+
+afPdhRev     = afOk and high >= pdHigh - afBand and close < pdHigh and close < open and upperWick >= 0.35
+afPdlRev     = afOk and low  <= pdLow  + afBand and close > pdLow  and close > open and lowerWick >= 0.35
+afBrkCe      = afOk and prevClose <= pdHigh and close > pdHigh and close > open and bodyRatio >= 0.60
+afBrkPe      = afOk and prevClose >= pdLow  and close < pdLow  and close < open and bodyRatio >= 0.60
+afGzCe       = afOk and low <= af618 and low >= af500 - afBand and close > af618 and close > open and lowerWick >= 0.30
+afGzPe       = afOk and high >= af500 and high <= af618 + afBand and close < af500 and close < open and upperWick >= 0.30
+
+afCe         = afPdlRev or afBrkCe or afGzCe
+afPe         = afPdhRev or afBrkPe or afGzPe
+afStopCe     = afPdlRev ? low - afBuf : afBrkCe ? math.max(low, af786) - afBuf : math.min(low, af500) - afBuf
+afStopPe     = afPdhRev ? high + afBuf : afBrkPe ? math.min(high, af382) + afBuf : math.max(high, af618) + afBuf
+afNameCe     = afPdlRev ? "PDL" : afBrkCe ? "BRK" : "GZ"
+afNamePe     = afPdhRev ? "PDH" : afBrkPe ? "BRK" : "GZ"
+
+// 4) Big Bar + 9/15 EMA Pro (Active)
+isBigBar     = continuous and t >= 920 and t < 1445 and not na(avgBody10) and not na(atr) and atr > 0 and bodyRatio >= 0.60 and ((avgBody10 > 0 and bodyAbs >= 1.5 * avgBody10) or bodyAbs >= 1.2 * atr)
+bbCeArmed    = isBigBar and close > open and fast > ema15 and fast > prevFast and close > fast
+bbPeArmed    = isBigBar and close < open and fast < ema15 and fast < prevFast and close < fast
+var bool bbCeTrig = false
+var bool bbPeTrig = false
+var float bbStop  = na
+bbCeTrig := false
+bbPeTrig := false
+if barstate.isconfirmed
+    if bbSide == 1 and bar_index - bbBar <= 3 and close > bbHigh and close > open
+        bbCeTrig := true
+        bbStop   := math.min(low, bbLow) - 0.1 * atr
+        bbSide   := 0
+    else if bbSide == -1 and bar_index - bbBar <= 3 and close < bbLow and close < open
+        bbPeTrig := true
+        bbStop   := math.max(high, bbHigh) + 0.1 * atr
+        bbSide   := 0
+    else if bbSide != 0 and bar_index - bbBar >= 3
+        bbSide := 0
+    if bbCeArmed or bbPeArmed
+        bbSide   := bbCeArmed ? 1 : -1
+        bbHigh   := high
+        bbLow    := low
+        bbBar    := bar_index
+        bbStrong := true
+
+// 5) 15m ORB Pro + Retest / Sweep + 5 Intraday Level Setups (1st Break, Reclaim, Mid-Range Rej, PDL Bounce)
+orMid        = orReady ? 0.5 * (orH + orL) : na
+orW          = orReady ? (orH - orL) : na
+orBand       = orReady ? math.max(orW * 0.05, 0.01) : na
+orbBrkCe     = orReady and t >= 930 and t < 1445 and prevClose <= orH and close > orH and close > open and bodyRatio >= 0.45 and fast > ema15
+orbBrkPe     = orReady and t >= 930 and t < 1445 and prevClose >= orL and close < orL and close < open and bodyRatio >= 0.45 and fast < ema15
+
+// ORB+ (Low-Loss Retest / Sweep Reversal)
+var bool orbPlusCe = false
+var bool orbPlusPe = false
+var float orbPlusStop = na
+orbPlusCe := false
+orbPlusPe := false
+if barstate.isconfirmed and orReady and t >= 930 and t < 1445
+    if orbRetSide == 1
+        orbRetExt := math.min(orbRetExt, low)
+        if low <= orH + orBand
+            orbRetTouched := true
+        if orbRetTouched and close > orH and close > open and bodyRatio >= 0.50 and fast > ema15 and close > ema50 and adx >= 18 and adx <= 45 and diP > diM
+            orbPlusCe   := true
+            orbPlusStop := math.min(low, orbRetExt) - 0.1 * atr
+            orbRetSide  := 0
+        else if bar_index - orbRetBar > 4 or close < orMid
+            orbRetSide := 0
+    else if orbRetSide == -1
+        orbRetExt := math.max(orbRetExt, high)
+        if high >= orL - orBand
+            orbRetTouched := true
+        if orbRetTouched and close < orL and close < open and bodyRatio >= 0.50 and fast < ema15 and close < ema50 and adx >= 18 and adx <= 45 and diM > diP
+            orbPlusPe   := true
+            orbPlusStop := math.max(high, orbRetExt) + 0.1 * atr
+            orbRetSide  := 0
+        else if bar_index - orbRetBar > 4 or close > orMid
+            orbRetSide := 0
+    if orbRetSide == 0
+        if orbBrkCe
+            orbRetSide    := 1
+            orbRetBar     := bar_index
+            orbRetExt     := low
+            orbRetTouched := false
+        else if orbBrkPe
+            orbRetSide    := -1
+            orbRetBar     := bar_index
+            orbRetExt     := high
+            orbRetTouched := false
+
+// ORB Sweep Reversal & Intraday Level Setups (1st Breakdown, ORL Reclaim, Mid-Range Rej, PDL Bounce)
+orbSweepCe   = orReady and t >= 930 and t < 1445 and low < orL - orBand and close > orL and close > open and lowerWick >= 0.30 and close > ema50 and adx >= 18
+orbSweepPe   = orReady and t >= 930 and t < 1445 and high > orH + orBand and close < orH and close < open and upperWick >= 0.30 and close < ema50 and adx >= 18
+lvl1stBrkPe  = orReady and t >= 930 and not orbFirstBrk and prevClose >= orL and close < orL and close < open
+lvlReclaimCe = orReady and t >= 930 and orbFirstBrk and not orbReclaimDn and not na(orbBrkLow) and close > orL and close < orMid and close > open
+lvlMidRejPe  = orReady and t >= 930 and prevClose > orL and prevClose <= orMid + orBand and (prevClose >= orMid - orBand or high >= orMid - orBand) and math.max(prevHigh, high) <= orMid + orBand and close < prevClose and close < orMid and close > orL
+lvlPdlCe     = orReady and not na(pdLow) and low <= pdLow and close > pdLow and close < orL and close > open and lowerWick >= 0.30
+if barstate.isconfirmed and orReady
+    if prevClose >= orL and close < orL
+        orbFirstBrk := true
+        orbBrkLow   := na(orbBrkLow) ? low : math.min(orbBrkLow, low)
+    else if not na(orbBrkLow) and close <= orL
+        orbBrkLow := math.min(orbBrkLow, low)
+    if orbFirstBrk and close > orL
+        orbReclaimDn := true
+
+// 6) Combo2 Setups (15m EMA20-Filtered: SWEEP, REJ, LH/HL, PRE)
+rejUp        = close > open and lowerWick >= 0.40 and clv >= 0.65
+rejDn        = close < open and upperWick >= 0.40 and (high - close) / cRange >= 0.65
+c2FibUp      = orReady ? orL + 0.618 * orW : na
+c2FibDn      = orReady ? orH - 0.618 * orW : na
+c2SweepCe    = orReady and not na(ema20_15m) and close > ema20_15m and rejUp and ((low < orL and open >= orL and close > orL) or (not na(pdLow) and low < pdLow and open >= pdLow and close > pdLow))
+c2SweepPe    = orReady and not na(ema20_15m) and close < ema20_15m and rejDn and ((high > orH and open <= orH and close < orH) or (not na(pdHigh) and high > pdHigh and open <= pdHigh and close < pdHigh))
+c2RejCe      = orReady and not na(ema20_15m) and close > ema20_15m and rejUp and (math.abs(low - c2FibUp) <= orBand or math.abs(low - orMid) <= orBand)
+c2RejPe      = orReady and not na(ema20_15m) and close < ema20_15m and rejDn and (math.abs(high - c2FibDn) <= orBand or math.abs(high - orMid) <= orBand)
+var bool c2LhPe = false
+var bool c2HlCe = false
+c2LhPe := false
+c2HlCe := false
+if barstate.isconfirmed
+    if not na(pivL)
+        hlTrig := na(swL) or pivL > swL ? high2 : na
+        hlBorn := na(hlTrig) ? na : bar_index
+        swL    := pivL
+    if not na(pivH)
+        lhTrig := na(swH) or pivH < swH ? low2 : na
+        lhBorn := na(lhTrig) ? na : bar_index
+        swH    := pivH
+    if not na(hlTrig)
+        if low < swL or bar_index - hlBorn > 4
+            hlTrig := na
+        else if close > hlTrig and close > open and not na(ema20_15m) and close > ema20_15m
+            c2HlCe := true
+            hlTrig := na
+    if not na(lhTrig)
+        if high > swH or bar_index - lhBorn > 4
+            lhTrig := na
+        else if close < lhTrig and close < open and not na(ema20_15m) and close < ema20_15m
+            c2LhPe := true
+            lhTrig := na
+
+combo2Ce     = c2SweepCe or c2RejCe or c2HlCe
+combo2Pe     = c2SweepPe or c2RejPe or c2LhPe
+
+// ---- Trade Execution Engine (Native Pulse Priority -> Multi-Indicator Confluence -> Arm Next Close)
+ceSig        = false
+peSig        = false
+var string lastSources = ""
+
+if flatReady and not na(prevClose)
+    int   chosenSide = 0
+    float chosenStop = na
+    string chosenTag = ""
+    string chosenSrc = ""
+    bool  entered    = false
+
+    // Step 1: Check REV CE & Pending Native FibPulse Confirmation
+    int   sigSide = pendingSide
+    float sigStop = pendingStop
+    string sigTag = pendingTag
+    pendingSide := 0
+    if revCE
+        sigSide := 1
+        sigStop := close - math.max(close - low + tick, 0.6 * atr)
+        sigTag  := "REV"
+
+    if sigSide != 0 and (not cooling or sigTag == "REV")
+        r = sigSide * (close - sigStop)
+        follows = sigSide * (close - prevClose) > 0 and sigSide * (close - open) > 0
+        intact  = sigSide == 1 ? low > sigStop : high < sigStop
+        if follows and intact and r >= minRisk - 1e-8 and r <= maxATR * riskATR
+            chosenSide := sigSide
+            chosenStop := sigStop
+            chosenTag  := sigTag
+            // Collect any confirming external sources for display
+            src = sigTag
+            if sigSide == 1
+                src += (v42CeOk ? " + V4.2" : "") + (combo2Ce ? " + Combo2" : "") + (bbCeTrig ? " + BB" : "") + ((orbPlusCe or orbSweepCe) ? " + ORB+" : "") + (afCe ? " + " + afNameCe : "")
+            else
+                src += (v42PeOk ? " + V4.2" : "") + (combo2Pe ? " + Combo2" : "") + (bbPeTrig ? " + BB" : "") + ((orbPlusPe or orbSweepPe) ? " + ORB+" : "") + (afPe ? " + " + afNamePe : "")
+            chosenSrc := src
+            entered   := true
+            if sigTag == "OPEN"
+                driveDone := true
+            if sigTag == "FIB"
+                if sigSide == 1
+                    fibCeDone := true
+                else
+                    fibPeDone := true
+
+    // Step 2: Multi-Indicator Confluence (when Native FibPulse didn't enter and not cooling)
+    int fibCePend = pendFibCeSide
+    float fibCePendStop = pendFibCeStop
+    pendFibCeSide := 0
+    fibCeOk = fibCePend == 1 and not na(fibCePendStop) and useFib and not fibCeDone and close > prevClose and close > open and low > fibCePendStop and (close - fibCePendStop) >= minRisk - 1e-8 and (close - fibCePendStop) <= maxATR * atr
+
+    if not entered and useConfluence and not cooling and not na(atr) and atr > 0 and not na(rsi)
+        // Check CE/PE Confluence (Hybrid: pullbacks 1.8 ATR / 32-68 RSI; strong breakouts 3.5 ATR / 22-78 RSI)
+        ceHybridOk = (close - slow) <= math.max(maxExtATR, 3.5) * atr and rsi <= 78
+        peHybridOk = (slow - close) <= math.max(maxExtATR, 3.5) * atr and rsi >= 22
+
+        // Validate individual candidate stops inside risk limits
+        c2StopCe = math.min(low, nz(orL, low)) - 0.2 * atr
+        c2StopPe = math.max(high, nz(orH, high)) + 0.2 * atr
+        c2CeOk   = combo2Ce  and (close - c2StopCe) >= minRisk - 1e-8 and (close - c2StopCe) <= maxATR * atr
+        c2PeOk   = combo2Pe  and (c2StopPe - close) >= minRisk - 1e-8 and (c2StopPe - close) <= maxATR * atr
+        bbCeOk   = bbCeTrig  and not na(bbStop) and (close - bbStop) >= minRisk - 1e-8 and (close - bbStop) <= maxATR * atr
+        bbPeOk   = bbPeTrig  and not na(bbStop) and (bbStop - close) >= minRisk - 1e-8 and (bbStop - close) <= maxATR * atr
+        opCeStop = orbPlusCe and not na(orbPlusStop) ? orbPlusStop : low - 0.1 * atr
+        opPeStop = orbPlusPe and not na(orbPlusStop) ? orbPlusStop : high + 0.1 * atr
+        opCeR    = close - opCeStop
+        opPeR    = opPeStop - close
+        orbPCeOk = (orbPlusCe or orbSweepCe) and opCeR >= minRisk - 1e-8 and opCeR <= maxATR * atr
+        orbPPeOk = (orbPlusPe or orbSweepPe) and opPeR >= minRisk - 1e-8 and opPeR <= maxATR * atr
+        orbStopCe = math.min(low, nz(orMid, low))
+        orbStopPe = math.max(high, nz(orMid, high))
+        orbCeOk  = orbBrkCe and (close - orbStopCe) >= minRisk - 1e-8 and (close - orbStopCe) <= maxATR * atr
+        orbPeOk  = orbBrkPe and (orbStopPe - close) >= minRisk - 1e-8 and (orbStopPe - close) <= maxATR * atr
+        afCeOk   = afCe and not na(afStopCe) and (close - afStopCe) >= minRisk - 1e-8 and (close - afStopCe) <= maxATR * atr
+        afPeOk   = afPe and not na(afStopPe) and (afStopPe - close) >= minRisk - 1e-8 and (afStopPe - close) <= maxATR * atr
+        lvlCeOk  = (lvlReclaimCe or lvlPdlCe) and (close - (low - 0.1 * atr)) >= minRisk - 1e-8 and (close - (low - 0.1 * atr)) <= maxATR * atr
+        lvlPeOk  = (lvl1stBrkPe or lvlMidRejPe) and ((high + 0.1 * atr) - close) >= minRisk - 1e-8 and ((high + 0.1 * atr) - close) <= maxATR * atr
+
+        ceStrongVotes = (fibCeOk ? 1 : 0) + (c2CeOk ? 1 : 0) + (bbCeOk ? 1 : 0) + (orbPCeOk ? 1 : 0) + (afCeOk ? 1 : 0)
+        peStrongVotes = (c2PeOk ? 1 : 0) + (bbPeOk ? 1 : 0) + (orbPPeOk ? 1 : 0) + (afPeOk ? 1 : 0)
+        ceVotes  = notOverExtCe ? ((v42CeOk ? 1 : 0) + ceStrongVotes + (orbCeOk ? 1 : 0) + (lvlCeOk ? 1 : 0)) : ceStrongVotes
+        peVotes  = notOverExtPe ? ((v42PeOk ? 1 : 0) + peStrongVotes + (orbPeOk ? 1 : 0) + (lvlPeOk ? 1 : 0)) : peStrongVotes
+        ceProven = ceStrongVotes > 0
+        peProven = peStrongVotes > 0
+
+        ceTrendOk = close > open and fast > slow and close > slow and (notOverExtCe or (ceHybridOk and ceProven))
+        peTrendOk = close < open and fast < slow and close < slow and (notOverExtPe or (peHybridOk and peProven))
+        cePass   = ceTrendOk and ceVotes >= 2 and (ceVotes >= 3 or ceProven)
+        pePass   = peTrendOk and peVotes >= 2 and (peVotes >= 3 or peProven)
+
+        if cePass and not pePass
+            chosenSide := 1
+            chosenTag  := c2CeOk ? "Combo2" : orbPCeOk ? "ORB+" : bbCeOk ? "BB" : fibCeOk ? "FIB" : afCeOk ? afNameCe : v42CeOk ? "V4.2" : "ORB"
+            chosenStop := c2CeOk ? c2StopCe : orbPCeOk ? opCeStop : bbCeOk ? bbStop : fibCeOk ? fibCePendStop : afCeOk ? afStopCe : v42CeOk ? (close - v42RiskCe) : orbStopCe
+            chosenSrc  := (c2CeOk ? "Combo2 " : "") + (orbPCeOk ? "ORB+ " : "") + (bbCeOk ? "BB " : "") + (fibCeOk ? "FIB " : "") + (afCeOk ? afNameCe + " " : "") + (notOverExtCe and v42CeOk ? "V4.2 " : "") + (notOverExtCe and orbCeOk ? "ORB " : "") + (notOverExtCe and lvlCeOk ? "LVL" : "")
+            if fibCeOk or v42FibCe
+                fibCeDone := true
+            entered := true
+        else if pePass and not cePass
+            chosenSide := -1
+            chosenTag  := c2PeOk ? "Combo2" : orbPPeOk ? "ORB+" : bbPeOk ? "BB" : afPeOk ? afNamePe : v42PeOk ? "V4.2" : "ORB"
+            chosenStop := c2PeOk ? c2StopPe : orbPPeOk ? opPeStop : bbPeOk ? bbStop : afPeOk ? afStopPe : v42PeOk ? (close + v42RiskPe) : orbStopPe
+            chosenSrc  := (c2PeOk ? "Combo2 " : "") + (orbPPeOk ? "ORB+ " : "") + (bbPeOk ? "BB " : "") + (afPeOk ? afNamePe + " " : "") + (notOverExtPe and v42PeOk ? "V4.2 " : "") + (notOverExtPe and orbPeOk ? "ORB " : "") + (notOverExtPe and lvlPeOk ? "LVL" : "")
+            if v42FibPe
+                fibPeDone := true
+            entered := true
+
+    // Execute Confirmed Trade
+    if entered and chosenSide != 0 and not na(chosenStop)
+        risk = chosenSide * (close - chosenStop)
+        if risk > 0
+            pos         := chosenSide
+            entry       := close
+            initSL      := chosenStop
+            sl          := chosenStop
+            t1          := entry + chosenSide * risk
+            t2          := entry + chosenSide * t2Mult * risk
+            hit1        := false
+            nDay        += 1
+            ceSig       := chosenSide == 1
+            peSig       := chosenSide == -1
+            lastSources := str.trim(chosenSrc)
+
+            lbl = chosenTag + (ceSig ? " CE" : " PE")
+            if showLabels
+                lbl += " " + f_txt(entry) + "\nSL " + f_txt(sl) + "\nT1 " + f_txt(t1) + "\nT2 " + f_txt(t2) + (lastSources != "" and lastSources != chosenTag ? "\n" + lastSources : "")
+            label.new(bar_index, ceSig ? low : high, lbl, style=ceSig ? label.style_label_up : label.style_label_down, color=ceSig ? color.teal : color.red, textcolor=color.white, size=size.small)
+
+            if showRRBoxes
+                slBox  := box.new(bar_index, math.max(entry, sl), bar_index + 1, math.min(entry, sl), border_color=color.new(color.red, 30), bgcolor=color.new(color.red, 82))
+                tpBox  := box.new(bar_index, math.max(entry, t2), bar_index + 1, math.min(entry, t2), border_color=color.new(color.green, 30), bgcolor=color.new(color.green, 82))
+                slLine := line.new(bar_index, sl, bar_index + 1, sl, color=color.red, width=2)
+                t1Line := line.new(bar_index, t1, bar_index + 1, t1, color=color.teal, style=line.style_dashed)
+                t2Line := line.new(bar_index, t2, bar_index + 1, t2, color=color.green, width=2)
+
+    // Step 3: Arm Next-Candle Native FibPulse Setup (if flat & not cooling)
+    if not entered and not cooling and t < 1455 and close != open
+        s     = close > open ? 1 : -1
+        isCe  = s == 1
+        edge  = isCe ? low : high
+        prior = isCe ? priorHi : priorLo
+        if early
+            if useDrive and not driveDone and t >= 920 and t == 910 + 5 * driveBars and not na(driveATR) and driveATR > 0 and s * (close - (prior + s * 0.05 * driveATR)) > 0
+                driveStrong = bodyRatio >= math.max(0.55, minBodyPct) and (isCe ? close >= high - 0.25 * cRange : close <= low + 0.25 * cRange)
+                ceFollow    = isCe and useOpenCeFollow and prevClose > prevOpen and low > prevLow and prevBodyRatio >= 0.35 and bodyRatio >= 0.35 and close >= high - 0.30 * cRange
+                if driveStrong or ceFollow
+                    anchor  = isCe ? math.min(edge, prior) : math.max(edge, prior)
+                    rawStop = anchor - s * 0.2 * driveATR
+                    r       = math.max(s * (close - rawStop), 0.6 * driveATR)
+                    if r >= minRisk - 1e-8 and r <= maxATR * driveATR
+                        pendingSide := s
+                        pendingStop := close - s * r
+                        pendingTag  := "OPEN"
+        else if t >= mEndTime and strongBar and s * (fast - slow) > 0 and (isCe ? notOverExtCe : notOverExtPe)
+            // FIB PE standalone next-close confirmation; FIB CE queued for Confluence
+            if useFib and not isCe and not fibPeDone and not na(mLow) and close < mLow and prevClose >= mLow
+                rawStop = math.max(edge, mLow) + 0.2 * atr
+                r       = math.max(rawStop - close, 0.6 * atr)
+                if r >= minRisk - 1e-8 and r <= maxATR * atr
+                    pendingSide := -1
+                    pendingStop := close + r
+                    pendingTag  := "FIB"
+            else if useEma and emaSpreadOk and s * (close - fast) > 0 and (isCe ? close > prevHigh : close < prevLow) and (isCe ? (touchUp or sinceUp <= 6) : (touchDn or sinceDn <= 6))
+                anchor  = isCe ? low3 : high3
+                rawStop = anchor - s * 0.2 * atr
+                r       = math.max(s * (close - rawStop), 0.6 * atr)
+                if r >= minRisk - 1e-8 and r <= maxATR * atr
+                    pendingSide := s
+                    pendingStop := close - s * r
+                    pendingTag  := "EMA"
+            if useFib and isCe and not fibCeDone and not na(mHigh) and close > mHigh and prevClose <= mHigh
+                rawStop = math.min(edge, mHigh) - 0.2 * atr
+                r       = math.max(close - rawStop, 0.6 * atr)
+                if r >= minRisk - 1e-8 and r <= maxATR * atr
+                    pendFibCeSide := 1
+                    pendFibCeStop := close - r
+
+// ---- Plots (EMA 9/21 & Morning Range Fib Levels)
+plot(showFib ? fast : na, "EMA 9",  color=color.orange, linewidth=2)
+plot(showFib ? slow : na, "EMA 21", color=color.purple, linewidth=2)
+
+plot(showFib and t >= mEndTime ? mHigh     : na, "Morning High (1.0)", color=color.new(color.gray, 20), style=plot.style_linebr, linewidth=1)
+plot(showFib and t >= mEndTime ? mLow      : na, "Morning Low (0.0)",  color=color.new(color.gray, 20), style=plot.style_linebr, linewidth=2)
+plot(showFib and t >= mEndTime ? fib236Low : na, "Fib 0.236",          color=color.new(color.red, 40),  style=plot.style_linebr, linewidth=1)
+
+// ---- Dashboard Table
+var table tb = table.new(position.top_right, 1, 1)
+if barstate.islast
+    stTxt  = not isFive ? "Select 5m" : pos == 1 ? "CE open" : pos == -1 ? "PE open" : pendingSide != 0 ? pendingTag + (pendingSide == 1 ? " CE pending" : " PE pending") : revWatch ? "REV CE watch" : nDay >= maxTr ? "Daily limit" : "Signal ka wait"
+    winPct = total > 0 ? str.tostring(100.0 * wins / total, "#") + "%" : "-"
+    table.cell(tb, 0, 0, "Combined Fib V4.2\n" + stTxt + " (" + str.tostring(nDay) + "/" + str.tostring(maxTr) + ")\nTrades " + str.tostring(total) + " | Win " + winPct + "\nNet points " + str.tostring(net, "#.#"), bgcolor=color.black, text_color=color.white)
+
+alertcondition(ceSig, "Combined CE signal", "Combined CE {{ticker}} {{close}}")
+alertcondition(peSig, "Combined PE signal", "Combined PE {{ticker}} {{close}}")

@@ -29,7 +29,7 @@ type Chart = {
   };
   removeEntity?(id: ShapeId): void;
   symbol(): string;
-  symbolExt(): { name?: string; ticker?: string; description?: string };
+  symbolExt(): { name?: string; ticker?: string; description?: string; minmov?: number; pricescale?: number };
   getAllShapes(): { id: ShapeId; name: string }[];
   getShapeById(id: ShapeId): {
     setPoints?(points: ShapePoint[]): void;
@@ -96,6 +96,7 @@ export type DrawingGroup =
   | "scalp"
   | "bigbar"
   | "sweep"
+  | "fib-v3"
   | "structure";
 
 // This function is serialized into the broker chart's isolated document.
@@ -152,7 +153,7 @@ export function setDrawingVisibility(
   }
   return changed;
 }
-type SymbolInfo = { name: string; ticker?: string; description?: string };
+type SymbolInfo = { name: string; ticker?: string; description?: string; minmov?: number; pricescale?: number };
 type Feed = {
   resolveSymbol(
     symbol: string,

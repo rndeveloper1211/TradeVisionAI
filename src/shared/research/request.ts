@@ -100,6 +100,16 @@ export const chartBacktestRequest = z
   })
   .strict();
 export type ChartBacktestRequest = z.infer<typeof chartBacktestRequest>;
+
+export function restrictFlashBacktest(request: ChartBacktestRequest): ChartBacktestRequest {
+  if (!request.flashHistory) return request;
+  return {
+    ...request,
+    layers: request.layers.filter((layer) => layer === "orb"),
+    bigBarEma: undefined,
+    orbPro: request.orbPro && { ...request.orbPro, rangeMinutes: 15 },
+  };
+}
 export type Request = z.infer<typeof researchRequest>;
 export type Report = {
   historical?: boolean;

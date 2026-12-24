@@ -1,9 +1,12 @@
 import type { Capture } from "../capture/capture";
+import {
+  drawOrbWeeks,
+  legacyOrbWeeklyTrades,
+  orbProWeeklyTrades,
+  summarizeOrbWeeks,
+} from "../../shared/research/orb-weekly";
 import { dayOpen } from "../../shared/chart-strategies";
-import type {
-  ChartBacktestRequest,
-  Request,
-} from "../../shared/research/request";
+import { restrictFlashBacktest, type ChartBacktestRequest, type Request } from "../../shared/research/request";
 import {
   backtestBatches,
   backtestRange,
@@ -14,7 +17,6 @@ import {
   summarizeTrades,
   type BacktestReport,
   type BacktestTrade,
-  type BigBarCheck,
   type Coverage,
 } from "../../shared/research/toolbar-backtest";
 import { defaults } from "../../shared/research/config";
@@ -33,7 +35,6 @@ import { palette, signalLayer } from "./chart-presentation";
 import { overlay } from "./research";
 import { chartWindow, type Mark } from "./five-minute-patterns";
 import { chartAccess } from "./daily-levels";
-import { bigBarMarker } from "./price-action";
 import {
   drawSignal,
   mergeFilterStats,
@@ -56,14 +57,16 @@ const DAY = 86400;
 const MAX_MARKS = 1200;
 
 export function backtestPlan(
-  req: ChartBacktestRequest,
+  request: ChartBacktestRequest,
   series: Series,
 ): { report: BacktestReport; marks: Mark[] } {
+  const req = restrictFlashBacktest(request);
   const range = backtestRange(req.from, req.to, series.asOf);
   const resolution = Number(series.view.resolution);
   if (resolution !== 1 && resolution !== 5)
     throw Error("Select a regular 1m or 5m chart.");
-  if (!req.layers.length) throw Error("Select at least one entry strategy.");
+  if (!req.layers.length)
+    throw Error(req.flashHistory ? "INDmoney Flash supports 15m ORB only." : "Select at least one entry strategy.");
   const step = resolution * 60,
     asOf = series.asOf - 2;
   const chart = bySession(series.bars),
@@ -78,10 +81,6 @@ export function backtestPlan(
   }
   const coverage: Coverage[] = [];
   const trades: BacktestTrade[] = [];
-  const bigBarChecks: BigBarCheck[] | undefined =
-    req.flashHistory && req.layers.includes("bigbar") && !req.bigBarEma?.enabled
-      ? []
-      : undefined;
   const bigBarEmaSignals: BigBarEmaSignal[] | undefined =
     req.layers.includes("bigbar") && req.bigBarEma?.enabled ? [] : undefined;
   let bigBarEmaFilterStats: Record<string, number> = {};
@@ -125,14 +124,12 @@ export function backtestPlan(
     else status = "mismatch";
     coverage.push({ date, status });
     if (status !== "verified") continue;
-    const dayChecks: BigBarCheck[] | undefined = bigBarChecks ? [] : undefined;
     const sessionBars = prefix(verified, open, 6);
     const run = toolbarRun(
       sessionBars,
       open,
       historical,
       series.symbol,
-      dayChecks,
     );
     if (bigBarEmaSignals && req.bigBarEma) {
       const emaResult = runBigBarEmaStrategy(
@@ -194,17 +191,9 @@ export function backtestPlan(
           points: s.settlement.points,
         });
         if (req.draw) {
-          marks.push(...drawOrbProSignal(s, bars.at(-1)!.time, step));
+          marks.push(...drawOrbProSignal(s, bars.at(-1)!.time));
         }
       }
-    }
-    if (dayChecks) {
-      bigBarChecks?.push(...dayChecks);
-      if (req.draw)
-        for (const check of dayChecks) {
-          if (check.status === "rejected") continue;
-          marks.push(bigBarMarker(bars[(check.setup - open) / step]!, check));
-        }
     }
     for (const s of run.signals) {
       const group = signalLayer(s.strategy);
@@ -283,7 +272,6 @@ export function backtestPlan(
     to: req.to,
     coverage,
     stats: summarizeTrades(trades, req.layers),
-    bigBarChecks,
     ...(bigBarEmaSignals
       ? {
           bigBarEmaSignals,
@@ -388,11 +376,12 @@ export async function flashReference(
 }
 
 export async function runChartBacktest(
-  req: ChartBacktestRequest,
+  request: ChartBacktestRequest,
   capture: Capture,
   trace: BacktestTrace = () => {},
   scanner?: Pick<IndexScanner, "researchHistory">,
 ): Promise<BacktestReport | undefined> {
+  const req = restrictFlashBacktest(request);
   const flash = !!req.flashHistory;
   // Numeric history still requires the verified chart safety and identity
   // gates. Report-only requests never clear, create or mutate chart shapes.
@@ -431,7 +420,8 @@ export async function runChartBacktest(
     const ranges = backtestBatches(req.from, req.to, now);
     if (dateOpen(req.from) >= now)
       throw Error("The requested session has not started.");
-    if (!req.layers.length) throw Error("Select at least one entry strategy.");
+    if (!req.layers.length)
+    throw Error(req.flashHistory ? "INDmoney Flash supports 15m ORB only." : "Select at least one entry strategy.");
     return ranges;
   });
   const identity = await traceStep(trace, "identity", () =>
@@ -579,8 +569,6 @@ export async function runChartBacktest(
       );
       report.coverage.push(...plan.report.coverage);
       report.trades.push(...plan.report.trades);
-      if (plan.report.bigBarChecks)
-        (report.bigBarChecks ??= []).push(...plan.report.bigBarChecks);
       if (plan.report.bigBarEmaSignals) {
         (report.bigBarEmaSignals ??= []).push(...plan.report.bigBarEmaSignals);
         const mergedFilters = mergeFilterStats(
@@ -612,6 +600,17 @@ export async function runChartBacktest(
     }
     report.stats = summarizeTrades(report.trades, req.layers);
     note(lastPlan?.report.markerIssue);
+    if (flash && req.draw && lastPlan && lastSeries && req.orbPro?.showWeeklyOnChart !== false &&
+        lastPlan.report.markerIssue === undefined) {
+      const days = report.coverage.filter((day) => day.status === "verified").map((day) => dateOpen(day.date));
+      const trades = report.orbProSignals
+        ? orbProWeeklyTrades(report.orbProSignals)
+        : legacyOrbWeeklyTrades(report.trades);
+      const { from, to } = lastSeries.view;
+      const visibleBars = lastSeries.bars.filter((bar) => bar.time >= from && bar.time <= to);
+      const weeklyMarks = drawOrbWeeks(summarizeOrbWeeks(days, trades), visibleBars, true);
+      lastPlan.marks.push(...weeklyMarks.slice(0, Math.max(0, MAX_MARKS - lastPlan.marks.length)));
+    }
     if (lastPlan?.marks.length && lastSeries) {
       const plan = lastPlan,
         series = lastSeries;

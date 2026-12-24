@@ -8,6 +8,8 @@ import type { CaptureStatus } from "../types/capture";
 import type { WindowInsets } from "../utils/geometry";
 import type { ChartOhlc } from "../utils/chart-ohlc";
 import { settingsSchema } from "./settings";
+import { fibPulseConfigSchema, fibV3ConfigSchema } from "../research/fib-v3-config";
+import type { FibV3ChartResult } from "../research/fib-v3";
 import {
   displayModeSchema,
   workspaceUpdateSchema,
@@ -26,16 +28,23 @@ const id = z.string().uuid();
 export const commandSchema = z.discriminatedUnion("type", [
   ...indexCommand.options,
   indChartRequest,
+  z.object({
+    type: z.literal("fibV3Draw"),
+    tab: id,
+    clear: z.boolean(),
+    alerts: z.boolean().optional(),
+    config: z.union([fibPulseConfigSchema, fibV3ConfigSchema]),
+  }).strict(),
   z.object({ type: z.literal("flashWicks"), tab: id }).strict(),
   z.object({
     type: z.literal("flashDraw"),
+    fibOnly: z.boolean().optional(),
     confirmOrb: z.boolean().optional(),
+    autoFib: z.boolean().optional(),
     orbPro: chartBacktestRequest.shape.orbPro,
-    bigBarEma: chartBacktestRequest.shape.bigBarEma,
     tab: id,
     clear: z.boolean(),
-    layers: chartBacktestRequest.shape.layers.optional(),
-    structure: z.boolean().optional(),
+    layers: z.array(z.literal("orb")).max(1).optional(),
     clean: z.boolean().optional(),
     focus: z.string().max(80).optional(),
   }).strict(),
@@ -244,6 +253,7 @@ export type Result =
       indChart?:IndSnapshot;
       flashStatus?:string;
       flashInsight?:import("../research/flash").FlashInsight;
+      fibV3?: FibV3ChartResult;
       chartHistory?: ChartHistoryReport;
       chartBacktest?: import("../research/toolbar-backtest").BacktestReport;
       backtestFiles?: import("../research/toolbar-backtest").BacktestFiles;
